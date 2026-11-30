@@ -144,14 +144,28 @@ def _authenticated_parent(cursor, vendor_id):
 
 
 def _parent_token_platform():
-    token = request.cookies.get("token")
-    if not token:
-        header = request.headers.get("Authorization", "")
-        parts = header.split()
-        if len(parts) == 2 and parts[0].lower() in {"bearer", "token"}:
-            token = parts[1]
-    payload = verify_token(token) if token else None
+    payload = _parent_token_payload()
     return str((payload or {}).get("platform") or "")
+
+
+def _parent_token_payload():
+    token = None
+    header = request.headers.get("Authorization", "")
+    parts = header.split()
+    if len(parts) == 2 and parts[0].lower() in {"bearer", "token"}:
+        token = parts[1]
+    if not token:
+        token = request.cookies.get("token")
+    return verify_token(token) if token else None
+
+
+def _parent_rate_key(scope):
+    """Rate-limit authenticated parents independently, including behind shared NAT."""
+    payload = _parent_token_payload() or {}
+    username = str(payload.get("username") or "").strip().lower()
+    if payload.get("role") == "parent" and username:
+        return f"{scope}:parent:{username}"
+    return f"{scope}:ip:{get_client_ip()}"
 
 
 def _require_trusted_parent_origin():
@@ -295,7 +309,7 @@ def _verify_parent_capture(
 
 @leave_bp.route("/parent/face-challenge", methods=["POST"])
 @rate_limit(
-    key_func=lambda: f"parent-face-challenge:{getattr(g, 'username', get_client_ip())}",
+    key_func=lambda: _parent_rate_key("parent-face-challenge"),
     limit=12,
     window=300,
 )
@@ -375,8 +389,8 @@ def create_parent_face_challenge():
 
 @leave_bp.route("/parent/face-frame-check", methods=["POST"])
 @rate_limit(
-    key_func=lambda: f"parent-face-frame:{getattr(g, 'username', get_client_ip())}",
-    limit=30,
+    key_func=lambda: _parent_rate_key("parent-face-frame"),
+    limit=60,
     window=300,
 )
 def check_parent_face_frame():
@@ -1594,7 +1608,7 @@ def parent_face_status():
 
 
 @leave_bp.route("/parent/register-face", methods=["POST"])
-@rate_limit(key_func=get_client_ip, limit=10, window=300)
+@rate_limit(key_func=lambda: _parent_rate_key("parent-face-register"), limit=10, window=300)
 def parent_register_face():
     vendor_id, error = authenticate_vendor_access()
     if error: return error
@@ -1696,7 +1710,7 @@ def parent_register_face():
         conn.close()
 
 @leave_bp.route("/parent/approve", methods=["POST"])
-@rate_limit(key_func=get_client_ip, limit=30, window=300)
+@rate_limit(key_func=lambda: _parent_rate_key("parent-leave-approve"), limit=30, window=300)
 def parent_approve_request():
     vendor_id, error = authenticate_vendor_access()
     if error: return error

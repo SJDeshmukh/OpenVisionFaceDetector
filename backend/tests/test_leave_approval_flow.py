@@ -7,6 +7,43 @@ from flask import Flask, g
 from routes import leave_routes
 
 
+def test_parent_face_rate_limit_is_scoped_to_verified_parent(monkeypatch):
+    app = Flask(__name__)
+    monkeypatch.setattr(
+        leave_routes,
+        "verify_token",
+        lambda token: {"role": "parent", "username": "Parent@Example.com"}
+        if token == "signed-parent-token" else None,
+    )
+
+    with app.test_request_context(
+        "/",
+        headers={
+            "Authorization": "Bearer signed-parent-token",
+            "X-Forwarded-For": "203.0.113.10",
+        },
+    ):
+        assert leave_routes._parent_rate_key("parent-face-frame") == (
+            "parent-face-frame:parent:parent@example.com"
+        )
+
+
+def test_parent_face_rate_limit_falls_back_to_ip_for_unverified_request(monkeypatch):
+    app = Flask(__name__)
+    monkeypatch.setattr(leave_routes, "verify_token", lambda _token: None)
+
+    with app.test_request_context(
+        "/",
+        headers={
+            "Authorization": "Bearer invalid-token",
+            "X-Forwarded-For": "203.0.113.11",
+        },
+    ):
+        assert leave_routes._parent_rate_key("parent-face-frame") == (
+            "parent-face-frame:ip:203.0.113.11"
+        )
+
+
 def _connection_factory(db_path):
     def connect():
         conn = sqlite3.connect(db_path)
