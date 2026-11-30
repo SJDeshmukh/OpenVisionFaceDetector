@@ -19,6 +19,8 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
   const [busy, setBusy] = useState(false);
   const [capturedFrames, setCapturedFrames] = useState([]);
   const [verificationState, setVerificationState] = useState('idle');
+  const [cameraPrompt, setCameraPrompt] = useState('Center your face inside the oval');
+  const [countdown, setCountdown] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -76,24 +78,36 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
     setError('');
     setCapturedFrames([]);
     setVerificationState('capturing');
+    setCountdown(null);
     try {
       const { data: challenge } = await axios.post(`${API_URL}/leave/parent/face-challenge`, {
         purpose,
         request_id: requestId || undefined,
       });
       const frames = [];
+      const movementInstruction = challenge.action === 'turn_head'
+        ? 'Turn your head clearly left or right, then hold it there'
+        : 'Move your face noticeably closer, then hold it there';
+      setCameraPrompt('Look straight and hold still');
       setStatus(`Look straight and hold still · 0/${WEB_CAPTURE_FRAME_COUNT}`);
       await wait(900);
       captureVisibleFrame(frames);
 
-      setStatus(`${challenge.instruction}. Hold that position · 1/${WEB_CAPTURE_FRAME_COUNT}`);
-      await wait(1100);
+      setCameraPrompt(movementInstruction);
+      for (let value = 3; value >= 1; value -= 1) {
+        setCountdown(value);
+        setStatus(`${movementInstruction} · Capturing in ${value}`);
+        await wait(1000);
+      }
+      setCountdown(null);
+      setCameraPrompt(`${movementInstruction}. Do not return to center yet.`);
       for (let index = 1; index < WEB_CAPTURE_FRAME_COUNT; index += 1) {
         captureVisibleFrame(frames);
-        setStatus(`${challenge.instruction}. Hold that position · ${index + 1}/${WEB_CAPTURE_FRAME_COUNT}`);
-        if (index < WEB_CAPTURE_FRAME_COUNT - 1) await wait(450);
+        setStatus(`Hold that position · ${index + 1}/${WEB_CAPTURE_FRAME_COUNT}`);
+        if (index < WEB_CAPTURE_FRAME_COUNT - 1) await wait(700);
       }
       setVerificationState('verifying');
+      setCameraPrompt('Verifying your live capture…');
       setStatus('Checking liveness, anti-spoofing and movement…');
 
       if (purpose === 'enrollment') {
@@ -107,12 +121,15 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
         await onComplete({ challengeId: challenge.challenge_id, frames });
       }
       setVerificationState('verified');
+      setCameraPrompt('Verified securely');
       setStatus('All frames verified securely');
       if (purpose === 'enrollment') await onComplete();
       await wait(1500);
       onCancel();
     } catch (captureError) {
       setVerificationState('rejected');
+      setCountdown(null);
+      setCameraPrompt('Follow the movement instruction and try again');
       setError(captureError.response?.data?.error || captureError.message || 'Face verification failed');
       setStatus('Capture was not accepted. Follow the guide and try again.');
     } finally {
@@ -131,6 +148,14 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
           <div className="relative aspect-[4/3] overflow-hidden rounded-2xl bg-black">
             <video ref={videoRef} autoPlay playsInline muted className="h-full w-full object-cover [transform:scaleX(-1)]" />
             <div className="pointer-events-none absolute inset-[12%_22%] rounded-[45%] border-2 border-violet-300/80 shadow-[0_0_0_999px_rgba(0,0,0,0.28)]" />
+            <div className="pointer-events-none absolute inset-x-4 bottom-4 flex items-center justify-center gap-3 rounded-2xl border border-white/15 bg-black/75 px-4 py-3 text-center shadow-xl backdrop-blur-md">
+              {countdown && (
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-violet-500 text-xl font-black text-white shadow-lg shadow-violet-950/50">
+                  {countdown}
+                </span>
+              )}
+              <p className="text-sm font-bold leading-5 text-white">{cameraPrompt}</p>
+            </div>
           </div>
           <p className="mt-4 min-h-6 text-center text-sm font-medium text-white/75">{status}</p>
           {capturedFrames.length > 0 && (

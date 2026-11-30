@@ -90,5 +90,8 @@ def test_five_frame_move_closer_challenge_accepts_guided_movement():
 def test_movement_challenge_still_rejects_static_frames():
     analyses = [_frame_analysis() for _ in range(5)]
 
-    with pytest.raises(ParentFaceError, match="requested movement"):
+    with pytest.raises(ParentFaceError, match="Turn your head farther"):
         _capture_engine(analyses).analyze_capture(["frame"] * 5, "turn_head")
+
+    with pytest.raises(ParentFaceError, match="Move closer to the camera"):
+        _capture_engine(analyses).analyze_capture(["frame"] * 5, "move_closer")

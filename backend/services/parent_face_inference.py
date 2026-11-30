@@ -401,7 +401,13 @@ class ParentFaceInference:
         else:
             raise ParentFaceError("Face challenge is invalid")
         if not challenge_passed:
-            raise ParentFaceError("The requested movement was not detected. Please try again")
+            if challenge_action == "turn_head":
+                raise ParentFaceError(
+                    "Turn your head farther to one side and hold it there until capture completes"
+                )
+            raise ParentFaceError(
+                "Move closer to the camera and hold that position until capture completes"
+            )
         embedding = np.mean([item.embedding for item in analyses], axis=0)
         norm = float(np.linalg.norm(embedding))
         if norm < 1e-8:
