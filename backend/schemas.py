@@ -92,6 +92,21 @@ class ManualCheckoutSchema(BaseModel):
             raise ValueError('source_event_id must contain 1 to 128 characters')
         return normalized
 
+
+class ManualCheckoutUpdateSchema(BaseModel):
+    checkout_time: str
+
+    @validator('checkout_time')
+    def validate_manual_checkout_update_time(cls, value):
+        normalized = str(value or '').strip()
+        for time_format in ('%H:%M', '%H:%M:%S'):
+            try:
+                return datetime.strptime(normalized, time_format).strftime('%H:%M:%S')
+            except (TypeError, ValueError):
+                continue
+        raise ValueError('checkout_time must use HH:MM or HH:MM:SS')
+
+
 class ClassBatchStartSchema(BaseModel):
     class_year: Optional[str] = ""
     division: Optional[str] = ""

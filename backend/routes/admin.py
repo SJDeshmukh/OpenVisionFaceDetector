@@ -3958,8 +3958,8 @@ def get_all_employees():
     # We want latest attendance status
     query = """
         SELECT f.*, v.company_name,
-               (SELECT status FROM attendance a WHERE a.person_id = f.id ORDER BY timestamp DESC LIMIT 1) as last_status,
-               (SELECT timestamp FROM attendance a WHERE a.person_id = f.id ORDER BY timestamp DESC LIMIT 1) as last_seen,
+               (SELECT status FROM attendance a WHERE a.person_id = f.id AND UPPER(COALESCE(a.status, '')) <> 'CHECK_OUT_SUPERSEDED' ORDER BY timestamp DESC LIMIT 1) as last_status,
+               (SELECT timestamp FROM attendance a WHERE a.person_id = f.id AND UPPER(COALESCE(a.status, '')) <> 'CHECK_OUT_SUPERSEDED' ORDER BY timestamp DESC LIMIT 1) as last_seen,
                (SELECT p.face_image FROM student_parents sp JOIN parent_users p ON sp.parent_id = p.id WHERE sp.person_id = f.id LIMIT 1) as parent_face,
                (SELECT p.username FROM student_parents sp JOIN parent_users p ON sp.parent_id = p.id WHERE sp.person_id = f.id LIMIT 1) as parent_name,
                (SELECT p.contact_phone FROM student_parents sp JOIN parent_users p ON sp.parent_id = p.id WHERE sp.person_id = f.id LIMIT 1) as parent_phone
@@ -4010,8 +4010,8 @@ def get_vendor_employees(vendor_id):
     # Same logic as get_all_employees but for a specific vendor
     query = """
         SELECT f.*, v.company_name, su.username as student_username,
-               (SELECT status FROM attendance a WHERE a.person_id = f.id ORDER BY timestamp DESC LIMIT 1) as last_status,
-               (SELECT timestamp FROM attendance a WHERE a.person_id = f.id ORDER BY timestamp DESC LIMIT 1) as last_seen,
+               (SELECT status FROM attendance a WHERE a.person_id = f.id AND UPPER(COALESCE(a.status, '')) <> 'CHECK_OUT_SUPERSEDED' ORDER BY timestamp DESC LIMIT 1) as last_status,
+               (SELECT timestamp FROM attendance a WHERE a.person_id = f.id AND UPPER(COALESCE(a.status, '')) <> 'CHECK_OUT_SUPERSEDED' ORDER BY timestamp DESC LIMIT 1) as last_seen,
                (SELECT p.face_image FROM student_parents sp JOIN parent_users p ON sp.parent_id = p.id WHERE sp.person_id = f.id LIMIT 1) as parent_face,
                (SELECT p.username FROM student_parents sp JOIN parent_users p ON sp.parent_id = p.id WHERE sp.person_id = f.id LIMIT 1) as parent_name,
                (SELECT p.contact_phone FROM student_parents sp JOIN parent_users p ON sp.parent_id = p.id WHERE sp.person_id = f.id LIMIT 1) as parent_phone

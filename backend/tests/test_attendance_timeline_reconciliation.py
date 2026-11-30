@@ -1,6 +1,6 @@
 import sqlite3
 
-from services.attendance_state_service import reconcile_person_timeline
+from services.attendance_state_service import latest_person_state, reconcile_person_timeline
 
 
 def _database():
@@ -105,4 +105,27 @@ def test_manual_status_remains_an_authoritative_anchor():
     ).fetchall() == [("CHECK_OUT",), ("CHECK_IN",)]
     assert result.target_status == "CHECK_IN"
     assert result.latest_status == "CHECK_IN"
+
+
+def test_superseded_checkout_is_ignored_by_state_and_reconciliation():
+    connection = _database()
+    cursor = connection.cursor()
+    cursor.execute(
+        "INSERT INTO attendance VALUES (?, ?, ?, ?, ?, ?)",
+        (1, "2026-10-29 02:30:00", "CHECK_OUT", 8, 101, "MANUAL_ADMIN"),
+    )
+    cursor.execute(
+        "INSERT INTO attendance VALUES (?, ?, ?, ?, ?, ?)",
+        (2, "2026-10-29 03:00:00", "CHECK_OUT_SUPERSEDED", 8, 101, "MANUAL_ADMIN"),
+    )
+
+    status, timestamp = latest_person_state(cursor, 8, 101)
+    result = reconcile_person_timeline(cursor, 8, 101)
+
+    assert status == "CHECK_OUT"
+    assert timestamp.startswith("2026-10-29T02:30:00")
+    assert result.latest_status == "CHECK_OUT"
+    assert cursor.execute(
+        "SELECT status FROM attendance WHERE id = 2"
+    ).fetchone()[0] == "CHECK_OUT_SUPERSEDED"
 

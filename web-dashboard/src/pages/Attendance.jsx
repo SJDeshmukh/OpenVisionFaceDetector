@@ -461,10 +461,17 @@ const Attendance = () => {
     && !schoolFlow
     && !isHostel
     && summarySelection.key
-    && summarySelection.status === 'missing_checkout';
+    && ['missing_checkout', 'check_out'].includes(summarySelection.status);
 
-  const handleManualCheckout = async (group) => {
-    const checkoutTime = checkoutTimes[group.key] || '';
+  const checkoutInputTime = (timestamp) => {
+    const parsed = parseDate(timestamp);
+    if (Number.isNaN(parsed.getTime())) return '';
+    return `${String(parsed.getHours()).padStart(2, '0')}:${String(parsed.getMinutes()).padStart(2, '0')}`;
+  };
+
+  const handleManualCheckout = async (group, existingCheckout = null) => {
+    const checkoutTime = checkoutTimes[group.key]
+      || (existingCheckout ? checkoutInputTime(existingCheckout.timestamp) : '');
     if (!group.person_id || !checkoutTime) {
       setCheckoutErrors((current) => ({
         ...current,
@@ -477,15 +484,22 @@ const Attendance = () => {
     setCheckoutMessage('');
     setCheckoutErrors((current) => ({ ...current, [group.key]: '' }));
     try {
-      const sourceEventId = globalThis.crypto?.randomUUID?.()
-        || `manual-checkout-${group.person_id}-${group.attendanceDate}-${Date.now()}`;
-      const response = await axios.post(`${API_URL}/attendance/manual-checkout`, {
-        person_id: group.person_id,
-        attendance_date: group.attendanceDate,
-        checkout_time: checkoutTime,
-        source_event_id: sourceEventId,
-      });
-      setCheckoutMessage(response.data?.message || `Checkout saved for ${group.name}. Working hours and wages are updated.`);
+      let response;
+      if (existingCheckout) {
+        response = await axios.patch(`${API_URL}/attendance/manual-checkout/${existingCheckout.id}`, {
+          checkout_time: checkoutTime,
+        });
+      } else {
+        const sourceEventId = globalThis.crypto?.randomUUID?.()
+          || `manual-checkout-${group.person_id}-${group.attendanceDate}-${Date.now()}`;
+        response = await axios.post(`${API_URL}/attendance/manual-checkout`, {
+          person_id: group.person_id,
+          attendance_date: group.attendanceDate,
+          checkout_time: checkoutTime,
+          source_event_id: sourceEventId,
+        });
+      }
+      setCheckoutMessage(response.data?.message || `${existingCheckout ? 'Checkout updated' : 'Checkout saved'} for ${group.name}. Working hours and wages are updated.`);
       setCheckoutTimes((current) => {
         const next = { ...current };
         delete next[group.key];
@@ -756,7 +770,9 @@ const Attendance = () => {
                 <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Status</th>
                 <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Confidence</th>
                 {showManualCheckoutColumn && (
-                  <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Set checkout</th>
+                  <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                    {summarySelection.status === 'check_out' ? 'Edit checkout' : 'Set checkout'}
+                  </th>
                 )}
               </tr>
             </thead>
@@ -777,7 +793,13 @@ const Attendance = () => {
                   const log = group.latestLog; // Show latest log in summary
                   const status = getStatus(log);
                   const isExpanded = expandedRow === group.key;
-                  const checkoutValue = checkoutTimes[group.key] || '';
+                  const editableCheckout = group.logs.find((item) => (
+                    item.status === 'CHECK_OUT' && item.manual_checkout_editable
+                  ));
+                  const hasCheckoutDraft = Object.prototype.hasOwnProperty.call(checkoutTimes, group.key);
+                  const checkoutValue = hasCheckoutDraft
+                    ? checkoutTimes[group.key]
+                    : (editableCheckout ? checkoutInputTime(editableCheckout.timestamp) : '');
 
                   return (
                     <Fragment key={group.key}>
@@ -854,41 +876,54 @@ const Attendance = () => {
                         </td>
                         {showManualCheckoutColumn && (
                           <td className="px-6 py-4" onClick={(event) => event.stopPropagation()}>
-                            <form
-                              className="min-w-[230px]"
-                              onSubmit={(event) => {
-                                event.preventDefault();
-                                handleManualCheckout(group);
-                              }}
-                            >
-                              <div className="flex items-center gap-2">
-                                <input
-                                  type="time"
-                                  step="60"
-                                  value={checkoutValue}
-                                  onChange={(event) => setCheckoutTimes((current) => ({
-                                    ...current,
-                                    [group.key]: event.target.value,
-                                  }))}
-                                  aria-label={`Checkout time for ${group.name}`}
-                                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm text-slate-700 focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100"
-                                  required
-                                />
-                                <button
-                                  type="submit"
-                                  disabled={checkoutSavingKey === group.key}
-                                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
-                                >
-                                  <Save size={15} />
-                                  {checkoutSavingKey === group.key ? 'Saving…' : 'Save checkout'}
-                                </button>
-                              </div>
-                              {checkoutErrors[group.key] && (
-                                <p className="mt-1.5 max-w-[300px] text-xs text-red-600" role="alert">
-                                  {checkoutErrors[group.key]}
-                                </p>
-                              )}
-                            </form>
+                            {summarySelection.status === 'check_out' && !editableCheckout ? (
+                              <p className="min-w-[180px] text-xs text-slate-400">
+                                Device-recorded checkout
+                              </p>
+                            ) : (
+                              <form
+                                className="min-w-[230px]"
+                                onSubmit={(event) => {
+                                  event.preventDefault();
+                                  handleManualCheckout(group, editableCheckout || null);
+                                }}
+                              >
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="time"
+                                    step="60"
+                                    value={checkoutValue}
+                                    onChange={(event) => setCheckoutTimes((current) => ({
+                                      ...current,
+                                      [group.key]: event.target.value,
+                                    }))}
+                                    aria-label={`${editableCheckout ? 'Updated checkout' : 'Checkout'} time for ${group.name}`}
+                                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm text-slate-700 focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                                    required
+                                  />
+                                  <button
+                                    type="submit"
+                                    disabled={checkoutSavingKey === group.key}
+                                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                                  >
+                                    <Save size={15} />
+                                    {checkoutSavingKey === group.key
+                                      ? 'Saving…'
+                                      : editableCheckout ? 'Update checkout' : 'Save checkout'}
+                                  </button>
+                                </div>
+                                {editableCheckout && (
+                                  <p className="mt-1.5 text-xs text-slate-400">
+                                    Only administrator-set checkout times can be edited.
+                                  </p>
+                                )}
+                                {checkoutErrors[group.key] && (
+                                  <p className="mt-1.5 max-w-[300px] text-xs text-red-600" role="alert">
+                                    {checkoutErrors[group.key]}
+                                  </p>
+                                )}
+                              </form>
+                            )}
                           </td>
                         )}
                       </tr>

@@ -1,6 +1,7 @@
 import json
 import logging
 import sqlite3
+import uuid
 import numpy as np
 import base64
 from datetime import datetime, timedelta
@@ -51,6 +52,7 @@ from middleware.validation import validate_request
 from schemas import (
     AttendanceFilterSchema,
     ManualCheckoutSchema,
+    ManualCheckoutUpdateSchema,
     PersonEventSchema,
     PublicAttendanceRequest,
 )
@@ -70,6 +72,44 @@ from services.attendance_query_service import (
     resolve_operational_date,
 )
 attendance_core_bp = Blueprint('attendance_core_bp', __name__)
+
+
+def _manual_checkout_metadata(value):
+    if isinstance(value, dict):
+        return dict(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+    return {}
+
+
+def _manual_checkout_shift_policy(cursor, vendor_id, person_id, metadata):
+    """Resolve the original shift, preferring the immutable correction snapshot."""
+    start_time = metadata.get("shift_start_time")
+    end_time = metadata.get("shift_end_time")
+    if start_time and end_time:
+        return shift_policy_from_dict(
+            {
+                "name": metadata.get("shift") or "Work",
+                "start_time": start_time,
+                "end_time": end_time,
+                "timezone": metadata.get("shift_timezone") or "Asia/Kolkata",
+            },
+            assigned=True,
+        )
+
+    shift_name = str(metadata.get("shift") or "").strip()
+    if shift_name:
+        cursor.execute("SELECT shifts FROM companies WHERE vendor_id = ? LIMIT 1", (vendor_id,))
+        company = cursor.fetchone()
+        shifts = parse_shift_list(company[0] if company else None)
+        policy = choose_shift_policy(shifts, shift_name)
+        if policy.assigned:
+            return policy
+    return load_person_shift_policy(cursor, vendor_id, person_id)
 
 def _resolve_event_time(timestamp):
     """Backward-compatible wrapper for the canonical time resolver."""
@@ -120,6 +160,7 @@ def latest_attendance_states():
                           ) AS row_number
                    FROM attendance
                    WHERE vendor_id = ? AND person_id IS NOT NULL
+                     AND UPPER(COALESCE(status, '')) <> 'CHECK_OUT_SUPERSEDED'
                ) ranked
                WHERE row_number = 1
                ORDER BY person_id""",
@@ -931,7 +972,8 @@ def person_event(valid_data: PersonEventSchema):
     ):
         new_status = manual_action_status if manual_kiosk_mode else provided_status
         if person_id:
-            q = "SELECT * FROM attendance WHERE person_id = ?"
+            q = """SELECT * FROM attendance WHERE person_id = ?
+                   AND UPPER(COALESCE(status, '')) <> 'CHECK_OUT_SUPERSEDED'"""
             p = [person_id]
             if vendor_id_to_check:
                 q += " AND vendor_id = ?"; p.append(vendor_id_to_check)
@@ -939,7 +981,8 @@ def person_event(valid_data: PersonEventSchema):
                 q += " AND timestamp < ?"; p.append(current_time_obj.isoformat(sep=" "))
             c.execute(q + " ORDER BY timestamp DESC LIMIT 1", p)
         else:
-            q = "SELECT * FROM attendance WHERE name = ?"
+            q = """SELECT * FROM attendance WHERE name = ?
+                   AND UPPER(COALESCE(status, '')) <> 'CHECK_OUT_SUPERSEDED'"""
             p = [name]
             if valid_data.timestamp and current_time_obj:
                 q += " AND timestamp < ?"; p.append(current_time_obj.isoformat(sep=" "))
@@ -948,20 +991,23 @@ def person_event(valid_data: PersonEventSchema):
     else:
         if person_id:
             if vendor_id_to_check:
-                q = "SELECT * FROM attendance WHERE person_id = ? AND vendor_id = ?"
+                q = """SELECT * FROM attendance WHERE person_id = ? AND vendor_id = ?
+                       AND UPPER(COALESCE(status, '')) <> 'CHECK_OUT_SUPERSEDED'"""
                 p = [person_id, vendor_id_to_check]
                 if valid_data.timestamp and current_time_obj:
                     q += " AND timestamp < ?"; p.append(current_time_obj.isoformat(sep=" "))
                 c.execute(q + " ORDER BY timestamp DESC LIMIT 1", p)
             else:
-                q = "SELECT * FROM attendance WHERE person_id = ?"
+                q = """SELECT * FROM attendance WHERE person_id = ?
+                       AND UPPER(COALESCE(status, '')) <> 'CHECK_OUT_SUPERSEDED'"""
                 p = [person_id]
                 if valid_data.timestamp and current_time_obj:
                     q += " AND timestamp < ?"; p.append(current_time_obj.isoformat(sep=" "))
                 c.execute(q + " ORDER BY timestamp DESC LIMIT 1", p)
         else:
             # Fallback to name...
-            q = "SELECT * FROM attendance WHERE name = ?"
+            q = """SELECT * FROM attendance WHERE name = ?
+                   AND UPPER(COALESCE(status, '')) <> 'CHECK_OUT_SUPERSEDED'"""
             p = [name]
             if valid_data.timestamp and current_time_obj:
                 q += " AND timestamp < ?"; p.append(current_time_obj.isoformat(sep=" "))
@@ -1467,6 +1513,9 @@ def create_manual_checkout(valid_data: ManualCheckoutSchema):
                     "correction_type": "MISSING_CHECKOUT",
                     "attendance_date": attendance_day.isoformat(),
                     "shift": shift_policy.name,
+                    "shift_start_time": shift_policy.start_time,
+                    "shift_end_time": shift_policy.end_time,
+                    "shift_timezone": shift_policy.timezone,
                     "actor_username": str(getattr(g, "username", "") or ""),
                     "actor_role": str(getattr(g, "user_role", "") or ""),
                 },
@@ -1535,6 +1584,325 @@ def create_manual_checkout(valid_data: ManualCheckoutSchema):
         "event_id": ingestion.event_id,
         "message": "Checkout saved. Working hours and wages have been recalculated.",
     }), 201
+
+
+@attendance_core_bp.route("/attendance/manual-checkout/<int:attendance_id>", methods=["PATCH"])
+@require_feature("enable_attendance", "checkin_checkout", "live_attendance", "reports")
+@require_auth(roles=["super_admin", "vendor_admin", "admin", "owner"])
+@validate_request(ManualCheckoutUpdateSchema)
+def update_manual_checkout(valid_data: ManualCheckoutUpdateSchema, attendance_id: int):
+    """Supersede an administrator-created checkout without erasing its audit trail."""
+
+    vendor_id = g.vendor_id
+    server_now = datetime.now()
+    conn = get_db_connection()
+    set_row_factory(conn)
+    c = conn.cursor()
+
+    try:
+        if getattr(conn, "_is_pg", False):
+            attendance_lock = " FOR UPDATE"
+        else:
+            attendance_lock = ""
+            try:
+                c.execute("BEGIN IMMEDIATE")
+            except Exception:
+                pass
+
+        c.execute(
+            """SELECT id, person_id, name, timestamp, attendance_date,
+                      activity, status, device_id
+                 FROM attendance
+                WHERE id = ? AND vendor_id = ? LIMIT 1""" + attendance_lock,
+            (attendance_id, vendor_id),
+        )
+        checkout = c.fetchone()
+        if not checkout:
+            conn.rollback()
+            return jsonify({"error": "Checkout not found", "code": "CHECKOUT_NOT_FOUND"}), 404
+
+        person_id = int(checkout[1]) if checkout[1] is not None else None
+        if (
+            person_id is None
+            or normalize_manual_action(checkout[6]) != "CHECK_OUT"
+            or str(checkout[7] or "").upper() != "MANUAL_ADMIN"
+        ):
+            conn.rollback()
+            return jsonify({
+                "error": "Only an administrator-set checkout can be edited",
+                "code": "CHECKOUT_NOT_EDITABLE",
+            }), 409
+
+        if getattr(conn, "_is_pg", False):
+            c.execute(
+                "SELECT pg_advisory_xact_lock(?, ?)",
+                (int(vendor_id), person_id),
+            )
+
+        c.execute(
+            """SELECT id, event_time_utc, event_timezone, payload_metadata
+                 FROM attendance_events
+                WHERE vendor_id = ? AND person_id = ? AND legacy_attendance_id = ?
+                  AND event_type = 'CHECK_OUT' AND source = ?
+                  AND verification_method = 'ADMIN_CORRECTION'
+                  AND ingestion_status = 'ACCEPTED'
+                ORDER BY created_at DESC, id DESC LIMIT 1""",
+            (vendor_id, person_id, attendance_id, AttendanceEventSource.WEB.value),
+        )
+        original_ledger = c.fetchone()
+        if not original_ledger:
+            conn.rollback()
+            return jsonify({
+                "error": "This checkout does not have an editable correction record",
+                "code": "CHECKOUT_NOT_EDITABLE",
+            }), 409
+
+        metadata = _manual_checkout_metadata(original_ledger[3])
+        if metadata.get("correction_type") not in {"MISSING_CHECKOUT", "MANUAL_CHECKOUT_EDIT"}:
+            conn.rollback()
+            return jsonify({
+                "error": "This checkout does not have an editable correction record",
+                "code": "CHECKOUT_NOT_EDITABLE",
+            }), 409
+
+        face_lock = " FOR UPDATE" if getattr(conn, "_is_pg", False) else ""
+        c.execute(
+            "SELECT id, name, custom_data FROM faces WHERE id = ? AND vendor_id = ? LIMIT 1" + face_lock,
+            (person_id, vendor_id),
+        )
+        person = c.fetchone()
+        if not person:
+            conn.rollback()
+            return jsonify({"error": "Employee not found", "code": "PERSON_NOT_FOUND"}), 404
+
+        shift_policy = _manual_checkout_shift_policy(
+            c, vendor_id, person_id, metadata
+        )
+        old_checkout_at = parse_db_datetime(checkout[3])
+        if old_checkout_at is None:
+            conn.rollback()
+            return jsonify({
+                "error": "The saved checkout timestamp is invalid",
+                "code": "INVALID_SAVED_CHECKOUT",
+            }), 409
+        try:
+            attendance_day = datetime.strptime(
+                str(checkout[4] or "")[:10], "%Y-%m-%d"
+            ).date()
+        except (TypeError, ValueError):
+            attendance_day = shift_policy.attendance_date(old_checkout_at)
+
+        checkout_at = resolve_manual_checkout_datetime(
+            attendance_day, valid_data.checkout_time, shift_policy
+        )
+        _scheduled_start, scheduled_end = shift_policy.bounds(attendance_day)
+        if scheduled_end > server_now:
+            conn.rollback()
+            return jsonify({
+                "error": "Checkout can be edited only after the shift has ended",
+                "code": "SHIFT_NOT_COMPLETED",
+            }), 409
+        if checkout_at > server_now:
+            conn.rollback()
+            return jsonify({
+                "error": "Checkout time cannot be in the future",
+                "code": "FUTURE_CHECKOUT_TIME",
+            }), 400
+        if checkout_at == old_checkout_at:
+            conn.rollback()
+            return jsonify({
+                "accepted": True,
+                "unchanged": True,
+                "person_id": person_id,
+                "attendance_id": attendance_id,
+                "timestamp": old_checkout_at.isoformat(timespec="milliseconds"),
+                "message": "Checkout time is unchanged.",
+            })
+
+        window_start, window_end = shift_policy.attendance_day_bounds(attendance_day)
+        c.execute(
+            """SELECT id, status, timestamp
+                 FROM attendance
+                WHERE vendor_id = ? AND person_id = ?
+                  AND id <> ?
+                  AND UPPER(COALESCE(status, '')) <> 'CHECK_OUT_SUPERSEDED'
+                  AND (
+                       attendance_date = ?
+                       OR (attendance_date IS NULL AND timestamp >= ? AND timestamp < ?)
+                  )
+                ORDER BY timestamp ASC, id ASC""",
+            (
+                vendor_id, person_id, attendance_id,
+                attendance_day.isoformat(),
+                window_start.isoformat(sep=" "),
+                window_end.isoformat(sep=" "),
+            ),
+        )
+        canonical_events = []
+        for row in c.fetchall() or []:
+            event_at = parse_db_datetime(row[2])
+            status = normalize_manual_action(row[1])
+            if (
+                event_at is not None
+                and status in {"CHECK_IN", "CHECK_OUT"}
+                and shift_policy.attendance_date(event_at) == attendance_day
+            ):
+                canonical_events.append((status, event_at))
+
+        earlier_events = [event for event in canonical_events if event[1] < old_checkout_at]
+        later_events = [event for event in canonical_events if event[1] >= old_checkout_at]
+        prior_event = earlier_events[-1] if earlier_events else None
+        next_event = later_events[0] if later_events else None
+        if not prior_event or prior_event[0] != "CHECK_IN":
+            conn.rollback()
+            return jsonify({
+                "error": "The original check-in for this checkout could not be found",
+                "code": "CHECKIN_NOT_FOUND",
+            }), 409
+        if checkout_at <= prior_event[1]:
+            conn.rollback()
+            return jsonify({
+                "error": "Checkout time must be after the employee's check-in",
+                "code": "CHECKOUT_NOT_AFTER_CHECKIN",
+            }), 400
+        if next_event and checkout_at >= next_event[1]:
+            conn.rollback()
+            return jsonify({
+                "error": "Checkout time must remain before the employee's next attendance event",
+                "code": "CHECKOUT_AFTER_NEXT_EVENT",
+            }), 400
+
+        c.execute(
+            """UPDATE attendance
+                  SET status = 'CHECK_OUT_SUPERSEDED'
+                WHERE id = ? AND vendor_id = ?
+                  AND status = 'CHECK_OUT' AND device_id = 'MANUAL_ADMIN'""",
+            (attendance_id, vendor_id),
+        )
+        if c.rowcount != 1:
+            conn.rollback()
+            return jsonify({
+                "error": "Checkout was changed by another request. Refresh and try again",
+                "code": "CHECKOUT_EDIT_CONFLICT",
+            }), 409
+        c.execute(
+            """UPDATE attendance_events
+                  SET ingestion_status = 'SUPERSEDED'
+                WHERE id = ? AND vendor_id = ? AND ingestion_status = 'ACCEPTED'""",
+            (original_ledger[0], vendor_id),
+        )
+        if c.rowcount != 1:
+            conn.rollback()
+            return jsonify({
+                "error": "Checkout was changed by another request. Refresh and try again",
+                "code": "CHECKOUT_EDIT_CONFLICT",
+            }), 409
+
+        scope = class_scope_for(person[2])
+        source_event_id = f"manual-checkout-edit-{uuid.uuid4()}"
+        new_metadata = {
+            "correction_type": "MANUAL_CHECKOUT_EDIT",
+            "attendance_date": attendance_day.isoformat(),
+            "shift": shift_policy.name,
+            "shift_start_time": shift_policy.start_time,
+            "shift_end_time": shift_policy.end_time,
+            "shift_timezone": shift_policy.timezone,
+            "actor_username": str(getattr(g, "username", "") or ""),
+            "actor_role": str(getattr(g, "user_role", "") or ""),
+            "supersedes_attendance_id": attendance_id,
+            "supersedes_event_id": str(original_ledger[0]),
+            "previous_checkout_timestamp": old_checkout_at.isoformat(timespec="seconds"),
+            "corrected_checkout_timestamp": checkout_at.isoformat(timespec="seconds"),
+        }
+        ingestion = AttendanceEventIngestionService.ingest(
+            c,
+            LegacyAttendanceEvent(
+                name=person[1],
+                timestamp=checkout_at,
+                status="CHECK_OUT",
+                vendor_id=vendor_id,
+                person_id=person_id,
+                activity=str(checkout[5] or "").strip() or shift_policy.name or "Work",
+                is_late=0,
+                device_id="MANUAL_ADMIN",
+                attendance_date=attendance_day.isoformat(),
+                class_year=scope.get("class_year", ""),
+                division=scope.get("division", ""),
+                branch=scope.get("branch", ""),
+                source=AttendanceEventSource.WEB.value,
+                source_event_id=source_event_id,
+                source_timezone=shift_policy.timezone,
+                verification_method="ADMIN_CORRECTION",
+                payload_metadata=new_metadata,
+            ),
+        )
+        conn.commit()
+    except ValueError as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc), "code": "INVALID_CHECKOUT_TIME"}), 400
+    except Exception:
+        conn.rollback()
+        logger.exception(
+            "Manual checkout edit failed vendor_id=%s attendance_id=%s",
+            vendor_id,
+            attendance_id,
+        )
+        return jsonify({"error": "Unable to update checkout correction"}), 500
+    finally:
+        conn.close()
+
+    cache_delete_vendor_prefix(vendor_id)
+    log_audit(
+        "attendance_manual_checkout_updated",
+        {
+            "person_id": person_id,
+            "person_name": person[1],
+            "attendance_date": attendance_day.isoformat(),
+            "previous_checkout_timestamp": old_checkout_at.isoformat(timespec="seconds"),
+            "checkout_timestamp": checkout_at.isoformat(timespec="seconds"),
+            "superseded_attendance_id": attendance_id,
+            "attendance_event_id": ingestion.event_id,
+            "actor_role": str(getattr(g, "user_role", "") or ""),
+        },
+        target_vendor_id=vendor_id,
+        actor=str(getattr(g, "username", "") or "system"),
+    )
+
+    try:
+        from app import socketio
+        socketio.emit(
+            "attendance_updated",
+            {
+                "name": person[1],
+                "person_id": person_id,
+                "vendor_id": vendor_id,
+                "timestamp": checkout_at.isoformat(timespec="milliseconds"),
+                "status": "CHECK_OUT",
+                "latest_status": "CHECK_OUT",
+                "latest_timestamp": checkout_at.isoformat(timespec="milliseconds"),
+                "activity": str(checkout[5] or "").strip() or shift_policy.name or "Work",
+                "device_id": "MANUAL_ADMIN",
+                "event_id": ingestion.event_id,
+                "manual_correction": True,
+                "correction_updated": True,
+            },
+            room=f"vendor_{vendor_id}",
+        )
+    except Exception:
+        logger.debug("Unable to emit manual checkout edit", exc_info=True)
+
+    return jsonify({
+        "accepted": True,
+        "person_id": person_id,
+        "attendance_id": ingestion.legacy_attendance_id,
+        "superseded_attendance_id": attendance_id,
+        "status": "CHECK_OUT",
+        "timestamp": checkout_at.isoformat(timespec="milliseconds"),
+        "attendance_date": attendance_day.isoformat(),
+        "shift": shift_policy.name,
+        "event_id": ingestion.event_id,
+        "message": "Checkout updated. Working hours and wages have been recalculated.",
+    })
 
 
 @attendance_core_bp.route("/attendance", methods=["GET"], endpoint="attendance_list_route")
@@ -1611,6 +1979,9 @@ def get_attendance(valid_data: AttendanceFilterSchema):
     is_pg = getattr(conn, "_is_pg", False)
     placeholder = "%s" if is_pg else "?"
     params = [vendor_id]
+    # Superseded administrator corrections remain in the database for audit,
+    # but must not appear as active punches in attendance or wage-facing UI.
+    query += " AND UPPER(COALESCE(a.status, '')) <> 'CHECK_OUT_SUPERSEDED'"
     if getattr(g, "user_role", None) in ('user', 'student'):
         uname = str(getattr(g, "username", "") or "").strip()
         c.execute(
@@ -1744,6 +2115,10 @@ def get_attendance(valid_data: AttendanceFilterSchema):
             "shift": r["shift"],
             "captured_image": compact_image_data_url(r["captured_image"]) if (r.get("captured_image") and len(str(r["captured_image"])) > 15000 and not str(r["captured_image"]).startswith("data:image/webp")) else r.get("captured_image"),
             "device_name": device_name,
+            "manual_checkout_editable": (
+                normalize_manual_action(r.get("status")) == "CHECK_OUT"
+                and str(r.get("device_id") or "").upper() == "MANUAL_ADMIN"
+            ),
             "class_id": custom.get("class_id"),
             "class_year": r.get("class_year"),
             "division": r.get("division"),

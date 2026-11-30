@@ -115,6 +115,7 @@ def reconcile_person_timeline(
            FROM attendance a
            LEFT JOIN attendance_events e ON e.legacy_attendance_id = a.id
            WHERE a.vendor_id = ? AND a.person_id = ?
+             AND UPPER(COALESCE(a.status, '')) <> 'CHECK_OUT_SUPERSEDED'
            ORDER BY a.timestamp ASC, a.id ASC""",
         (vendor_id, person_id),
     )
@@ -197,6 +198,7 @@ def latest_person_state(cursor, vendor_id, person_id):
         """SELECT status, timestamp
            FROM attendance
            WHERE vendor_id = ? AND person_id = ?
+             AND UPPER(COALESCE(status, '')) <> 'CHECK_OUT_SUPERSEDED'
            ORDER BY timestamp DESC, id DESC
            LIMIT 1""",
         (vendor_id, person_id),

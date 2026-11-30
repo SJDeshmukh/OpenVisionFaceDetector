@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pytest
 
-from schemas import ManualCheckoutSchema
+from schemas import ManualCheckoutSchema, ManualCheckoutUpdateSchema
 from services.attendance_shift_service import ShiftPolicy
 from services.manual_attendance_action_service import (
     normalize_manual_action,
@@ -126,6 +126,9 @@ def test_manual_checkout_request_normalizes_time_and_rejects_bad_person_id():
             attendance_date="2026-11-19",
             checkout_time="03:15",
         )
+
+    update = ManualCheckoutUpdateSchema(checkout_time="02:45")
+    assert update.checkout_time == "02:45:00"
 
 
 def test_live_kiosk_uses_current_tenant_mode_only():

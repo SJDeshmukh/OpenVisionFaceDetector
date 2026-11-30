@@ -12,6 +12,7 @@ from flask import Flask, g
 from routes import attendance_core
 import services.auth_service as auth_service
 import utils
+from services.attendance_service import calculate_daily_hours
 
 
 def _connection_factory(database):
@@ -187,3 +188,94 @@ def test_manual_checkout_cannot_close_the_same_shift_twice(manual_checkout_clien
 
     assert duplicate.status_code == 409
     assert duplicate.get_json()["code"] == "ALREADY_CHECKED_OUT"
+
+
+def test_manual_checkout_can_be_corrected_without_erasing_audit_history(
+    manual_checkout_client,
+):
+    client, connect = manual_checkout_client
+    created = client.post(
+        "/api/attendance/manual-checkout",
+        json={
+            "person_id": 7,
+            "attendance_date": "2026-11-19",
+            "checkout_time": "03:00",
+            "source_event_id": "manual-test-edit-original",
+        },
+    )
+    assert created.status_code == 201
+
+    connection = connect()
+    original_checkout_id = connection.execute(
+        "SELECT id FROM attendance WHERE status = 'CHECK_OUT' AND person_id = 7"
+    ).fetchone()[0]
+    original_ledger = connection.execute(
+        """SELECT id, event_time_utc FROM attendance_events
+             WHERE legacy_attendance_id = ?""",
+        (original_checkout_id,),
+    ).fetchone()
+    connection.close()
+
+    updated = client.patch(
+        f"/api/attendance/manual-checkout/{original_checkout_id}",
+        json={"checkout_time": "02:30"},
+    )
+    assert updated.status_code == 200
+    assert updated.get_json()["timestamp"].startswith("2026-11-20T02:30:00")
+
+    connection = connect()
+    rows = connection.execute(
+        """SELECT id, timestamp, status, device_id FROM attendance
+             WHERE person_id = 7 ORDER BY id"""
+    ).fetchall()
+    ledgers = connection.execute(
+        """SELECT id, event_time_utc, ingestion_status, payload_metadata
+             FROM attendance_events WHERE person_id = 7 ORDER BY created_at, id"""
+    ).fetchall()
+    active_records = [
+        {"timestamp": row[1], "status": row[2]}
+        for row in rows
+        if row[2] in {"CHECK_IN", "CHECK_OUT"}
+    ]
+    connection.close()
+
+    assert [row[2] for row in rows] == ["CHECK_IN", "CHECK_OUT_SUPERSEDED", "CHECK_OUT"]
+    assert rows[-1][1] == "2026-11-20 02:30:00"
+    assert rows[-1][3] == "MANUAL_ADMIN"
+    assert len(ledgers) == 2
+    original_after = next(row for row in ledgers if row[0] == original_ledger[0])
+    assert original_after[1] == original_ledger[1]
+    assert original_after[2] == "SUPERSEDED"
+    corrected = next(row for row in ledgers if row[0] != original_ledger[0])
+    corrected_metadata = json.loads(corrected[3])
+    assert corrected[2] == "ACCEPTED"
+    assert corrected_metadata["correction_type"] == "MANUAL_CHECKOUT_EDIT"
+    assert corrected_metadata["supersedes_attendance_id"] == original_checkout_id
+
+    hours = calculate_daily_hours(active_records)
+    assert hours["total_hours"] == 7.5
+
+
+def test_device_checkout_cannot_be_edited_as_an_admin_correction(
+    manual_checkout_client,
+):
+    client, connect = manual_checkout_client
+    connection = connect()
+    cursor = connection.execute(
+        """INSERT INTO attendance
+           (name, timestamp, status, vendor_id, person_id, activity,
+            attendance_date, device_id)
+           VALUES ('Night Worker', '2026-11-20 02:00:00', 'CHECK_OUT', 1, 7,
+                   'Work', '2026-11-19', 'KIOSK-1')"""
+    )
+    device_checkout_id = cursor.lastrowid
+    connection.commit()
+    connection.close()
+
+    response = client.patch(
+        f"/api/attendance/manual-checkout/{device_checkout_id}",
+        json={"checkout_time": "02:30"},
+    )
+
+    assert response.status_code == 409
+    assert response.get_json()["code"] == "CHECKOUT_NOT_EDITABLE"
