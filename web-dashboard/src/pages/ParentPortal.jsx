@@ -11,8 +11,8 @@ import BrandLogo from '../components/BrandLogo';
 import ThemeSwitch from '../components/ThemeSwitch';
 
 const wait = (duration) => new Promise(resolve => window.setTimeout(resolve, duration));
-const WEB_CAPTURE_FRAME_COUNT = 7;
-const MAX_FRAME_ATTEMPTS = 14;
+const ENROLLMENT_CAPTURE_FRAME_COUNT = 7;
+const DECISION_CAPTURE_FRAME_COUNT = 3;
 
 const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }) => {
   const videoRef = useRef(null);
@@ -23,6 +23,10 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
   const [capturedFrames, setCapturedFrames] = useState([]);
   const [verificationState, setVerificationState] = useState('idle');
   const [cameraPrompt, setCameraPrompt] = useState('Center your face inside the oval');
+  const defaultFrameCount = purpose === 'enrollment'
+    ? ENROLLMENT_CAPTURE_FRAME_COUNT
+    : DECISION_CAPTURE_FRAME_COUNT;
+  const [requiredFrameCount, setRequiredFrameCount] = useState(defaultFrameCount);
 
   useEffect(() => {
     let cancelled = false;
@@ -95,16 +99,21 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
         purpose,
         request_id: requestId || undefined,
       });
+      const serverFrameCount = Number(challenge.required_frames);
+      const frameCount = Number.isInteger(serverFrameCount) && serverFrameCount >= 3 && serverFrameCount <= 7
+        ? serverFrameCount
+        : defaultFrameCount;
+      setRequiredFrameCount(frameCount);
       const frames = [];
       setCameraPrompt('Look straight and keep your whole face inside the oval');
-      setStatus(`Waiting for valid frame · 0/${WEB_CAPTURE_FRAME_COUNT}`);
+      setStatus(`Waiting for valid frame · 0/${frameCount}`);
       await wait(700);
 
       let attempts = 0;
-      while (frames.length < WEB_CAPTURE_FRAME_COUNT && attempts < MAX_FRAME_ATTEMPTS) {
+      while (frames.length < frameCount && attempts < frameCount * 2) {
         attempts += 1;
         const candidate = frame();
-        setStatus(`Checking liveness for frame ${frames.length + 1}/${WEB_CAPTURE_FRAME_COUNT}…`);
+        setStatus(`Checking liveness for frame ${frames.length + 1}/${frameCount}…`);
         try {
           await axios.post(`${API_URL}/leave/parent/face-frame-check`, {
             purpose,
@@ -117,7 +126,7 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
           const frameMessage = frameError.response?.data?.error || 'Keep your face inside the oval';
           setError(frameMessage);
           setCameraPrompt(frameMessage);
-          setStatus(`Frame not counted · ${frames.length}/${WEB_CAPTURE_FRAME_COUNT} valid`);
+          setStatus(`Frame not counted · ${frames.length}/${frameCount} valid`);
           await wait(900);
           continue;
         }
@@ -125,11 +134,11 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
         setCapturedFrames([...frames]);
         setError('');
         setCameraPrompt('Good — keep looking straight inside the oval');
-        setStatus(`Valid frame ${frames.length}/${WEB_CAPTURE_FRAME_COUNT}`);
-        if (frames.length < WEB_CAPTURE_FRAME_COUNT) await wait(400);
+        setStatus(`Valid frame ${frames.length}/${frameCount}`);
+        if (frames.length < frameCount) await wait(400);
       }
-      if (frames.length !== WEB_CAPTURE_FRAME_COUNT) {
-        throw new Error('Could not collect seven valid frames. Keep your face inside the oval and try again.');
+      if (frames.length !== frameCount) {
+        throw new Error(`Could not collect ${frameCount} valid frames. Keep your face inside the oval and try again.`);
       }
       setVerificationState('verifying');
       setCameraPrompt('Verifying your live capture…');
@@ -181,10 +190,10 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
             <div className="mt-4">
               <div className="mb-2 flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-white/40">
                 <span>Server-validated frames</span>
-                <span>{capturedFrames.length}/{WEB_CAPTURE_FRAME_COUNT}</span>
+                <span>{capturedFrames.length}/{requiredFrameCount}</span>
               </div>
-              <div className="grid grid-cols-7 gap-1.5">
-                {Array.from({ length: WEB_CAPTURE_FRAME_COUNT }, (_, index) => {
+              <div className={`grid gap-1.5 ${requiredFrameCount === 3 ? 'grid-cols-3' : 'grid-cols-7'}`}>
+                {Array.from({ length: requiredFrameCount }, (_, index) => {
                   const image = capturedFrames[index];
                   const verified = Boolean(image) && verificationState !== 'rejected';
                   const rejected = verificationState === 'rejected';

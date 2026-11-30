@@ -414,13 +414,15 @@ class ParentFaceInference:
         values = list(frames)
         if len(values) < 3 or len(values) > MAX_CAPTURE_FRAMES:
             raise ParentFaceError(f"Exactly 3 to {MAX_CAPTURE_FRAMES} live camera frames are required")
-        if challenge_action == "straight_face" and len(values) != 7:
-            raise ParentFaceError("Exactly 7 valid face frames are required")
+        straight_face_counts = {"straight_face": 7, "straight_face_3": 3}
+        required_straight_frames = straight_face_counts.get(challenge_action)
+        if required_straight_frames is not None and len(values) != required_straight_frames:
+            raise ParentFaceError(f"Exactly {required_straight_frames} valid face frames are required")
         # One inference at a time prevents ONNX/OpenCV from exhausting a t3.micro.
         with self._lock:
             analyses = [self.analyze_frame(frame, require_guide=True) for frame in values]
         first = analyses[0]
-        if challenge_action == "straight_face":
+        if challenge_action in straight_face_counts:
             challenge_passed = True
         elif challenge_action == "turn_head":
             challenge_passed = (

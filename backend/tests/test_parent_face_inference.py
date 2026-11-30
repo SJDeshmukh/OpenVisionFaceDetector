@@ -77,6 +77,21 @@ def test_seven_similar_straight_frames_are_accepted():
     assert result.challenge_passed is True
 
 
+def test_three_similar_approval_frames_are_accepted():
+    analyses = [_frame_analysis() for _ in range(3)]
+
+    result = _capture_engine(analyses).analyze_capture(["frame"] * 3, "straight_face_3")
+
+    assert result.challenge_passed is True
+
+
+def test_approval_challenge_requires_exactly_three_frames():
+    analyses = [_frame_analysis() for _ in range(4)]
+
+    with pytest.raises(ParentFaceError, match="Exactly 3 valid face frames"):
+        _capture_engine(analyses).analyze_capture(["frame"] * 4, "straight_face_3")
+
+
 def test_web_guide_requires_the_face_to_be_centered_in_the_oval():
     centered_box = np.array([220, 100, 420, 380], dtype=np.float32)
     centered_landmarks = np.array([

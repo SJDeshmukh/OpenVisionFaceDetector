@@ -395,7 +395,8 @@ def create_parent_face_challenge():
                 return jsonify({"error": "Leave request is awaiting another approval stage"}), 409
 
         challenge_id = secrets.token_urlsafe(32)
-        action = "straight_face"
+        required_frames = 7 if purpose == "enrollment" else 3
+        action = "straight_face" if purpose == "enrollment" else "straight_face_3"
         now = datetime.now(timezone.utc)
         expires_at = now + timedelta(minutes=5)
         cursor.execute(
@@ -416,7 +417,7 @@ def create_parent_face_challenge():
             "challenge_id": challenge_id,
             "action": action,
             "instruction": "Look straight and keep your whole face inside the oval",
-            "required_frames": 7,
+            "required_frames": required_frames,
             "expires_at": expires_at.isoformat(),
         })
     finally:
