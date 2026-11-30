@@ -30,6 +30,10 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
 
   useEffect(() => {
     let cancelled = false;
+    if (!window.isSecureContext) {
+      setError('Camera requires a secure connection (HTTPS). Please access this page over HTTPS.');
+      return undefined;
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
       setError('This browser does not support secure camera capture.');
       return undefined;
@@ -47,7 +51,25 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
         videoRef.current.srcObject = stream;
         setStatus('Center your face inside the guide');
       }
-    }).catch(() => setError('Camera access is required. Allow camera permission and try again.'));
+    }).catch((err) => {
+      if (err.name === 'NotAllowedError') {
+        setError('Camera permission was denied. Please allow camera access in your browser settings and reload.');
+      } else if (err.name === 'NotFoundError') {
+        setError('No camera found on this device. Please connect a camera and try again.');
+      } else if (err.name === 'NotReadableError' || err.name === 'AbortError') {
+        setError('Camera is in use by another application. Close other apps using the camera and try again.');
+      } else if (err.name === 'OverconstrainedError') {
+        // Retry without facing mode constraint (some laptops reject 'user')
+        navigator.mediaDevices.getUserMedia({ video: true, audio: false }).then(stream => {
+          if (cancelled) { stream.getTracks().forEach(t => t.stop()); return; }
+          streamRef.current = stream;
+          if (videoRef.current) { videoRef.current.srcObject = stream; setStatus('Center your face inside the guide'); }
+        }).catch(() => setError('Camera could not be started. Please check your camera and try again.'));
+        return;
+      } else {
+        setError(`Camera error: ${err.message || 'Unknown error'}. Try using HTTPS or a different browser.`);
+      }
+    });
     return () => {
       cancelled = true;
       streamRef.current?.getTracks().forEach(track => track.stop());
