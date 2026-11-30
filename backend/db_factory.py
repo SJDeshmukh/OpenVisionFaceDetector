@@ -284,7 +284,13 @@ class PostgresCursorWrapper:
              match = re.search(r"INSERT\s+INTO\s+([a-zA-Z0-9_]+)", sql_pg, re.IGNORECASE)
              if match:
                  table_name = match.group(1)
-                 if table_name not in ['system_users', 'active_sessions', 'system_settings', 'audit_logs', 'parent_tokens', 'salary_reauth_tokens']: 
+                 if table_name not in [
+                     'system_users', 'active_sessions', 'system_settings',
+                     'audit_logs', 'parent_tokens', 'salary_reauth_tokens',
+                     # This table is keyed by challenge_hash and deliberately
+                     # has no synthetic integer id column.
+                     'parent_face_challenges',
+                 ]:
                      sql_pg += " RETURNING id"
                      auto_returning_added = True
         

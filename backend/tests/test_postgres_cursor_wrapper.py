@@ -59,3 +59,18 @@ def test_implicit_returning_is_consumed_for_lastrowid_compatibility():
 
     assert raw.executed_sql.endswith(" RETURNING id")
     assert wrapped.lastrowid == 41
+
+
+def test_insert_does_not_add_returning_id_for_hash_keyed_face_challenge():
+    raw = FakeInsertCursor([])
+    wrapped = _wrapper_class()(raw)
+
+    wrapped.execute(
+        """INSERT INTO parent_face_challenges
+           (challenge_hash, vendor_id, parent_id, purpose, action, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        ("hash", 9, 146, "enrollment", "move_closer", "2026-11-30T05:31:34+00:00"),
+    )
+
+    assert "RETURNING id" not in raw.executed_sql
+    assert wrapped.lastrowid is None
