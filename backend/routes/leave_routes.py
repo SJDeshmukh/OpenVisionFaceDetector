@@ -168,8 +168,8 @@ def _challenge_hash(challenge_id):
     return hashlib.sha256(str(challenge_id).encode("utf-8")).hexdigest()
 
 
-def _consume_parent_face_challenge(
-    conn, cursor, *, challenge_id, vendor_id, parent_id, purpose, leave_request_id=None
+def _valid_parent_face_challenge(
+    cursor, *, challenge_id, vendor_id, parent_id, purpose, leave_request_id=None
 ):
     now = datetime.now(timezone.utc)
     cursor.execute(
@@ -207,6 +207,21 @@ def _consume_parent_face_challenge(
         or stored_request != expected_request
     ):
         raise ParentFaceError("Face challenge is invalid or expired")
+    return item
+
+
+def _consume_parent_face_challenge(
+    conn, cursor, *, challenge_id, vendor_id, parent_id, purpose, leave_request_id=None
+):
+    now = datetime.now(timezone.utc)
+    item = _valid_parent_face_challenge(
+        cursor,
+        challenge_id=challenge_id,
+        vendor_id=vendor_id,
+        parent_id=parent_id,
+        purpose=purpose,
+        leave_request_id=leave_request_id,
+    )
     cursor.execute(
         """UPDATE parent_face_challenges SET used_at = ?
            WHERE challenge_hash = ? AND vendor_id = ? AND parent_id = ?
@@ -330,9 +345,9 @@ def create_parent_face_challenge():
                 return jsonify({"error": "Leave request is awaiting another approval stage"}), 409
 
         challenge_id = secrets.token_urlsafe(32)
-        action = secrets.choice(("turn_head", "move_closer"))
+        action = "straight_face"
         now = datetime.now(timezone.utc)
-        expires_at = now + timedelta(minutes=2)
+        expires_at = now + timedelta(minutes=5)
         cursor.execute(
             "DELETE FROM parent_face_challenges WHERE expires_at < ?",
             ((now - timedelta(days=1)).isoformat(),),
@@ -347,19 +362,80 @@ def create_parent_face_challenge():
             ),
         )
         conn.commit()
-        instructions = {
-            "turn_head": "Keep still, then slowly turn your head to either side",
-            "move_closer": "Keep still, then move slightly closer to the camera",
-        }
         return jsonify({
             "challenge_id": challenge_id,
             "action": action,
-            "instruction": instructions[action],
-            "required_frames": 5,
+            "instruction": "Look straight and keep your whole face inside the oval",
+            "required_frames": 7,
             "expires_at": expires_at.isoformat(),
         })
     finally:
         conn.close()
+
+
+@leave_bp.route("/parent/face-frame-check", methods=["POST"])
+@rate_limit(
+    key_func=lambda: f"parent-face-frame:{getattr(g, 'username', get_client_ip())}",
+    limit=30,
+    window=300,
+)
+def check_parent_face_frame():
+    """Count only server-verified, in-guide frames toward web enrollment."""
+    vendor_id, error = authenticate_vendor_access()
+    if error:
+        return error
+    try:
+        data = _parent_face_json()
+    except ParentFacePayloadTooLarge as exc:
+        return jsonify({"error": str(exc)}), 413
+    except ParentFaceError as exc:
+        return jsonify({"error": str(exc)}), 400
+    try:
+        _require_trusted_parent_origin()
+    except ParentFaceError as exc:
+        return jsonify({"error": str(exc)}), 403
+
+    purpose = str(data.get("purpose") or "").strip().lower()
+    challenge_id = str(data.get("challenge_id") or "").strip()
+    frame = data.get("frame")
+    if purpose not in {"enrollment", "approval"} or not challenge_id or not isinstance(frame, str):
+        return jsonify({"error": "Invalid face frame request"}), 400
+    try:
+        leave_request_id = int(data.get("request_id")) if purpose == "approval" else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "A valid leave request is required"}), 400
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        parent = _authenticated_parent(cursor, vendor_id)
+        if not parent:
+            return jsonify({"error": "Parent access required"}), 403
+        try:
+            _valid_parent_face_challenge(
+                cursor,
+                challenge_id=challenge_id,
+                vendor_id=vendor_id,
+                parent_id=parent["id"],
+                purpose=purpose,
+                leave_request_id=leave_request_id,
+            )
+        except ParentFaceError as exc:
+            return jsonify({"error": str(exc), "code": "INVALID_CHALLENGE"}), 409
+    finally:
+        conn.close()
+
+    try:
+        analysis = get_parent_face_inference().analyze_frame(frame, require_guide=True)
+    except ParentFaceError as exc:
+        return jsonify({"error": str(exc), "code": "INVALID_FRAME"}), 422
+    except RuntimeError:
+        logger.exception("Parent face frame validation is unavailable")
+        return jsonify({"error": "Face verification is temporarily unavailable"}), 503
+    return jsonify({
+        "valid": True,
+        "live_score": round(float(analysis.live_score), 4),
+    })
 
 
 def _authenticated_leave_staff(vendor_id, required_role=None):

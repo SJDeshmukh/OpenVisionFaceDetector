@@ -65,8 +65,30 @@ def _capture_engine(analyses):
     engine = object.__new__(ParentFaceInference)
     engine._lock = threading.RLock()
     iterator = iter(analyses)
-    engine.analyze_frame = lambda _frame: next(iterator)
+    engine.analyze_frame = lambda _frame, **_kwargs: next(iterator)
     return engine
+
+
+def test_seven_similar_straight_frames_are_accepted():
+    analyses = [_frame_analysis() for _ in range(7)]
+
+    result = _capture_engine(analyses).analyze_capture(["frame"] * 7, "straight_face")
+
+    assert result.challenge_passed is True
+
+
+def test_web_guide_requires_the_face_to_be_centered_in_the_oval():
+    centered_box = np.array([220, 100, 420, 380], dtype=np.float32)
+    centered_landmarks = np.array([
+        270, 210, 370, 210, 320, 260, 280, 320, 360, 320,
+    ], dtype=np.float32)
+    outside_box = centered_box + np.array([250, 0, 250, 0], dtype=np.float32)
+    outside_landmarks = centered_landmarks + np.tile([250, 0], 5)
+    clipped_box = np.array([80, 30, 560, 450], dtype=np.float32)
+
+    assert ParentFaceInference.face_inside_guide(centered_box, centered_landmarks, 640, 480)
+    assert not ParentFaceInference.face_inside_guide(outside_box, outside_landmarks, 640, 480)
+    assert not ParentFaceInference.face_inside_guide(clipped_box, centered_landmarks, 640, 480)
 
 
 def test_five_frame_turn_head_challenge_accepts_guided_movement():

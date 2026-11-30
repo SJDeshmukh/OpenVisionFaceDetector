@@ -27,7 +27,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 MAX_UPLOAD_BYTES = int(os.environ.get("PARENT_FACE_MAX_UPLOAD_BYTES", 2_000_000))
 MAX_IMAGE_PIXELS = int(os.environ.get("PARENT_FACE_MAX_IMAGE_PIXELS", 2_500_000))
 MIN_IMAGE_SIDE = int(os.environ.get("PARENT_FACE_MIN_IMAGE_SIDE", 240))
-MAX_CAPTURE_FRAMES = int(os.environ.get("PARENT_FACE_MAX_CAPTURE_FRAMES", 5))
+MAX_CAPTURE_FRAMES = max(7, int(os.environ.get("PARENT_FACE_MAX_CAPTURE_FRAMES", 7)))
 LIVENESS_THRESHOLD = float(os.environ.get("PARENT_FACE_LIVENESS_THRESHOLD", 0.78))
 MOIRE_THRESHOLD = float(os.environ.get("PARENT_FACE_MOIRE_THRESHOLD", 2.2))
 MATCH_THRESHOLD = float(os.environ.get("PARENT_FACE_MATCH_THRESHOLD", 0.58))
@@ -352,7 +352,35 @@ class ParentFaceInference:
         excess = (profile[low:high + 1] - baseline[low:high + 1]) / np.maximum(baseline[low:high + 1], 1e-6)
         return float(max(0.0, np.max(excess[valid])))
 
-    def analyze_frame(self, image: str | bytes) -> FrameAnalysis:
+    @staticmethod
+    def face_inside_guide(box: np.ndarray, landmarks: np.ndarray, width: int, height: int) -> bool:
+        """Match the centered web oval while allowing a small rendering tolerance."""
+        center_x = float(box[0] + box[2]) / 2.0
+        center_y = float(box[1] + box[3]) / 2.0
+        center_metric = (
+            ((center_x - width * 0.5) / max(width * 0.24, 1.0)) ** 2
+            + ((center_y - height * 0.5) / max(height * 0.32, 1.0)) ** 2
+        )
+        points = np.asarray(landmarks, dtype=np.float32).reshape(5, 2)
+        point_metrics = (
+            ((points[:, 0] - width * 0.5) / max(width * 0.30, 1.0)) ** 2
+            + ((points[:, 1] - height * 0.5) / max(height * 0.41, 1.0)) ** 2
+        )
+        face_boundary = np.array([
+            [box[0], center_y], [box[2], center_y],
+            [center_x, box[1]], [center_x, box[3]],
+        ], dtype=np.float32)
+        boundary_metrics = (
+            ((face_boundary[:, 0] - width * 0.5) / max(width * 0.30, 1.0)) ** 2
+            + ((face_boundary[:, 1] - height * 0.5) / max(height * 0.41, 1.0)) ** 2
+        )
+        return (
+            center_metric <= 1.0
+            and bool(np.all(point_metrics <= 1.0))
+            and bool(np.all(boundary_metrics <= 1.0))
+        )
+
+    def analyze_frame(self, image: str | bytes, *, require_guide: bool = False) -> FrameAnalysis:
         with self._lock:
             rgb = canonical_rgb(decode_capture(image))
             detections = self.detect(rgb)
@@ -369,6 +397,8 @@ class ParentFaceInference:
             face_width, face_height = float(clipped[2] - clipped[0]), float(clipped[3] - clipped[1])
             if score < 0.5 or min(face_width, face_height) < min(width, height) * 0.12:
                 raise ParentFaceError("Move closer and keep your full face inside the guide")
+            if require_guide and not self.face_inside_guide(clipped, landmarks, width, height):
+                raise ParentFaceError("Center your whole face inside the oval")
             live_score, moire_score = self._liveness(rgb, clipped)
             if live_score < LIVENESS_THRESHOLD:
                 raise ParentFaceError("Liveness check failed. Use your live camera and try again")
@@ -383,12 +413,16 @@ class ParentFaceInference:
     def analyze_capture(self, frames: Iterable[str | bytes], challenge_action: str) -> CaptureAnalysis:
         values = list(frames)
         if len(values) < 3 or len(values) > MAX_CAPTURE_FRAMES:
-            raise ParentFaceError("Exactly 3 to 5 live camera frames are required")
+            raise ParentFaceError(f"Exactly 3 to {MAX_CAPTURE_FRAMES} live camera frames are required")
+        if challenge_action == "straight_face" and len(values) != 7:
+            raise ParentFaceError("Exactly 7 valid face frames are required")
         # One inference at a time prevents ONNX/OpenCV from exhausting a t3.micro.
         with self._lock:
-            analyses = [self.analyze_frame(frame) for frame in values]
+            analyses = [self.analyze_frame(frame, require_guide=True) for frame in values]
         first = analyses[0]
-        if challenge_action == "turn_head":
+        if challenge_action == "straight_face":
+            challenge_passed = True
+        elif challenge_action == "turn_head":
             challenge_passed = (
                 max(abs(item.yaw_ratio - first.yaw_ratio) for item in analyses[1:])
                 >= TURN_HEAD_DELTA_THRESHOLD

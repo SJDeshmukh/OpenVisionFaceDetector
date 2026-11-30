@@ -9,7 +9,8 @@ import { useAuth } from '../context/AuthContext';
 import BrandLogo from '../components/BrandLogo';
 
 const wait = (duration) => new Promise(resolve => window.setTimeout(resolve, duration));
-const WEB_CAPTURE_FRAME_COUNT = 5;
+const WEB_CAPTURE_FRAME_COUNT = 7;
+const MAX_FRAME_ATTEMPTS = 14;
 
 const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }) => {
   const videoRef = useRef(null);
@@ -20,7 +21,6 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
   const [capturedFrames, setCapturedFrames] = useState([]);
   const [verificationState, setVerificationState] = useState('idle');
   const [cameraPrompt, setCameraPrompt] = useState('Center your face inside the oval');
-  const [countdown, setCountdown] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -51,25 +51,35 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
   const frame = () => {
     const video = videoRef.current;
     if (!video || video.readyState < 2 || !video.videoWidth) throw new Error('Camera is not ready');
-    const maxWidth = 640;
-    const scale = Math.min(1, maxWidth / video.videoWidth);
-    const width = Math.round(video.videoWidth * scale);
-    const height = Math.round(video.videoHeight * scale);
+    // Crop the camera to the same 4:3 object-cover viewport shown behind the
+    // oval. The server therefore validates the exact region the parent sees.
+    const width = 640;
+    const height = 480;
+    const targetAspect = width / height;
+    const sourceAspect = video.videoWidth / video.videoHeight;
+    let sourceX = 0;
+    let sourceY = 0;
+    let sourceWidth = video.videoWidth;
+    let sourceHeight = video.videoHeight;
+    if (sourceAspect > targetAspect) {
+      sourceWidth = video.videoHeight * targetAspect;
+      sourceX = (video.videoWidth - sourceWidth) / 2;
+    } else if (sourceAspect < targetAspect) {
+      sourceHeight = video.videoWidth / targetAspect;
+      sourceY = (video.videoHeight - sourceHeight) / 2;
+    }
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext('2d', { alpha: false });
     // The preview is mirrored with CSS only. drawImage receives the canonical,
     // unmirrored camera pixels expected by the server and Android model contract.
-    context.drawImage(video, 0, 0, width, height);
+    context.drawImage(
+      video,
+      sourceX, sourceY, sourceWidth, sourceHeight,
+      0, 0, width, height,
+    );
     return canvas.toDataURL('image/jpeg', 0.82);
-  };
-
-  const captureVisibleFrame = (frames) => {
-    const image = frame();
-    frames.push(image);
-    setCapturedFrames([...frames]);
-    return image;
   };
 
   const capture = async () => {
@@ -78,37 +88,50 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
     setError('');
     setCapturedFrames([]);
     setVerificationState('capturing');
-    setCountdown(null);
     try {
       const { data: challenge } = await axios.post(`${API_URL}/leave/parent/face-challenge`, {
         purpose,
         request_id: requestId || undefined,
       });
       const frames = [];
-      const movementInstruction = challenge.action === 'turn_head'
-        ? 'Turn your head clearly left or right, then hold it there'
-        : 'Move your face noticeably closer, then hold it there';
-      setCameraPrompt('Look straight and hold still');
-      setStatus(`Look straight and hold still · 0/${WEB_CAPTURE_FRAME_COUNT}`);
-      await wait(900);
-      captureVisibleFrame(frames);
+      setCameraPrompt('Look straight and keep your whole face inside the oval');
+      setStatus(`Waiting for valid frame · 0/${WEB_CAPTURE_FRAME_COUNT}`);
+      await wait(700);
 
-      setCameraPrompt(movementInstruction);
-      for (let value = 3; value >= 1; value -= 1) {
-        setCountdown(value);
-        setStatus(`${movementInstruction} · Capturing in ${value}`);
-        await wait(1000);
+      let attempts = 0;
+      while (frames.length < WEB_CAPTURE_FRAME_COUNT && attempts < MAX_FRAME_ATTEMPTS) {
+        attempts += 1;
+        const candidate = frame();
+        setStatus(`Checking liveness for frame ${frames.length + 1}/${WEB_CAPTURE_FRAME_COUNT}…`);
+        try {
+          await axios.post(`${API_URL}/leave/parent/face-frame-check`, {
+            purpose,
+            request_id: requestId || undefined,
+            challenge_id: challenge.challenge_id,
+            frame: candidate,
+          });
+        } catch (frameError) {
+          if (frameError.response?.data?.code !== 'INVALID_FRAME') throw frameError;
+          const frameMessage = frameError.response?.data?.error || 'Keep your face inside the oval';
+          setError(frameMessage);
+          setCameraPrompt(frameMessage);
+          setStatus(`Frame not counted · ${frames.length}/${WEB_CAPTURE_FRAME_COUNT} valid`);
+          await wait(900);
+          continue;
+        }
+        frames.push(candidate);
+        setCapturedFrames([...frames]);
+        setError('');
+        setCameraPrompt('Good — keep looking straight inside the oval');
+        setStatus(`Valid frame ${frames.length}/${WEB_CAPTURE_FRAME_COUNT}`);
+        if (frames.length < WEB_CAPTURE_FRAME_COUNT) await wait(400);
       }
-      setCountdown(null);
-      setCameraPrompt(`${movementInstruction}. Do not return to center yet.`);
-      for (let index = 1; index < WEB_CAPTURE_FRAME_COUNT; index += 1) {
-        captureVisibleFrame(frames);
-        setStatus(`Hold that position · ${index + 1}/${WEB_CAPTURE_FRAME_COUNT}`);
-        if (index < WEB_CAPTURE_FRAME_COUNT - 1) await wait(700);
+      if (frames.length !== WEB_CAPTURE_FRAME_COUNT) {
+        throw new Error('Could not collect seven valid frames. Keep your face inside the oval and try again.');
       }
       setVerificationState('verifying');
       setCameraPrompt('Verifying your live capture…');
-      setStatus('Checking liveness, anti-spoofing and movement…');
+      setStatus('Finalizing liveness and anti-spoofing verification…');
 
       if (purpose === 'enrollment') {
         await axios.post(`${API_URL}/leave/parent/register-face`, {
@@ -128,10 +151,9 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
       onCancel();
     } catch (captureError) {
       setVerificationState('rejected');
-      setCountdown(null);
-      setCameraPrompt('Follow the movement instruction and try again');
+      setCameraPrompt('Center your face inside the oval and try again');
       setError(captureError.response?.data?.error || captureError.message || 'Face verification failed');
-      setStatus('Capture was not accepted. Follow the guide and try again.');
+      setStatus('Capture was not accepted. Follow the oval guide and try again.');
     } finally {
       setBusy(false);
     }
@@ -149,11 +171,6 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
             <video ref={videoRef} autoPlay playsInline muted className="h-full w-full object-cover [transform:scaleX(-1)]" />
             <div className="pointer-events-none absolute inset-[12%_22%] rounded-[45%] border-2 border-violet-300/80 shadow-[0_0_0_999px_rgba(0,0,0,0.28)]" />
             <div className="pointer-events-none absolute inset-x-4 bottom-4 flex items-center justify-center gap-3 rounded-2xl border border-white/15 bg-black/75 px-4 py-3 text-center shadow-xl backdrop-blur-md">
-              {countdown && (
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-violet-500 text-xl font-black text-white shadow-lg shadow-violet-950/50">
-                  {countdown}
-                </span>
-              )}
               <p className="text-sm font-bold leading-5 text-white">{cameraPrompt}</p>
             </div>
           </div>
@@ -161,18 +178,18 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
           {capturedFrames.length > 0 && (
             <div className="mt-4">
               <div className="mb-2 flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-white/40">
-                <span>Captured frames</span>
+                <span>Server-validated frames</span>
                 <span>{capturedFrames.length}/{WEB_CAPTURE_FRAME_COUNT}</span>
               </div>
-              <div className="grid grid-cols-5 gap-2">
+              <div className="grid grid-cols-7 gap-1.5">
                 {Array.from({ length: WEB_CAPTURE_FRAME_COUNT }, (_, index) => {
                   const image = capturedFrames[index];
-                  const verified = verificationState === 'verified';
+                  const verified = Boolean(image) && verificationState !== 'rejected';
                   const rejected = verificationState === 'rejected';
                   return (
                     <div
                       key={index}
-                      className={`relative aspect-[3/4] overflow-hidden rounded-lg border bg-black/35 ${
+                      className={`relative aspect-[4/3] overflow-hidden rounded-lg border bg-black/35 ${
                         verified ? 'border-emerald-400/70' : rejected ? 'border-red-400/60' : image ? 'border-violet-300/50' : 'border-white/10'
                       }`}
                     >
