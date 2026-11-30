@@ -96,7 +96,7 @@ def test_raised_leave_alert_goes_to_linked_parent_with_portal_link(tmp_path, mon
     assert (vendor_id, phone) == (7, "9000000002")
     assert "Student One" in message
     assert "Request:* #101" in message
-    assert "https://tapinx.in/parent-login?vendor=7&redirect=%2Fparent%2Fleaves" in message
+    assert "https://www.tapinx.in/parent-login?vendor=7&redirect=%2Fparent%2Fleaves" in message
     assert "Family function" in message
     assert "9000000001" not in message
 
@@ -104,7 +104,14 @@ def test_raised_leave_alert_goes_to_linked_parent_with_portal_link(tmp_path, mon
 def test_raised_leave_alert_uses_safe_default_for_invalid_portal_url(monkeypatch):
     monkeypatch.setenv("TAPINX_PORTAL_URL", "file:///etc/passwd")
     assert whatsapp._parent_portal_leave_link(7) == (
-        "https://tapinx.in/parent-login?vendor=7&redirect=%2Fparent%2Fleaves"
+        "https://www.tapinx.in/parent-login?vendor=7&redirect=%2Fparent%2Fleaves"
+    )
+
+
+def test_parent_leave_link_maps_api_apex_to_web_portal(monkeypatch):
+    monkeypatch.setenv("TAPINX_PORTAL_URL", "https://tapinx.in")
+    assert whatsapp._parent_portal_leave_link(9) == (
+        "https://www.tapinx.in/parent-login?vendor=9&redirect=%2Fparent%2Fleaves"
     )
 
 

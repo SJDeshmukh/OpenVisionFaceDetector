@@ -258,7 +258,10 @@ def _message_field(value, default="", max_length=180):
 
 def _parent_portal_leave_link(vendor_id):
     """Build a trusted public parent-portal link without accepting request input."""
-    fallback = "https://tapinx.in"
+    # The apex domain currently serves the API; the web dashboard is hosted on
+    # www. Using the apex path makes mobile browsers download the API's plain
+    # text response instead of opening the React parent portal.
+    fallback = "https://www.tapinx.in"
     configured = str(
         os.environ.get("TAPINX_PORTAL_URL")
         or os.environ.get("FRONTEND_URL")
@@ -275,6 +278,8 @@ def _parent_portal_leave_link(vendor_id):
         parsed = urlparse(configured)
     hostname = str(parsed.hostname or "").lower()
     if hostname == "openvisionx.in" or hostname.endswith(".openvisionx.in"):
+        configured = fallback
+    elif hostname == "tapinx.in":
         configured = fallback
     else:
         configured = urlunparse((parsed.scheme, parsed.netloc, "", "", "", ""))
