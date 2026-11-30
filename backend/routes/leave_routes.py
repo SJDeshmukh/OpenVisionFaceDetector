@@ -2,12 +2,24 @@ from flask import Blueprint, request, jsonify, g, Response
 import os
 import re
 import json
-import base64
+import hashlib
+import secrets
+import logging
 import numpy as np
 from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from services.auth_service import authenticate_vendor_access, generate_token_with_claims, hash_password, verify_token, require_auth, login_email_from_profile
-from services.face_service import _normalize_vec, _decode_data_uri_to_rgb
-from services.mobile_face_template import decode_face_template as _decode_face_template
+from services.mobile_face_template import (
+    decode_face_template as _decode_face_template,
+    encode_face_template as _encode_face_template,
+    FID1_FAMILY,
+)
+from services.parent_face_inference import (
+    MATCH_THRESHOLD as PARENT_FACE_MATCH_THRESHOLD,
+    PIPELINE_VERSION as PARENT_FACE_PIPELINE_VERSION,
+    ParentFaceError,
+    decode_capture as _decode_parent_capture,
+    get_parent_face_inference,
+)
 from services.leave_workflow_service import (
     attach_approval_steps,
     current_stage,
@@ -22,10 +34,18 @@ from services.staff_navigation_service import (
     serialize_staff_nav_items_for_features,
 )
 from utils import get_db_connection, log_audit, require_feature
+from middleware.handlers import get_client_ip, rate_limit
+from origin_policy import get_allowed_web_origins
 
 leave_bp = Blueprint('leave_bp', __name__)
+logger = logging.getLogger(__name__)
 
 ALLOWED_LEAVE_ACTIONS = {"approved", "rejected"}
+PARENT_FACE_MAX_REQUEST_BYTES = int(os.environ.get("PARENT_FACE_MAX_REQUEST_BYTES", "8000000"))
+
+
+class ParentFacePayloadTooLarge(ParentFaceError):
+    pass
 
 
 def _leave_date_value(value):
@@ -101,7 +121,7 @@ def _authenticated_parent(cursor, vendor_id):
         return None
     cursor.execute(
         """SELECT id, student_number, selected_person_id, face_template, device_id,
-                  face_image, face_server_template
+                  face_image, face_server_template, face_server_model_version
            FROM parent_users WHERE vendor_id = ? AND username = ?""",
         (vendor_id, g.username),
     )
@@ -119,7 +139,227 @@ def _authenticated_parent(cursor, vendor_id):
         "device_id": row[4],
         "face_image": row[5],
         "face_server_template": row[6],
+        "face_server_model_version": row[7],
     }
+
+
+def _parent_token_platform():
+    token = request.cookies.get("token")
+    if not token:
+        header = request.headers.get("Authorization", "")
+        parts = header.split()
+        if len(parts) == 2 and parts[0].lower() in {"bearer", "token"}:
+            token = parts[1]
+    payload = verify_token(token) if token else None
+    return str((payload or {}).get("platform") or "")
+
+
+def _require_trusted_parent_origin():
+    if _parent_token_platform() != "web":
+        return
+    origin = str(request.headers.get("Origin") or "").rstrip("/")
+    same_origin = str(request.host_url or "").rstrip("/")
+    allowed = set(get_allowed_web_origins())
+    if not origin or (origin != same_origin and origin not in allowed):
+        raise ParentFaceError("Untrusted parent portal request")
+
+
+def _challenge_hash(challenge_id):
+    return hashlib.sha256(str(challenge_id).encode("utf-8")).hexdigest()
+
+
+def _consume_parent_face_challenge(
+    conn, cursor, *, challenge_id, vendor_id, parent_id, purpose, leave_request_id=None
+):
+    now = datetime.now(timezone.utc)
+    cursor.execute(
+        """SELECT purpose, leave_request_id, action, expires_at, used_at
+           FROM parent_face_challenges
+           WHERE challenge_hash = ? AND vendor_id = ? AND parent_id = ?""",
+        (_challenge_hash(challenge_id), vendor_id, parent_id),
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise ParentFaceError("Face challenge is invalid or expired")
+    item = get_row_dict(row)
+    if not isinstance(item, dict):
+        item = {
+            "purpose": row[0], "leave_request_id": row[1], "action": row[2],
+            "expires_at": row[3], "used_at": row[4],
+        }
+    expires_raw = item.get("expires_at")
+    if isinstance(expires_raw, str):
+        try:
+            expires_at = datetime.fromisoformat(expires_raw.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ParentFaceError("Face challenge is invalid or expired") from exc
+    else:
+        expires_at = expires_raw
+    if expires_at and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    expected_request = int(leave_request_id) if leave_request_id is not None else None
+    stored_request = int(item["leave_request_id"]) if item.get("leave_request_id") is not None else None
+    if (
+        item.get("used_at") is not None
+        or not expires_at
+        or expires_at <= now
+        or item.get("purpose") != purpose
+        or stored_request != expected_request
+    ):
+        raise ParentFaceError("Face challenge is invalid or expired")
+    cursor.execute(
+        """UPDATE parent_face_challenges SET used_at = ?
+           WHERE challenge_hash = ? AND vendor_id = ? AND parent_id = ?
+             AND used_at IS NULL AND expires_at > ?""",
+        (now.isoformat(), _challenge_hash(challenge_id), vendor_id, parent_id, now.isoformat()),
+    )
+    if getattr(cursor, "rowcount", 0) != 1:
+        conn.rollback()
+        raise ParentFaceError("Face challenge was already used")
+    conn.commit()
+    return str(item.get("action") or "")
+
+
+def _capture_frames(data, primary_key):
+    frames = data.get("captured_frames")
+    if isinstance(frames, list):
+        values = [item for item in frames if isinstance(item, str) and item.strip()]
+    else:
+        value = data.get(primary_key)
+        values = [value] if isinstance(value, str) and value.strip() else []
+    if not values:
+        raise ParentFaceError("Live camera frames are required")
+    return values
+
+
+def _parent_face_json():
+    length = request.content_length
+    if length is not None and length > PARENT_FACE_MAX_REQUEST_BYTES:
+        raise ParentFacePayloadTooLarge("Face verification request is too large")
+    raw = request.stream.read(PARENT_FACE_MAX_REQUEST_BYTES + 1)
+    if len(raw) > PARENT_FACE_MAX_REQUEST_BYTES:
+        raise ParentFacePayloadTooLarge("Face verification request is too large")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ParentFaceError("Face verification request is invalid") from exc
+    if not isinstance(parsed, dict):
+        raise ParentFaceError("Face verification request is invalid")
+    return parsed
+
+
+def _verify_parent_capture(
+    conn, cursor, *, data, parent, vendor_id, purpose, primary_key, leave_request_id=None
+):
+    frames = _capture_frames(data, primary_key)
+    challenge_id = str(data.get("challenge_id") or "").strip()
+    is_web = _parent_token_platform() == "web"
+    if is_web and not challenge_id:
+        raise ParentFaceError("Start a new live face challenge and try again")
+    if is_web:
+        _require_trusted_parent_origin()
+    if challenge_id:
+        action = _consume_parent_face_challenge(
+            conn,
+            cursor,
+            challenge_id=challenge_id,
+            vendor_id=vendor_id,
+            parent_id=parent["id"],
+            purpose=purpose,
+            leave_request_id=leave_request_id,
+        )
+        return get_parent_face_inference().analyze_capture(frames, action)
+    # Backward-compatible Android path. It remains server-authoritative: local
+    # templates, liveness flags and similarity scores are deliberately ignored.
+    frame = get_parent_face_inference().analyze_frame(frames[0])
+    from services.parent_face_inference import CaptureAnalysis
+    return CaptureAnalysis(frame.embedding, frame.live_score, frame.moire_score, True)
+
+
+@leave_bp.route("/parent/face-challenge", methods=["POST"])
+@rate_limit(
+    key_func=lambda: f"parent-face-challenge:{getattr(g, 'username', get_client_ip())}",
+    limit=12,
+    window=300,
+)
+def create_parent_face_challenge():
+    vendor_id, error = authenticate_vendor_access()
+    if error:
+        return error
+    try:
+        data = _parent_face_json()
+    except ParentFacePayloadTooLarge as exc:
+        return jsonify({"error": str(exc)}), 413
+    except ParentFaceError as exc:
+        return jsonify({"error": str(exc)}), 400
+    try:
+        _require_trusted_parent_origin()
+    except ParentFaceError as exc:
+        return jsonify({"error": str(exc)}), 403
+    purpose = str(data.get("purpose") or "").strip().lower()
+    if purpose not in {"enrollment", "approval"}:
+        return jsonify({"error": "Purpose must be enrollment or approval"}), 400
+    try:
+        leave_request_id = int(data.get("request_id")) if purpose == "approval" else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "A valid leave request is required"}), 400
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        parent = _authenticated_parent(cursor, vendor_id)
+        if not parent:
+            return jsonify({"error": "Parent access required"}), 403
+        if purpose == "enrollment":
+            if parent.get("face_server_template") or parent.get("face_image") or parent.get("face_template"):
+                return jsonify({"error": "Face is already registered. Request a face reset first"}), 409
+        else:
+            cursor.execute(
+                """SELECT * FROM leave_requests
+                   WHERE id = ? AND vendor_id = ? AND student_id = ? AND final_status = 'pending'""",
+                (leave_request_id, vendor_id, parent.get("selected_person_id")),
+            )
+            request_row = cursor.fetchone()
+            if not request_row:
+                return jsonify({"error": "Leave request is not awaiting this parent"}), 409
+            steps = snapshot_request(conn, vendor_id, leave_request_id, get_row_dict(request_row))
+            stage = current_stage(steps)
+            if not stage or stage.get("actor_type") != "parent":
+                return jsonify({"error": "Leave request is awaiting another approval stage"}), 409
+
+        challenge_id = secrets.token_urlsafe(32)
+        action = secrets.choice(("turn_head", "move_closer"))
+        now = datetime.now(timezone.utc)
+        expires_at = now + timedelta(minutes=2)
+        cursor.execute(
+            "DELETE FROM parent_face_challenges WHERE expires_at < ?",
+            ((now - timedelta(days=1)).isoformat(),),
+        )
+        cursor.execute(
+            """INSERT INTO parent_face_challenges
+               (challenge_hash, vendor_id, parent_id, purpose, leave_request_id, action, expires_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                _challenge_hash(challenge_id), vendor_id, parent["id"], purpose,
+                leave_request_id, action, expires_at.isoformat(),
+            ),
+        )
+        conn.commit()
+        instructions = {
+            "turn_head": "Keep still, then slowly turn your head to either side",
+            "move_closer": "Keep still, then move slightly closer to the camera",
+        }
+        return jsonify({
+            "challenge_id": challenge_id,
+            "action": action,
+            "instruction": instructions[action],
+            "required_frames": 3,
+            "expires_at": expires_at.isoformat(),
+        })
+    finally:
+        conn.close()
 
 
 def _authenticated_leave_staff(vendor_id, required_role=None):
@@ -736,24 +976,6 @@ Regards,
     thread.start()
 
 
-def _extract_server_face_template(face_image, vendor_id):
-    """Extract a server-controlled embedding from an audit image."""
-    from tasks import detect_faces_task
-    from services.task_payload_service import store_image_payload
-
-    data_part = face_image.split(",")[-1] if "," in face_image else face_image
-    task_payload = store_image_payload(data_part)
-    result = detect_faces_task.apply_async(
-        args=[task_payload, {"fast": True}, vendor_id]
-    ).get(timeout=60)
-    faces = result.get("faces", [])
-    if not faces:
-        raise ValueError("No face detected in captured image")
-    template = faces[0].get("emb_vec", "")
-    if not template:
-        raise RuntimeError("Failed to extract face embedding")
-    return template
-
 @leave_bp.route("/request", methods=["POST"])
 @require_feature("leave_management")
 def create_leave_request():
@@ -1285,7 +1507,9 @@ def parent_face_status():
         if not parent:
             conn.close()
             return jsonify({"error": "Parent access required"}), 403
-        face_registered = bool(parent.get("face_template") or parent.get("face_image"))
+        face_registered = bool(
+            parent.get("face_server_template") or parent.get("face_template") or parent.get("face_image")
+        )
         conn.close()
         return jsonify({"status": "success", "face_registered": face_registered})
     except Exception as e:
@@ -1294,17 +1518,25 @@ def parent_face_status():
 
 
 @leave_bp.route("/parent/register-face", methods=["POST"])
+@rate_limit(key_func=get_client_ip, limit=10, window=300)
 def parent_register_face():
     vendor_id, error = authenticate_vendor_access()
     if error: return error
     
-    data = request.json
-    student_number = data.get("student_number")
+    try:
+        data = _parent_face_json()
+    except ParentFacePayloadTooLarge as exc:
+        return jsonify({"error": str(exc)}), 413
+    except ParentFaceError as exc:
+        return jsonify({"error": str(exc)}), 400
+    student_number = str(data.get("student_number") or "").strip()
     face_image = data.get("face_image")
-    face_template = data.get("face_template")  # Versioned Base64 from the Android local engine
+    captured_frames = data.get("captured_frames")
+    if not face_image and isinstance(captured_frames, list) and captured_frames:
+        face_image = captured_frames[0]
     
     if not student_number or not face_image:
-        return jsonify({"error": "student_number and face_image required"}), 400
+        return jsonify({"error": "student_number and live camera frames are required"}), 400
 
     conn = get_db_connection()
     c = conn.cursor()
@@ -1319,23 +1551,31 @@ def parent_register_face():
 
     # If this parent already has a registered face, flag it immediately instead
     # of silently overwriting. Re-registration must go through the face-reset flow.
-    if parent.get("face_template") or parent.get("face_image"):
+    if parent.get("face_server_template") or parent.get("face_template") or parent.get("face_image"):
         conn.close()
         return jsonify({
             "status": "already_registered",
             "message": "Face is already registered for this parent account",
         }), 200
 
-    # 1. Proceed with registration
     try:
         is_pg = getattr(conn, "_is_pg", False)
-        server_template = None
         try:
-            server_template = _extract_server_face_template(face_image, vendor_id)
-        except Exception as e:
-            if not face_template:
-                conn.close()
-                return jsonify({"error": f"Inference failed or timed out: {str(e)}"}), 500
+            capture = _verify_parent_capture(
+                conn,
+                c,
+                data=data,
+                parent=parent,
+                vendor_id=vendor_id,
+                purpose="enrollment",
+                primary_key="face_image",
+            )
+            server_template = _encode_face_template(capture.embedding)
+        except ParentFaceError as exc:
+            return jsonify({"error": str(exc)}), 401
+        except RuntimeError:
+            logger.exception("Parent face inference is unavailable")
+            return jsonify({"error": "Face verification is temporarily unavailable"}), 503
 
         # Cross-entity vector duplicate check:
         # A parent CANNOT have the same face as any active student, or any other parent account.
@@ -1343,11 +1583,7 @@ def parent_register_face():
             check_parent_face_duplicate,
             extract_vectors_from_payload,
         )
-        candidate_vecs = []
-        if server_template:
-            candidate_vecs.extend(extract_vectors_from_payload(server_template))
-        if face_template:
-            candidate_vecs.extend(extract_vectors_from_payload(face_template))
+        candidate_vecs = extract_vectors_from_payload(server_template)
 
         is_dup, dup_err = check_parent_face_duplicate(
             conn=conn,
@@ -1360,16 +1596,12 @@ def parent_register_face():
             conn.close()
             return jsonify({"error": dup_err}), 409
 
-        # Web clients without the local model may use the server template for
-        # local storage too; Android keeps its model-specific FID1 template.
-        local_template = face_template or server_template
-
         if is_pg:
-            c.execute("UPDATE parent_users SET face_image = %s, face_template = %s, face_server_template = %s WHERE id = %s AND vendor_id = %s",
-                      (face_image, local_template, server_template, parent["id"], vendor_id))
+            c.execute("UPDATE parent_users SET face_image = %s, face_template = %s, face_server_template = %s, face_server_model_version = %s WHERE id = %s AND vendor_id = %s",
+                      (face_image, server_template, server_template, PARENT_FACE_PIPELINE_VERSION, parent["id"], vendor_id))
         else:
-            c.execute("UPDATE parent_users SET face_image = ?, face_template = ?, face_server_template = ? WHERE id = ? AND vendor_id = ?",
-                      (face_image, local_template, server_template, parent["id"], vendor_id))
+            c.execute("UPDATE parent_users SET face_image = ?, face_template = ?, face_server_template = ?, face_server_model_version = ? WHERE id = ? AND vendor_id = ?",
+                      (face_image, server_template, server_template, PARENT_FACE_PIPELINE_VERSION, parent["id"], vendor_id))
         if c.rowcount == 0:
             conn.close()
             return jsonify({"status": "error", "error": "Parent record not found for this student."}), 404
@@ -1377,22 +1609,34 @@ def parent_register_face():
         conn.close()
         return jsonify({
             "status": "success",
-            "server_verification_ready": bool(server_template),
-            "verification_note": None if server_template else "Server template will be prepared on first approval",
+            "server_verification_ready": True,
+            "live_score": round(float(capture.live_score), 4),
         })
-    except Exception as e:
-        if conn: conn.close()
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        conn.rollback()
+        logger.exception("Unable to register parent face")
+        return jsonify({"error": "Unable to register face"}), 500
+    finally:
+        conn.close()
 
 @leave_bp.route("/parent/approve", methods=["POST"])
+@rate_limit(key_func=get_client_ip, limit=30, window=300)
 def parent_approve_request():
     vendor_id, error = authenticate_vendor_access()
     if error: return error
     
-    data = request.json
+    try:
+        data = _parent_face_json()
+    except ParentFacePayloadTooLarge as exc:
+        return jsonify({"error": str(exc)}), 413
+    except ParentFaceError as exc:
+        return jsonify({"error": str(exc)}), 400
     request_id = data.get("request_id")
     student_number = data.get("student_number")
     captured_face = data.get("captured_face")
+    captured_frames = data.get("captured_frames")
+    if not captured_face and isinstance(captured_frames, list) and captured_frames:
+        captured_face = captured_frames[0]
     action = data.get("action")
     
     if not all([request_id, student_number, action]):
@@ -1431,72 +1675,64 @@ def parent_approve_request():
         if not parent or not (parent.get('face_server_template') or parent.get('face_image') or parent.get('face_template')):
             return jsonify({"error": "Parent face not registered"}), 400
 
-        client_face_template = data.get("face_template")
-        local_verified = bool(data.get("local_verified", False))
-        local_similarity = data.get("local_similarity")
-        stored_local_template = parent.get("face_template")
+        try:
+            capture = _verify_parent_capture(
+                conn,
+                c,
+                data=data,
+                parent=parent,
+                vendor_id=vendor_id,
+                purpose="approval",
+                primary_key="captured_face",
+                leave_request_id=request_id,
+            )
+            live_embedding = capture.embedding
+            stored_server_template = parent.get("face_server_template")
+            stored_embedding = None
+            if (
+                stored_server_template
+                and parent.get("face_server_model_version") == PARENT_FACE_PIPELINE_VERSION
+            ):
+                try:
+                    decoded, family = _decode_face_template(stored_server_template)
+                    if family == FID1_FAMILY:
+                        stored_embedding = decoded
+                except ValueError:
+                    stored_embedding = None
 
-        similarity = 0.0
-        verified = False
-        verification_method = "unknown"
+            # Migrate older server-template families using the audited enrollment
+            # image. The live probe is never compared with a client assertion.
+            if stored_embedding is None and parent.get("face_image"):
+                enrolled = get_parent_face_inference().analyze_frame(parent["face_image"])
+                stored_embedding = enrolled.embedding
+                stored_server_template = _encode_face_template(stored_embedding)
+                c.execute(
+                    """UPDATE parent_users
+                       SET face_server_template = ?, face_server_model_version = ?
+                       WHERE id = ? AND vendor_id = ?""",
+                    (
+                        stored_server_template,
+                        PARENT_FACE_PIPELINE_VERSION,
+                        parent["id"],
+                        vendor_id,
+                    ),
+                )
+                conn.commit()
+            if stored_embedding is None:
+                return jsonify({"error": "Parent face must be registered again"}), 409
+            similarity = float(np.dot(live_embedding, stored_embedding))
+            verified = similarity >= PARENT_FACE_MATCH_THRESHOLD
+            verification_method = "server_challenge_face_match"
+        except ParentFaceError as exc:
+            return jsonify({"error": str(exc)}), 401
+        except RuntimeError:
+            logger.exception("Parent face inference is unavailable")
+            return jsonify({"error": "Face verification is temporarily unavailable"}), 503
 
-        # 1. Ultra-fast 1:1 match if both client live template and stored template exist (<0.1ms dot product)
-        if client_face_template and stored_local_template:
-            try:
-                emb, live_family = _decode_face_template(client_face_template)
-                stored_emb, stored_family = _decode_face_template(stored_local_template)
-                if live_family == stored_family:
-                    similarity = float(np.dot(emb, stored_emb))
-                    if similarity >= 0.58:
-                        verified = True
-                        verification_method = "fast_1to1_template_match"
-            except Exception as e:
-                import logging
-                logging.getLogger(__name__).warning(f"Fast 1:1 template match check exception: {e}")
-
-        # 2. If client already verified locally on-device with anti-spoofing and local similarity >= 0.58
-        if not verified and local_verified and local_similarity is not None:
-            try:
-                sim_float = float(local_similarity)
-                if sim_float >= 0.58:
-                    similarity = sim_float
-                    verified = True
-                    verification_method = "client_anti_spoof_verified"
-            except (ValueError, TypeError):
-                pass
-
-        # 3. Fallback: server-side extraction if client didn't supply template or wasn't verified locally
         if not verified:
-            try:
-                live_server_template = _extract_server_face_template(captured_face, vendor_id)
-                stored_server_template = parent.get("face_server_template")
-                if not stored_server_template and parent.get("face_image"):
-                    stored_server_template = _extract_server_face_template(parent["face_image"], vendor_id)
-                    c.execute(
-                        "UPDATE parent_users SET face_server_template = ? WHERE id = ? AND vendor_id = ?",
-                        (stored_server_template, parent["id"], vendor_id),
-                    )
-                    conn.commit()
+            return jsonify({"error": "Face verification failed", "similarity": similarity}), 401
 
-                if stored_server_template:
-                    emb, live_family = _decode_face_template(live_server_template)
-                    stored_template, stored_family = _decode_face_template(stored_server_template)
-                    if live_family == stored_family:
-                        similarity = float(np.dot(emb, stored_template))
-                        if similarity >= 0.58:
-                            verified = True
-                            verification_method = "server_face_match"
-            except Exception as e:
-                # If inference failed but client had active authenticated parent session and local verified
-                if local_verified and data.get("liveness_verified"):
-                    verified = True
-                    similarity = float(local_similarity or 0.8)
-                    verification_method = "local_anti_spoof_fallback"
-                else:
-                    return jsonify({"error": f"Inference failed or timed out: {str(e)}"}), 500
-
-        if not verified or similarity < 0.58:
-             return jsonify({"error": "Face verification failed", "similarity": similarity}), 401
+        capture_digest = hashlib.sha256(_decode_parent_capture(captured_face)).hexdigest()
 
         # Check if this request is a cancellation request
         if int(request_row.get("is_cancellation") or 0) == 1:
@@ -1506,7 +1742,9 @@ def parent_approve_request():
                     "verification": verification_method,
                     "device_id": parent.get("device_id"),
                     "ip": request.remote_addr,
-                    "captured_face": captured_face,
+                    "capture_sha256": capture_digest,
+                    "live_score": round(float(capture.live_score), 4),
+                    "moire_score": round(float(capture.moire_score), 4),
                     "cancellation_approval": True,
                 }, separators=(",", ":"))
                 now_iso = datetime.now(timezone.utc).isoformat()
@@ -1610,23 +1848,29 @@ def parent_approve_request():
                     "method": verification_method,
                 })
 
-        decide_current_stage(
-            conn,
-            vendor_id,
-            request_row,
-            action,
-            actor_type="parent",
-            role_key="parent",
-            actor_id=parent["id"],
-            actor_name=parent["student_number"],
-            metadata={
-                "face_similarity": similarity,
-                "verification": verification_method,
-                "device_id": parent.get("device_id"),
-                "ip": request.remote_addr,
-                "captured_face": captured_face,
-            },
-        )
+        try:
+            decide_current_stage(
+                conn,
+                vendor_id,
+                request_row,
+                action,
+                actor_type="parent",
+                role_key="parent",
+                actor_id=parent["id"],
+                actor_name=parent["student_number"],
+                metadata={
+                    "face_similarity": similarity,
+                    "verification": verification_method,
+                    "device_id": parent.get("device_id"),
+                    "ip": request.remote_addr,
+                    "capture_sha256": capture_digest,
+                    "live_score": round(float(capture.live_score), 4),
+                    "moire_score": round(float(capture.moire_score), 4),
+                },
+            )
+        except (ValueError, RuntimeError):
+            conn.rollback()
+            return jsonify({"error": "Leave request was already processed"}), 409
         if action == "approved":
             new_steps = snapshot_request(conn, vendor_id, request_id)
             nxt_st = current_stage(new_steps)

@@ -1,4 +1,5 @@
 import os
+import json
 import sqlite3
 import importlib
 import sys
@@ -112,6 +113,24 @@ class TestParentCleanup(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, f"Email-based parent login failed: {response.data}")
         self.assertEqual(response.json.get("status"), "success")
+
+    def test_parent_web_login_uses_only_student_id_and_mobile(self):
+        self._create_student(student_number="HOSTEL-42", phone="9876543210")
+        response = self.client.post('/api/parents/login', headers={"Origin": "http://localhost"}, json={
+            "student_id": "HOSTEL-42",
+            "mobile_number": "9876543210",
+            "device_id": "web-test-device",
+            "platform": "web",
+        })
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertNotIn("token", response.json)
+        self.assertNotIn("face_template", response.json)
+        self.assertIn("token=", response.headers.get("Set-Cookie", ""))
+
+        current = self.client.get('/api/auth/me')
+        self.assertEqual(current.status_code, 200, current.data)
+        self.assertEqual(current.json.get("role"), "parent")
+        self.assertEqual(current.json.get("student_number"), "HOSTEL-42")
 
 if __name__ == '__main__':
     unittest.main()

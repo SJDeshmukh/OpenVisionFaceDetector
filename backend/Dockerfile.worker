@@ -25,6 +25,7 @@ RUN pip install --no-cache-dir torch torchvision --index-url https://download.py
 # Copy Local Packages (Inference Engines)
 COPY multiple_face_detection ./multiple_face_detection
 COPY backend ./backend
+COPY FaceRecognition-Android/app/src/main/assets/models/*.onnx ./backend/models/parent_face/
 
 # 4. NOTE: Models should be mounted via volumes to save disk space
 ENV PYTHONPATH=/app/backend:/app:/app/multiple_face_detection

@@ -36,15 +36,31 @@ def _resolve_socket_identity(auth=None, data=None):
     conn = get_db_connection()
     try:
         c = conn.cursor()
-        c.execute("SELECT vendor_id, role FROM system_users WHERE username = ?", (payload['username'],))
-        row = c.fetchone()
         parent_id = None
-        if not row and payload.get('role') == 'parent':
-            c.execute("SELECT vendor_id, id FROM parent_users WHERE username = ?", (payload['username'],))
+        if payload.get('role') == 'parent':
+            c.execute(
+                "SELECT vendor_id, id, session_version FROM parent_users WHERE username = ?",
+                (payload['username'],),
+            )
             parent = c.fetchone()
             if parent:
-                row = (parent[0], 'parent')
-                parent_id = parent[1]
+                parent_session_version = (
+                    parent['session_version'] if hasattr(parent, 'keys') else parent[2]
+                ) or 1
+                try:
+                    token_session_version = int(payload.get('sv'))
+                except (TypeError, ValueError):
+                    token_session_version = None
+                if token_session_version != int(parent_session_version):
+                    return None
+                parent_vendor_id = parent['vendor_id'] if hasattr(parent, 'keys') else parent[0]
+                parent_id = parent['id'] if hasattr(parent, 'keys') else parent[1]
+                row = (parent_vendor_id, 'parent')
+            else:
+                row = None
+        else:
+            c.execute("SELECT vendor_id, role FROM system_users WHERE username = ?", (payload['username'],))
+            row = c.fetchone()
         if not row:
             return None
         vendor_id = row['vendor_id'] if hasattr(row, 'keys') else row[0]
@@ -93,6 +109,8 @@ def register_socket_handlers(socketio):
         identity = _socket_identity(data)
         if not identity:
             return {'error': 'unauthorized'}, 401
+        if identity['role'] == 'parent':
+            return {'error': 'forbidden'}, 403
         requested = (data or {}).get('vendor_id')
         vendor_id = requested if identity['role'] == 'super_admin' and requested else identity['vendor_id']
         if vendor_id is None:
@@ -120,6 +138,8 @@ def register_socket_handlers(socketio):
         identity = _socket_identity(data)
         if not identity:
             return {'error': 'unauthorized'}, 401
+        if identity['role'] == 'parent':
+            return {'error': 'forbidden'}, 403
         requested = (data or {}).get('vendor_id')
         vendor_id = requested if identity['role'] == 'super_admin' and requested else identity['vendor_id']
         if vendor_id is None or (identity['role'] != 'super_admin' and requested is not None and str(requested) != str(vendor_id)):

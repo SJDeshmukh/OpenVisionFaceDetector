@@ -8,6 +8,8 @@ import Reports from './pages/Reports';
 import Settings from './pages/Settings';
 import AuditLogs from './pages/AuditLogs';
 import Login from './pages/Login';
+import ParentLogin from './pages/ParentLogin';
+import ParentPortal from './pages/ParentPortal';
 import Recharge from './pages/Recharge';
 import Timetable from './pages/Timetable';
 import Wages from './pages/Wages';
@@ -47,6 +49,9 @@ const RootRedirect = () => {
   if (user?.role === 'staff') {
     return <Navigate to="/leave-management" replace />;
   }
+  if (user?.role === 'parent') {
+    return <Navigate to="/parent" replace />;
+  }
   if (user?.role === 'user' || user?.role === 'student') {
     const isStudent = usesStudentRecords(user?.vertical);
     return <Navigate to={isStudent ? "/leave-management" : "/attendance"} replace />;
@@ -60,6 +65,9 @@ const ProtectedRoute = ({ allowedRoles }) => {
   const location = useLocation();
 
   if (!user) {
+    if (location.pathname.startsWith('/parent')) {
+      return <Navigate to="/parent-login" replace />;
+    }
     const currentTarget = location.pathname + location.search;
     const loginTarget = currentTarget && currentTarget !== '/'
       ? `/login?redirect=${encodeURIComponent(currentTarget)}`
@@ -78,6 +86,7 @@ const ProtectedRoute = ({ allowedRoles }) => {
     // If role not allowed, redirect to home or authorized page
     if (user.role === 'super_admin') return <Navigate to="/admin/vendors" replace />;
     if (user.role === 'staff') return <Navigate to="/leave-management" replace />;
+    if (user.role === 'parent') return <Navigate to="/parent" replace />;
     if (user.role === 'user' || user.role === 'student') {
       const isStudent = usesStudentRecords(user?.vertical);
       return <Navigate to={isStudent ? "/leave-management" : "/attendance"} replace />;
@@ -137,10 +146,15 @@ function App() {
           <SessionTransitionLayer />
           <Routes>
             <Route path="/login" element={<Login />} />
+            <Route path="/parent-login" element={<ParentLogin />} />
             <Route path="/privacy-policy" element={<PrivacyPolicy />} />
             <Route path="/privacy" element={<Navigate to="/privacy-policy" replace />} />
             <Route path="/leave" element={<Navigate to="/leave-management" replace />} />
             <Route path="/super_admin" element={<SuperAdminLogin />} />
+
+            <Route element={<ProtectedRoute allowedRoles={['parent']} />}>
+              <Route path="/parent" element={<ParentPortal />} />
+            </Route>
 
             {/* Standalone Protected Routes */}
             <Route element={<ProtectedRoute allowedRoles={['vendor_admin', 'admin']} />}>

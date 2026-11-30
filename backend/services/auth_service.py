@@ -179,11 +179,28 @@ def authenticate_vendor_access():
         conn = get_db_connection()
         c = conn.cursor()
 
-        c.execute("SELECT vendor_id, role FROM system_users WHERE username = ?", (username,))
-        user_row = c.fetchone()
-
-        if not user_row and role == 'parent':
-            c.execute("SELECT vendor_id, 'parent' as role FROM parent_users WHERE username = ?", (username,))
+        if role == 'parent':
+            c.execute(
+                "SELECT vendor_id, 'parent' as role, session_version FROM parent_users WHERE username = ?",
+                (username,),
+            )
+            user_row = c.fetchone()
+            if user_row:
+                parent_session_version = (
+                    user_row["session_version"] if hasattr(user_row, "keys") else user_row[2]
+                ) or 1
+                try:
+                    token_session_version = int(user_data.get("sv"))
+                except (TypeError, ValueError):
+                    token_session_version = None
+                if token_session_version != int(parent_session_version):
+                    conn.close()
+                    return None, (jsonify({
+                        "error": "Session expired. Please log in again.",
+                        "code": "UNAUTHORIZED",
+                    }), 401)
+        else:
+            c.execute("SELECT vendor_id, role FROM system_users WHERE username = ?", (username,))
             user_row = c.fetchone()
 
         if token and token_platform in _PERSISTENT_PLATFORMS:

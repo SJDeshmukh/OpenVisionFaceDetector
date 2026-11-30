@@ -213,6 +213,7 @@ export const AuthProvider = ({ children }) => {
           backend_service_id: data.backend_service_id, vendor_config: data.vendor_config,
           features: data.features || [], vertical: data.vertical,
           web_login_enabled: data.web_login_enabled, person_id: data.person_id,
+          student_number: data.student_number,
           id: data.username,
         });
         localStorage.setItem('user', JSON.stringify(next));
@@ -245,7 +246,10 @@ export const AuthProvider = ({ children }) => {
           // The backend has already rejected this session. Clear the local view
           // without sending another logout request, then leave protected routes.
           void logout({ serverAlreadyRevoked: true }).finally(() => {
-            if (window.location.pathname !== '/login') window.location.assign('/login');
+            const target = window.location.pathname.startsWith('/parent')
+              ? '/parent-login'
+              : '/login';
+            if (window.location.pathname !== target) window.location.assign(target);
           });
         } else if (status === 403 && suspended) {
           void logout().then((result) => {
@@ -397,6 +401,42 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  const parentLogin = async (studentId, mobileNumber, vendorId = null) => {
+    try {
+      let deviceId = localStorage.getItem('web_device_id');
+      if (!deviceId) {
+        deviceId = `web-${crypto.randomUUID()}`;
+        localStorage.setItem('web_device_id', deviceId);
+      }
+      const payload = {
+        student_id: String(studentId || '').trim(),
+        mobile_number: String(mobileNumber || '').trim(),
+        device_id: deviceId,
+        platform: 'web',
+      };
+      if (vendorId) payload.vendor_id = vendorId;
+      const { data } = await axios.post(`${API_URL}/parents/login`, payload);
+      if (data?.status !== 'success') {
+        return { success: false, error: data?.error || 'Unable to sign in' };
+      }
+      setEntryTransitionPending(true);
+      setStaffSession(null);
+      localStorage.removeItem('staffSession');
+      applyStaffSession(null);
+      const current = await refreshUserData();
+      if (!current || current.role !== 'parent') {
+        await clearLocalSession();
+        return { success: false, error: 'Unable to open the parent portal' };
+      }
+      return { success: true, role: 'parent', faceRegistered: Boolean(data.face_registered) };
+    } catch (error) {
+      return {
+        success: false,
+        error: error.response?.data?.error || error.message || 'Unable to sign in',
+      };
+    }
+  };
+
   const googleLogin = async () => {
     try {
       let deviceId = localStorage.getItem('web_device_id');
@@ -479,7 +519,7 @@ export const AuthProvider = ({ children }) => {
 
   return (
     <AuthContext.Provider value={{
-      user, staffSession, login, googleLogin, logout, loginAsStaff, logoutStaff,
+      user, staffSession, login, parentLogin, googleLogin, logout, loginAsStaff, logoutStaff,
       loading, refreshFeatures: refreshUserData, refreshUserData,
       entryTransitionPending, sessionTransition,
       isAuthTransitioning: sessionTransition.active,

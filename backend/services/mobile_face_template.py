@@ -11,6 +11,19 @@ FID1_FAMILY = "mobilefacenet-arcface-v1"
 LEGACY_RAW_FAMILY = "legacy-raw"
 
 
+def encode_face_template(vector):
+    """Serialize a normalized vector in the Android-compatible FID1 format."""
+    embedding = np.asarray(vector, dtype=np.float32).reshape(-1)
+    if embedding.size != EMBEDDING_DIMENSION or not np.all(np.isfinite(embedding)):
+        raise ValueError("Expected a finite 512-D embedding")
+    norm = float(np.linalg.norm(embedding))
+    if not np.isfinite(norm) or norm < 1e-8:
+        raise ValueError("Template has zero magnitude")
+    embedding = embedding / norm
+    raw = b"FID1" + struct.pack(">I", EMBEDDING_DIMENSION) + embedding.astype(">f4").tobytes()
+    return base64.b64encode(raw).decode("ascii")
+
+
 def decode_face_template(encoded):
     """Return a normalized float vector and its model/serialization family."""
     if not isinstance(encoded, str) or not encoded.strip():

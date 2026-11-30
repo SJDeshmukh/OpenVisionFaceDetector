@@ -9,6 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2
 COPY backend/requirements.txt /app/backend/requirements.txt
 RUN pip install --upgrade pip && pip install --no-cache-dir -r /app/backend/requirements.txt
 COPY backend /app/backend
+COPY FaceRecognition-Android/app/src/main/assets/models/*.onnx /app/backend/models/parent_face/
 WORKDIR /app/backend
 EXPOSE 5001
 ENV PORT=5001

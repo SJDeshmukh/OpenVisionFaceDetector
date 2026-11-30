@@ -35,7 +35,8 @@ def _create_db(db_path):
             face_template TEXT,
             device_id TEXT,
             face_image TEXT,
-            face_server_template TEXT
+            face_server_template TEXT,
+            face_server_model_version TEXT
         );
         CREATE TABLE leave_staff (
             id INTEGER PRIMARY KEY,
@@ -94,8 +95,8 @@ def _create_db(db_path):
         (10, 1, "Student One", "Science", json.dumps({"student_id": "STU-1", "department": "Science"})),
     )
     conn.execute(
-        "INSERT INTO parent_users VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (20, 1, "parent_1_STU-1", "STU-1", 10, "registered-template", "device-1", "audit-image", "server-template"),
+        "INSERT INTO parent_users VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (20, 1, "parent_1_STU-1", "STU-1", 10, "registered-template", "device-1", "audit-image", "server-template", "android-onnx-parent-face-v1"),
     )
     conn.executemany(
         "INSERT INTO leave_staff VALUES (?, ?, ?, ?)",
@@ -175,6 +176,16 @@ def test_student_rector_hod_parent_is_the_only_valid_order(tmp_path, monkeypatch
         "_decode_face_template",
         lambda template: (__import__("numpy").array([1.0]), "test-model"),
     )
+    monkeypatch.setattr(
+        leave_routes,
+        "_verify_parent_capture",
+        lambda *args, **kwargs: type("Capture", (), {
+            "embedding": __import__("numpy").array([1.0]),
+            "live_score": 0.99,
+            "moire_score": 0.01,
+        })(),
+    )
+    monkeypatch.setattr(leave_routes, "FID1_FAMILY", "test-model")
 
     app = Flask(__name__)
 
@@ -219,7 +230,7 @@ def test_student_rector_hod_parent_is_the_only_valid_order(tmp_path, monkeypatch
             "request_id": 100,
             "student_number": "STU-1",
             "action": "approved",
-            "captured_face": "data:image/jpeg;base64,audit-image",
+            "captured_face": "data:image/jpeg;base64,YXVkaXQtaW1hZ2U=",
         },
     ):
         assert _json(leave_routes.parent_approve_request())["status"] == "success"

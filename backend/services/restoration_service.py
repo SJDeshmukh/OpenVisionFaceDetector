@@ -126,7 +126,7 @@ def run_restore(sqlite_backup_path):
         ('invoices', ['id', 'vendor_id', 'amount', 'status', 'due_date', 'generated_at', 'paid_at', 'invoice_date', 'details']),
         ('audit_logs', ['id', 'actor_username', 'actor_role', 'target_vendor_id', 'action', 'details', 'ip', 'timestamp']),
         ('system_settings', ['key', 'value'], 'key'),
-        ('parent_users', ['id', 'vendor_id', 'username', 'password', 'contact_email', 'contact_phone', 'student_number', 'selected_person_id', 'device_id', 'fcm_token', 'session_version', 'face_image', 'face_template', 'face_server_template', 'created_at']),
+        ('parent_users', ['id', 'vendor_id', 'username', 'password', 'contact_email', 'contact_phone', 'student_number', 'selected_person_id', 'device_id', 'fcm_token', 'session_version', 'face_image', 'face_template', 'face_server_template', 'face_server_model_version', 'created_at']),
         ('student_parents', ['id', 'vendor_id', 'person_id', 'parent_id', 'created_at']),
         ('parent_tokens', ['token', 'vendor_id', 'student_number', 'created_at'], 'token'),
         ('leave_requests', ['id', 'vendor_id', 'student_id', 'leave_type', 'reason', 'start_date', 'end_date', 'start_time', 'end_time', 'parent_status', 'rector_status', 'hod_status', 'final_status', 'created_at']),

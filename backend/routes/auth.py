@@ -12,6 +12,7 @@ from services.login_identity_service import (
 )
 from services.login_policy_service import can_use_password_login
 from middleware.handlers import rate_limit, get_client_ip
+from origin_policy import get_allowed_web_origins
 import json
 import base64
 import sqlite3
@@ -211,13 +212,41 @@ def get_current_user():
     except Exception:
         pass
     c = conn.cursor()
-    c.execute("SELECT * FROM system_users WHERE username = ?", (username,))
-    user = c.fetchone()
-    if not user:
-        conn.close()
-        return jsonify({"error": "User not found"}), 404
-    
-    user_dict = dict(user)
+    if data.get("role") == "parent":
+        c.execute(
+            """SELECT vendor_id, student_number, selected_person_id, session_version
+               FROM parent_users WHERE username = ?""",
+            (username,),
+        )
+        parent = c.fetchone()
+        if not parent:
+            conn.close()
+            return jsonify({"error": "User not found"}), 404
+        parent_dict = dict(parent) if hasattr(parent, "keys") else {
+            "vendor_id": parent[0], "student_number": parent[1],
+            "selected_person_id": parent[2], "session_version": parent[3],
+        }
+        try:
+            token_session_version = int(data.get("sv"))
+        except (TypeError, ValueError):
+            token_session_version = None
+        if token_session_version != int(parent_dict.get("session_version") or 1):
+            conn.close()
+            return jsonify({"error": "Session expired", "code": "UNAUTHORIZED"}), 401
+        user_dict = {
+            "username": username,
+            "role": "parent",
+            "vendor_id": parent_dict.get("vendor_id"),
+            "person_id": parent_dict.get("selected_person_id"),
+            "student_number": parent_dict.get("student_number"),
+        }
+    else:
+        c.execute("SELECT * FROM system_users WHERE username = ?", (username,))
+        user = c.fetchone()
+        if not user:
+            conn.close()
+            return jsonify({"error": "User not found"}), 404
+        user_dict = dict(user)
     # Remove password
     if 'password' in user_dict: del user_dict['password']
     # Get Vendor Details
@@ -292,7 +321,8 @@ def get_current_user():
         "vendor_config": vendor_config,
         "features": features,
         "vertical": vendor_vertical,
-        "web_login_enabled": web_login_enabled
+        "web_login_enabled": web_login_enabled,
+        "student_number": user_dict.get("student_number"),
     })
 
 
@@ -1146,17 +1176,41 @@ def register_parent():
         conn.close()
 
 @auth_bp.route("/parents/login", methods=["POST"])
+@rate_limit(
+    key_func=lambda: f"parent-login:{get_client_ip()}",
+    limit=10,
+    window=300,
+)
 def parent_login():
     from app import get_db_connection, socketio, is_testing, ALL_FEATURES
-    data = request.json
-    student_id = data.get("student_id")
-    mobile_number = data.get("mobile_number")
-    device_id = data.get("device_id")
+    max_login_bytes = 16_384
+    if request.content_length is not None and request.content_length > max_login_bytes:
+        return jsonify({"error": "Login request is too large"}), 413
+    raw_request = request.stream.read(max_login_bytes + 1)
+    if len(raw_request) > max_login_bytes:
+        return jsonify({"error": "Login request is too large"}), 413
+    try:
+        data = json.loads(raw_request.decode("utf-8")) if raw_request else {}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return jsonify({"error": "Invalid parent login request"}), 400
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid parent login request"}), 400
+    student_id = str(data.get("student_id") or "").strip()
+    mobile_number = str(data.get("mobile_number") or "").strip()
+    device_id = str(data.get("device_id") or "").strip()
     vendor_id = data.get("vendor_id")
     fcm_token = data.get("fcm_token")
+    platform = str(data.get("platform") or "parent").strip().lower()
     
-    if not student_id or not mobile_number or not device_id or not vendor_id:
-        return jsonify({"error": "Missing required fields (student_id, mobile_number, device_id, vendor_id)"}), 400
+    if not student_id or not mobile_number or not device_id:
+        return jsonify({"error": "Student ID and mobile number are required"}), 400
+    if len(student_id) > 255 or len(device_id) > 255 or platform not in {"parent", "web"}:
+        return jsonify({"error": "Invalid parent login request"}), 400
+    if platform == "web":
+        origin = str(request.headers.get("Origin") or "").rstrip("/")
+        same_origin = str(request.host_url or "").rstrip("/")
+        if not origin or (origin != same_origin and origin not in set(get_allowed_web_origins())):
+            return jsonify({"error": "Untrusted parent portal request"}), 403
     conn = get_db_connection()
     try:
         conn.row_factory = sqlite3.Row
@@ -1187,6 +1241,9 @@ def parent_login():
             except Exception:
                 return ""
         mobile_digits = _digits(mobile_number)
+        if not 7 <= len(mobile_digits) <= 15:
+            conn.close()
+            return jsonify({"error": "Enter a valid registered mobile number"}), 400
         mobile_tail = mobile_digits[-10:] if len(mobile_digits) >= 10 else mobile_digits
         def _row_get(r, idx, key):
             if r is None:
@@ -1201,7 +1258,63 @@ def parent_login():
         row = None
         actual_vendor_id = None
         resolved_person_id = None
-        from utils import extract_student_number_from_custom_data
+        from utils import extract_parent_info_from_custom_data, extract_student_number_from_custom_data
+
+        # The web portal intentionally asks for only Student ID + Mobile Number.
+        # Institution-specific links may still send vendor_id, while a shared
+        # portal resolves it only when the pair identifies exactly one record.
+        if not vendor_id:
+            is_pg = getattr(conn, "_is_pg", False)
+            if is_pg:
+                c.execute(
+                    """SELECT id, vendor_id, phone, custom_data FROM faces
+                       WHERE (student_status IS NULL OR student_status <> 'deleted')
+                         AND custom_data::text LIKE %s
+                         AND (phone LIKE %s OR custom_data::text LIKE %s)
+                       LIMIT 100""",
+                    (f"%{student_id}%", f"%{mobile_tail}%", f"%{mobile_tail}%"),
+                )
+            else:
+                c.execute(
+                    """SELECT id, vendor_id, phone, custom_data FROM faces
+                       WHERE (student_status IS NULL OR student_status <> 'deleted')
+                         AND custom_data LIKE ?
+                         AND (phone LIKE ? OR custom_data LIKE ?)
+                       LIMIT 100""",
+                    (f"%{student_id}%", f"%{mobile_tail}%", f"%{mobile_tail}%"),
+                )
+            matches = []
+            for candidate in c.fetchall() or []:
+                profile_raw = _row_get(candidate, 3, "custom_data")
+                candidate_number = extract_student_number_from_custom_data(profile_raw)
+                if candidate_number.lower() != student_id.lower():
+                    continue
+                parent_info = extract_parent_info_from_custom_data(profile_raw)
+                try:
+                    profile = json.loads(profile_raw) if isinstance(profile_raw, str) else (profile_raw or {})
+                except (TypeError, ValueError):
+                    profile = {}
+                registered_parent_phone = parent_info.get("phone")
+                phone_values = [registered_parent_phone] if registered_parent_phone else [_row_get(candidate, 2, "phone")]
+                if not registered_parent_phone and isinstance(profile, dict):
+                    phone_values.extend(profile.get(key) for key in (
+                        "student_phone", "mobile_number", "phone",
+                    ))
+                if any(_digits(value)[-10:] == mobile_tail for value in phone_values if value):
+                    matches.append((_row_get(candidate, 0, "id"), _row_get(candidate, 1, "vendor_id")))
+            unique_matches = {(int(person_id), int(candidate_vendor)) for person_id, candidate_vendor in matches}
+            if len(unique_matches) != 1:
+                conn.close()
+                return jsonify({"error": "No identity found"}), 404
+            resolved_person_id, vendor_id = next(iter(unique_matches))
+
+            # Apply the business-type restriction after resolving the tenant.
+            c.execute("SELECT vertical FROM vendors WHERE id = ?", (vendor_id,))
+            resolved_vendor = c.fetchone()
+            resolved_vertical = _row_get(resolved_vendor, 0, "vertical") if resolved_vendor else None
+            if str(resolved_vertical or "").lower() in {'daily_wages', 'factory', 'enterprise'}:
+                conn.close()
+                return jsonify({"error": "Parent login is not available for this business type"}), 403
         if is_valid_login_email(student_id):
             original_identifier = str(student_id).strip()
             is_pg = getattr(conn, "_is_pg", False)
@@ -1293,7 +1406,13 @@ def parent_login():
                 pass
             return None
         # Case-insensitive search for student_number in parent_users
-        c.execute("SELECT id, vendor_id, device_id, contact_phone, session_version, face_template FROM parent_users WHERE LOWER(student_number) = LOWER(?)", (str(student_id).strip(),))
+        c.execute(
+            """SELECT id, vendor_id, device_id, contact_phone, session_version, face_template,
+                      face_server_template, face_image
+               FROM parent_users
+               WHERE LOWER(student_number) = LOWER(?) AND vendor_id = ?""",
+            (str(student_id).strip(), vendor_id),
+        )
         candidates = c.fetchall() or []
         for r in candidates:
             cp = _row_get(r, 3, "contact_phone")
@@ -1322,7 +1441,6 @@ def parent_login():
                         WHERE vendor_id = ? AND (student_status IS NULL OR student_status <> 'deleted')
                           AND (
                               json_extract(custom_data, '$.student_id') LIKE ? OR
-                              json_extract(custom_data, '$.id_number') LIKE ? OR
                               phone LIKE ? OR 
                               custom_data LIKE ?
                           )
@@ -1434,7 +1552,19 @@ def parent_login():
                     c_data_raw = _row_get(st_row, 3, 'custom_data')
                     if not c_data_raw: return False
                     sn = extract_student_number_from_custom_data(c_data_raw, search_term=student_id)
-                    return sn.lower() == str(student_id).strip().lower()
+                    if sn.lower() != str(student_id).strip().lower():
+                        return False
+                    parent_phone = extract_parent_info_from_custom_data(c_data_raw).get("phone")
+                    if parent_phone:
+                        return _digits(parent_phone)[-10:] == mobile_tail
+                    try:
+                        profile = json.loads(c_data_raw) if isinstance(c_data_raw, str) else (c_data_raw or {})
+                    except (TypeError, ValueError):
+                        profile = {}
+                    phone_values = [_row_get(st_row, 2, "phone")]
+                    if isinstance(profile, dict):
+                        phone_values.extend(profile.get(key) for key in ("student_phone", "mobile_number", "phone"))
+                    return any(_digits(value)[-10:] == mobile_tail for value in phone_values if value)
                 except Exception as e:
                     import logging
                     logging.getLogger(__name__).error(f"Error checking student match: {e}")
@@ -1455,7 +1585,9 @@ def parent_login():
                     conn.commit()
                     
                     # Fetch the newly created or existing record
-                    c.execute("SELECT id, vendor_id, device_id, contact_phone, session_version, face_template FROM parent_users WHERE LOWER(student_number) = LOWER(?) AND vendor_id = ?", 
+                    c.execute("""SELECT id, vendor_id, device_id, contact_phone, session_version, face_template,
+                                        face_server_template, face_image
+                                 FROM parent_users WHERE LOWER(student_number) = LOWER(?) AND vendor_id = ?""",
                               (str(student_id).strip(), actual_vendor_id))
                     row = c.fetchone()
                 except Exception as e:
@@ -1470,6 +1602,8 @@ def parent_login():
         stored_mobile = _row_get(row, 3, "contact_phone")
         session_version = _row_get(row, 4, "session_version") or 1
         face_template = _row_get(row, 5, "face_template")
+        face_server_template = _row_get(row, 6, "face_server_template")
+        face_image = _row_get(row, 7, "face_image")
         if mobile_tail and _digits(stored_mobile)[-10:] != mobile_tail:
             if resolved_person_id:
                 c.execute(
@@ -1492,7 +1626,15 @@ def parent_login():
                 try: conn.rollback()
                 except Exception: pass
 
-        token_username = f"parent_{actual_vendor_id}_{student_id}"
+        c.execute(
+            "SELECT username FROM parent_users WHERE id = ? AND vendor_id = ?",
+            (parent_id, actual_vendor_id),
+        )
+        username_row = c.fetchone()
+        token_username = (
+            _row_get(username_row, 0, "username")
+            or f"parent_{actual_vendor_id}_{student_id}"
+        )
         token = generate_token_with_claims(
             token_username,
             "parent",
@@ -1502,6 +1644,7 @@ def parent_login():
                 "student_number": student_id,
                 "student_id": student_id,
             },
+            platform="web" if platform == "web" else "parent",
         )
 
         # Fetch vendor vertical, bundle, and feature flags for the app to adapt its UI
@@ -1533,21 +1676,32 @@ def parent_login():
             pass
 
         conn.close()
-        return jsonify({
+        response_payload = {
             "status": "success",
-            "token": token,
             "student_id": student_id,
             "role": "parent",
             "vendor_id": actual_vendor_id,
             "parent_id": parent_id,
             "person_id": resolved_person_id,
-            "face_registered": bool(face_template),
-            "face_template": face_template,
+            "face_registered": bool(face_template or face_server_template or face_image),
             "vertical": vendor_vertical,
             "has_bulk_attendance": has_bulk_attendance,
             "frontend_bundle_id": frontend_bundle_id,
             "app_mode": app_mode
-        })
+        }
+        # Android still needs its local FID1 template. Web clients must never
+        # receive stored biometric material and authenticate through HttpOnly.
+        if platform != "web":
+            response_payload["token"] = token
+            response_payload["face_template"] = face_template
+        response = make_response(jsonify(response_payload))
+        if platform == "web":
+            is_secure = os.environ.get('PROTOCOL', 'http').lower() == 'https'
+            response.set_cookie(
+                'token', token, httponly=True, secure=is_secure,
+                samesite='Lax', max_age=WEB_TOKEN_TTL, path='/'
+            )
+        return response
     except Exception as e:
         conn.close()
         return jsonify({"error": str(e)}), 500
@@ -1959,6 +2113,19 @@ def logout():
     try:
         if token:
             c.execute("DELETE FROM active_sessions WHERE token = ?", (token,))
+            token_data = verify_token(token)
+            if token_data and token_data.get("role") == "parent":
+                try:
+                    token_version = int(token_data.get("sv"))
+                except (TypeError, ValueError):
+                    token_version = None
+                if token_version is not None:
+                    c.execute(
+                        """UPDATE parent_users
+                           SET session_version = COALESCE(session_version, 1) + 1
+                           WHERE username = ? AND COALESCE(session_version, 1) = ?""",
+                        (token_data.get("username"), token_version),
+                    )
 
         if username and device_id:
             c.execute("DELETE FROM active_sessions WHERE username = ? AND device_id = ?", (username, device_id))

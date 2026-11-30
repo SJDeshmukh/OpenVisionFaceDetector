@@ -473,9 +473,23 @@ class ParentUser(Base):
     face_image = Column(Text)
     face_template = Column(Text)
     face_server_template = Column(Text)
+    face_server_model_version = Column(String(100))
     created_at = Column(DateTime, default=datetime.utcnow)
 
     vendor = relationship("Vendor", back_populates="parent_users")
+
+
+class ParentFaceChallenge(Base):
+    __tablename__ = 'parent_face_challenges'
+    challenge_hash = Column(String(64), primary_key=True)
+    vendor_id = Column(Integer, ForeignKey('vendors.id'), nullable=False, index=True)
+    parent_id = Column(Integer, ForeignKey('parent_users.id'), nullable=False, index=True)
+    purpose = Column(String(32), nullable=False)
+    leave_request_id = Column(Integer)
+    action = Column(String(32), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 class LeaveRequest(Base):
     __tablename__ = 'leave_requests'

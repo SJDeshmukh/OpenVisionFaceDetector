@@ -131,6 +131,8 @@ const Login = () => {
       navigate('/admin/vendors', { replace: true });
     } else if (user.role === 'staff') {
       navigate('/leave-management', { replace: true });
+    } else if (user.role === 'parent') {
+      navigate('/parent', { replace: true });
     } else if (user.role === 'user' || user.role === 'student') {
       const isStudent = usesStudentRecords(user?.vertical);
       navigate(isStudent ? '/leave-management' : '/attendance', { replace: true });
@@ -474,6 +476,12 @@ const Login = () => {
                   ) : <GoogleMark />}
                   {googleLoading ? 'Connecting to Google…' : 'Continue with Google'}
                 </motion.button>
+
+                <motion.div custom={5} variants={itemVariants} initial={false} animate="visible" className="pt-1 text-center">
+                  <Link to="/parent-login" className="text-xs font-semibold transition-colors" style={{ color: '#B69AFF' }}>
+                    Parent? Sign in with Student ID and mobile number
+                  </Link>
+                </motion.div>
               </motion.form>
             ) : (
               <motion.form

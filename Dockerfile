@@ -51,6 +51,7 @@ RUN cd multiple_face_detection/third_party/BasicSR && pip install --no-cache-dir
 
 # 3. Copy Backend Code & 3DDFA Requirements
 COPY backend/ ./backend
+COPY FaceRecognition-Android/app/src/main/assets/models/*.onnx ./backend/models/parent_face/
 RUN pip install --no-cache-dir -r backend/standalone_live_mesh/requirements.txt
 
 # 4. NOTE: Models should be mounted via volumes to save disk space

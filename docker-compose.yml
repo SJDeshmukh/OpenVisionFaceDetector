@@ -112,6 +112,9 @@ services:
       - STT_VAD_MIN_SILENCE_MS=${STT_VAD_MIN_SILENCE_MS:-500}
       - STT_LANGUAGE=${STT_LANGUAGE:-}
       - APK_STORAGE_DIR=/app/backend/static/apks
+      - GUNICORN_THREADS=${GUNICORN_THREADS:-16}
+      - PARENT_FACE_INTRA_OP_THREADS=1
+      - PARENT_FACE_MAX_REQUEST_BYTES=8000000
     volumes:
       - apk_data:/app/backend/static/apks
     depends_on:

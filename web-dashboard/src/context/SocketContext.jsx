@@ -81,6 +81,7 @@ export const SocketProvider = ({ children }) => {
         socket.emit('join_super_admin');
         return;
       }
+      if (userRole === 'parent') return;
       if (vendorId) {
         socket.emit('join_vendor', { vendor_id: vendorId });
       }

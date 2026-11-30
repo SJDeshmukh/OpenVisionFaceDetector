@@ -9,9 +9,10 @@ port = os.environ.get("PORT", "5001")
 bind = f"0.0.0.0:{port}"
 workers = 1
 worker_class = "gthread"
-# Native Flask-SocketIO connections occupy worker threads for their lifetime.
-# Leave capacity for API traffic when many kiosks remain connected.
-threads = max(32, int(os.environ.get("GUNICORN_THREADS", "192")))
+# Keep the t3.micro default bounded. Face inference is serialized in its own
+# native runtime lock; hundreds of Python request threads only multiply memory
+# pressure. Larger installations can raise this explicitly after load testing.
+threads = min(64, max(4, int(os.environ.get("GUNICORN_THREADS", "16"))))
 timeout = 120
 keepalive = 5
 loglevel = "info"
