@@ -4,7 +4,8 @@
   "description": "Native lightweight WhatsApp Baileys gateway for TapInX",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node message_retry_store.test.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^6.7.9",

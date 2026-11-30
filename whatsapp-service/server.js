@@ -3,13 +3,14 @@ const qrcode = require('qrcode');
 const pino = require('pino');
 const fs = require('fs');
 const path = require('path');
+const { MessageRetryStore } = require('./message_retry_store');
 
 const baileys = require('@whiskeysockets/baileys');
 const makeWASocket = baileys.default || baileys;
-const { useMultiFileAuthState, DisconnectReason } = baileys;
+const { useMultiFileAuthState, DisconnectReason, makeCacheableSignalKeyStore, proto } = baileys;
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: '32kb' }));
 
 const PORT = parseInt(process.env.SERVER_PORT || '8080', 10);
 const API_KEYS = new Set([
@@ -19,13 +20,79 @@ const API_KEYS = new Set([
 ].filter(Boolean));
 
 const SESSIONS_DIR = path.join(__dirname, 'sessions');
+const INSTANCE_NAME_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
 
-if (!fs.existsSync(SESSIONS_DIR)) {
-  fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+function boundedInteger(value, fallback, minimum, maximum) {
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(minimum, Math.min(parsed, maximum));
 }
 
-// In-memory instance registry
-const instances = {};
+const RETRY_STORE_MAX_MESSAGES = boundedInteger(
+  process.env.WHATSAPP_RETRY_STORE_MAX_MESSAGES,
+  250,
+  1,
+  2000
+);
+const RETRY_STORE_TTL_MS = boundedInteger(
+  process.env.WHATSAPP_RETRY_STORE_TTL_MS,
+  6 * 60 * 60 * 1000,
+  60_000,
+  7 * 24 * 60 * 60 * 1000
+);
+
+function isValidInstanceName(instanceName) {
+  return typeof instanceName === 'string' && INSTANCE_NAME_PATTERN.test(instanceName);
+}
+
+function retryStoreFor(sessionPath) {
+  return new MessageRetryStore({
+    filePath: path.join(sessionPath, 'message-retry-store.json'),
+    maxMessages: RETRY_STORE_MAX_MESSAGES,
+    ttlMs: RETRY_STORE_TTL_MS,
+    encodeMessage: (message) => Buffer.from(proto.Message.encode(message).finish()).toString('base64'),
+    decodeMessage: (payload) => proto.Message.decode(Buffer.from(payload, 'base64'))
+  });
+}
+
+fs.mkdirSync(SESSIONS_DIR, { recursive: true, mode: 0o700 });
+try {
+  fs.chmodSync(SESSIONS_DIR, 0o700);
+} catch (_) {}
+
+function secureSessionPath(instanceName) {
+  if (!isValidInstanceName(instanceName)) {
+    throw new TypeError('Invalid instance name');
+  }
+
+  const sessionsRoot = fs.realpathSync(SESSIONS_DIR);
+  const sessionPath = path.resolve(SESSIONS_DIR, instanceName);
+  if (path.dirname(sessionPath) !== path.resolve(SESSIONS_DIR)) {
+    throw new TypeError('Invalid instance path');
+  }
+
+  try {
+    fs.mkdirSync(sessionPath, { mode: 0o700 });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+
+  const sessionStat = fs.lstatSync(sessionPath);
+  if (!sessionStat.isDirectory() || sessionStat.isSymbolicLink()) {
+    throw new TypeError('Invalid instance session directory');
+  }
+  const resolvedSession = fs.realpathSync(sessionPath);
+  if (!resolvedSession.startsWith(`${sessionsRoot}${path.sep}`)) {
+    throw new TypeError('Invalid instance session path');
+  }
+  try {
+    fs.chmodSync(sessionPath, 0o700);
+  } catch (_) {}
+  return sessionPath;
+}
+
+// Map avoids treating tenant-controlled instance names as object properties.
+const instances = new Map();
 
 // Auth middleware
 app.use((req, res, next) => {
@@ -43,14 +110,14 @@ app.use((req, res, next) => {
 });
 
 async function getOrCreateInstance(instanceName) {
-  if (instances[instanceName]) {
-    return instances[instanceName];
+  if (!isValidInstanceName(instanceName)) {
+    throw new TypeError('Invalid instance name');
+  }
+  if (instances.has(instanceName)) {
+    return instances.get(instanceName);
   }
 
-  const sessionPath = path.join(SESSIONS_DIR, instanceName);
-  if (!fs.existsSync(sessionPath)) {
-    fs.mkdirSync(sessionPath, { recursive: true });
-  }
+  const sessionPath = secureSessionPath(instanceName);
 
   const inst = {
     name: instanceName,
@@ -59,26 +126,32 @@ async function getOrCreateInstance(instanceName) {
     qrRaw: null,
     ownerJid: null,
     sock: null,
-    sessionPath: sessionPath
+    sessionPath: sessionPath,
+    retryStore: retryStoreFor(sessionPath)
   };
-  instances[instanceName] = inst;
+  instances.set(instanceName, inst);
 
   await connectSocket(instanceName);
   return inst;
 }
 
 async function connectSocket(instanceName) {
-  const inst = instances[instanceName];
+  const inst = instances.get(instanceName);
   if (!inst) return;
 
   try {
     const { state, saveCreds } = await useMultiFileAuthState(inst.sessionPath);
+    const socketLogger = pino({ level: 'silent' });
 
     const sock = makeWASocket({
-      auth: state,
+      auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore(state.keys, socketLogger)
+      },
       printQRInTerminal: false,
-      logger: pino({ level: 'silent' }),
-      browser: ['TapInX Gateway', 'Chrome', '120.0.0.0']
+      logger: socketLogger,
+      browser: ['TapInX Gateway', 'Chrome', '120.0.0.0'],
+      getMessage: async (key) => inst.retryStore.getMessage(key)
     });
 
     inst.sock = sock;
@@ -140,7 +213,7 @@ app.get('/', (req, res) => {
 });
 
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', instancesCount: Object.keys(instances).length });
+  res.json({ status: 'ok', instancesCount: instances.size });
 });
 
 // 1. Create or ensure instance exists
@@ -148,6 +221,9 @@ app.post('/instance/create', async (req, res) => {
   const instanceName = req.body.instanceName || req.body.name;
   if (!instanceName) {
     return res.status(400).json({ error: 'instanceName is required' });
+  }
+  if (!isValidInstanceName(instanceName)) {
+    return res.status(400).json({ error: 'Invalid instance name' });
   }
   const inst = await getOrCreateInstance(instanceName);
   res.json({
@@ -161,6 +237,9 @@ app.post('/instance/create', async (req, res) => {
 // 2. Connect / fetch QR code
 app.get('/instance/connect/:instanceName', async (req, res) => {
   const { instanceName } = req.params;
+  if (!isValidInstanceName(instanceName)) {
+    return res.status(400).json({ error: 'Invalid instance name' });
+  }
   const inst = await getOrCreateInstance(instanceName);
 
   // If disconnected or socket dead, restart connection
@@ -206,7 +285,10 @@ app.get('/instance/connect/:instanceName', async (req, res) => {
 // 3. Connection state
 app.get('/instance/connectionState/:instanceName', async (req, res) => {
   const { instanceName } = req.params;
-  const inst = instances[instanceName];
+  if (!isValidInstanceName(instanceName)) {
+    return res.status(400).json({ error: 'Invalid instance name' });
+  }
+  const inst = instances.get(instanceName);
   res.json({
     instance: {
       state: inst ? inst.state : 'close'
@@ -219,9 +301,8 @@ app.get('/instance/fetchInstances', async (req, res) => {
   const target = req.query.instanceName;
   const list = [];
 
-  for (const name of Object.keys(instances)) {
+  for (const [name, inst] of instances) {
     if (!target || name === target) {
-      const inst = instances[name];
       list.push({
         name: inst.name,
         connectionStatus: inst.state,
@@ -238,20 +319,37 @@ app.post('/message/sendText/:instanceName', async (req, res) => {
   const { instanceName } = req.params;
   const { number, text } = req.body;
 
-  if (!number || !text) {
-    return res.status(400).json({ error: 'number and text are required' });
+  if (!isValidInstanceName(instanceName)) {
+    return res.status(400).json({ error: 'Invalid instance name' });
   }
 
-  const inst = instances[instanceName];
+  if (!number || typeof text !== 'string' || !text.trim()) {
+    return res.status(400).json({ error: 'number and text are required' });
+  }
+  if (text.length > 4096) {
+    return res.status(400).json({ error: 'text exceeds the 4096 character limit' });
+  }
+
+  const inst = instances.get(instanceName);
   if (!inst || inst.state !== 'open' || !inst.sock) {
     return res.status(400).json({ error: 'Instance is not connected' });
   }
 
   const cleanNum = String(number).replace(/\D/g, '');
+  if (cleanNum.length < 7 || cleanNum.length > 15) {
+    return res.status(400).json({ error: 'Invalid WhatsApp phone number' });
+  }
   const jid = `${cleanNum}@s.whatsapp.net`;
 
   try {
     const result = await inst.sock.sendMessage(jid, { text });
+    if (result?.key?.id && result?.message) {
+      try {
+        await inst.retryStore.remember(result.key, result.message);
+      } catch (storeError) {
+        console.error(`[${instanceName}] Failed to persist message for retry:`, storeError);
+      }
+    }
     console.log(`[${instanceName}] Sent WhatsApp text to ${cleanNum}`);
     res.json({
       status: 'SUCCESS',
@@ -266,7 +364,11 @@ app.post('/message/sendText/:instanceName', async (req, res) => {
 // 6. Logout / Disconnect
 app.delete('/instance/logout/:instanceName', async (req, res) => {
   const { instanceName } = req.params;
-  const inst = instances[instanceName];
+
+  if (!isValidInstanceName(instanceName)) {
+    return res.status(400).json({ error: 'Invalid instance name' });
+  }
+  const inst = instances.get(instanceName);
 
   if (inst) {
     try {
@@ -277,7 +379,7 @@ app.delete('/instance/logout/:instanceName', async (req, res) => {
     try {
       fs.rmSync(inst.sessionPath, { recursive: true, force: true });
     } catch (e) {}
-    delete instances[instanceName];
+    instances.delete(instanceName);
   }
 
   res.json({ status: 'SUCCESS' });
@@ -287,10 +389,21 @@ app.delete('/instance/logout/:instanceName', async (req, res) => {
 fs.readdir(SESSIONS_DIR, (err, files) => {
   if (!err && files) {
     for (const file of files) {
+      if (!isValidInstanceName(file)) {
+        console.warn(`[Startup] Skipping invalid session directory name: ${file}`);
+        continue;
+      }
       const p = path.join(SESSIONS_DIR, file);
-      if (fs.statSync(p).isDirectory()) {
-        console.log(`[Startup] Restoring session for instance: ${file}`);
-        getOrCreateInstance(file);
+      try {
+        const sessionStat = fs.lstatSync(p);
+        if (sessionStat.isDirectory() && !sessionStat.isSymbolicLink()) {
+          console.log(`[Startup] Restoring session for instance: ${file}`);
+          getOrCreateInstance(file).catch((restoreError) => {
+            console.error(`[Startup] Failed to restore session ${file}:`, restoreError);
+          });
+        }
+      } catch (restoreError) {
+        console.error(`[Startup] Failed to inspect session ${file}:`, restoreError);
       }
     }
   }
