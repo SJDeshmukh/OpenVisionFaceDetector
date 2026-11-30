@@ -2051,6 +2051,16 @@ def parent_approve_request():
                     """, (request_id, vendor_id))
                 conn.commit()
 
+                try:
+                    from services.evolution_whatsapp_service import notify_leave_event_async
+                    notify_leave_event_async(vendor_id, request_id, "cancellation_approved")
+                except Exception:
+                    logger.warning(
+                        "Unable to queue cancellation approval WhatsApp alert for request %s",
+                        request_id,
+                        exc_info=True,
+                    )
+
                 # Automated notification email to all staff members
                 _send_cancellation_email_async(vendor_id, request_id)
 
@@ -2092,6 +2102,15 @@ def parent_approve_request():
                         WHERE id = ? AND vendor_id = ?
                     """, (request_id, vendor_id))
                 conn.commit()
+                try:
+                    from services.evolution_whatsapp_service import notify_leave_event_async
+                    notify_leave_event_async(vendor_id, request_id, "cancellation_rejected")
+                except Exception:
+                    logger.warning(
+                        "Unable to queue cancellation rejection WhatsApp alert for request %s",
+                        request_id,
+                        exc_info=True,
+                    )
                 return jsonify({
                     "status": "success",
                     "message": "Leave cancellation was rejected. Original leave request remains active.",
@@ -3501,6 +3520,17 @@ def cancel_leave_request():
             """, (request_id, vendor_id))
 
         conn.commit()
+
+        if caller_role != "parent":
+            try:
+                from services.evolution_whatsapp_service import notify_leave_event_async
+                notify_leave_event_async(vendor_id, request_id, "cancellation_requested")
+            except Exception:
+                logger.warning(
+                    "Unable to queue parent WhatsApp alert for cancellation request %s",
+                    request_id,
+                    exc_info=True,
+                )
 
         # 5. Send FCM push notification to parent
         try:

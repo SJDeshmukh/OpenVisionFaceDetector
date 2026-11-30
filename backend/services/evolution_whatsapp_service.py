@@ -355,7 +355,7 @@ def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update
         c.execute("""
             SELECT lr.leave_type, lr.start_date, lr.end_date, lr.reason, lr.final_status,
                    f.name, f.phone, f.department, f.custom_data, lr.student_id,
-                   lr.start_time, lr.end_time
+                   lr.start_time, lr.end_time, lr.cancellation_reason, lr.cancellation_status
             FROM leave_requests lr
             LEFT JOIN faces f ON f.id = lr.student_id AND f.vendor_id = lr.vendor_id
             WHERE lr.id = ? AND lr.vendor_id = ?
@@ -374,7 +374,8 @@ def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update
         person_id = _row_value(row, 9, "student_id")
         start_time = _row_value(row, 10, "start_time")
         end_time = _row_value(row, 11, "end_time")
-        status_label = str(status_update or "").strip().upper()
+        cancellation_reason = _row_value(row, 12, "cancellation_reason")
+        status_label = re.sub(r"[\s-]+", "_", str(status_update or "").strip().upper())
 
         if status_label == "RAISED":
             parent_phone = _linked_parent_phone(c, vendor_id, person_id, custom_data)
@@ -398,6 +399,52 @@ def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update
             return {
                 "status": "sent" if result and not result.get("error") and result.get("success", True) is not False else "failed",
                 "recipient": clean_phone_number(parent_phone),
+                "result": result,
+            }
+
+        if status_label == "CANCELLATION_REQUESTED":
+            parent_phone = _linked_parent_phone(c, vendor_id, person_id, custom_data)
+            if not parent_phone:
+                return {"status": "skipped", "reason": "No linked parent WhatsApp number"}
+            message = (
+                "🚫 *Leave Cancellation Requested*\n\n"
+                "Dear Parent/Guardian,\n"
+                f"Your ward *{_message_field(student_name, 'Student', 100)}* has requested to cancel a leave.\n\n"
+                f"🆔 *Request:* #{int(leave_request_id)}\n"
+                f"📝 *Original Leave:* {_message_field(str(leave_type or 'Leave').replace('_', ' ').title(), 'Leave', 80)}\n"
+                f"📅 *Dates:* {_message_field(start_date, '-', 20)} to {_message_field(end_date, '-', 20)}\n"
+                f"📄 *Cancellation Reason:* {_message_field(cancellation_reason, 'Not provided')}\n\n"
+                "Open TapInX to review and approve or reject this cancellation request:\n"
+                f"{_parent_portal_leave_link(vendor_id)}\n\n"
+                "Sign in using the student's email address and your registered mobile number.\n\n"
+                "_TapInX Attendance & Leave Portal · Powered by OpenVisionX_"
+            )
+            result = send_whatsapp_text(vendor_id, parent_phone, message)
+            return {
+                "status": "sent" if result and not result.get("error") and result.get("success", True) is not False else "failed",
+                "recipient": clean_phone_number(parent_phone),
+                "result": result,
+            }
+
+        if status_label in {"CANCELLATION_APPROVED", "CANCELLATION_REJECTED"}:
+            if not student_phone:
+                return {"status": "skipped", "reason": "Student phone is unavailable"}
+            approved = status_label == "CANCELLATION_APPROVED"
+            message = (
+                f"{'✅' if approved else '❌'} *Leave Cancellation {'Approved' if approved else 'Rejected'}*\n\n"
+                f"Dear {_message_field(student_name, 'Student', 100)},\n"
+                f"Your request to cancel leave request *#{int(leave_request_id)}* has been "
+                f"*{'approved' if approved else 'rejected'}* by your parent/guardian.\n\n"
+                f"📝 *Leave:* {_message_field(str(leave_type or 'Leave').replace('_', ' ').title(), 'Leave', 80)}\n"
+                f"📅 *Dates:* {_message_field(start_date, '-', 20)} to {_message_field(end_date, '-', 20)}\n"
+                f"📄 *Cancellation Reason:* {_message_field(cancellation_reason, 'Not provided')}\n"
+                f"📊 *Result:* {'The leave has been cancelled.' if approved else 'The original leave remains active.'}\n\n"
+                "_TapInX Attendance & Leave Portal · Powered by OpenVisionX_"
+            )
+            result = send_whatsapp_text(vendor_id, student_phone, message)
+            return {
+                "status": "sent" if result and not result.get("error") and result.get("success", True) is not False else "failed",
+                "recipient": clean_phone_number(student_phone),
                 "result": result,
             }
 
