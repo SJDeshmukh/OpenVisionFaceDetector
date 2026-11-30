@@ -61,7 +61,11 @@ def _create_db(db_path):
             vendor_id INTEGER NOT NULL,
             name TEXT,
             department TEXT,
-            custom_data TEXT
+            custom_data TEXT,
+            face_image TEXT,
+            shift TEXT,
+            designation TEXT,
+            display_id TEXT
         );
         CREATE TABLE parent_users (
             id INTEGER PRIMARY KEY,
@@ -87,6 +91,23 @@ def _create_db(db_path):
             username TEXT NOT NULL,
             role TEXT NOT NULL,
             person_id INTEGER
+        );
+        CREATE TABLE companies (
+            vendor_id INTEGER PRIMARY KEY,
+            shifts TEXT
+        );
+        CREATE TABLE attendance (
+            id INTEGER PRIMARY KEY,
+            vendor_id INTEGER NOT NULL,
+            person_id INTEGER NOT NULL,
+            name TEXT,
+            timestamp TEXT,
+            status TEXT,
+            activity TEXT,
+            is_late INTEGER DEFAULT 0,
+            captured_image TEXT,
+            device_id TEXT,
+            attendance_date TEXT
         );
         CREATE TABLE leave_requests (
             id INTEGER PRIMARY KEY,
@@ -128,8 +149,21 @@ def _create_db(db_path):
         """
     )
     conn.execute(
-        "INSERT INTO faces VALUES (?, ?, ?, ?, ?)",
-        (10, 1, "Student One", "Science", json.dumps({"student_id": "STU-1", "department": "Science"})),
+        """INSERT INTO faces
+           (id, vendor_id, name, department, custom_data, face_image, shift, designation, display_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            10, 1, "Student One", "Science",
+            json.dumps({"student_id": "STU-1", "department": "Science"}),
+            "data:image/jpeg;base64,YXVkaXQtaW1hZ2U=", "Hostel", "Student", "STU-1",
+        ),
+    )
+    conn.execute(
+        "INSERT INTO companies (vendor_id, shifts) VALUES (?, ?)",
+        (1, json.dumps([{
+            "id": "hostel", "name": "Hostel", "start_time": "06:00",
+            "end_time": "05:59", "active": True,
+        }])),
     )
     conn.execute(
         "INSERT INTO parent_users VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -171,6 +205,48 @@ def test_parent_leave_payload_uses_iso_dates_and_submitted_times():
     assert payload["end_time"] == "18:45"
     assert payload["reporting_time"] == "09:15"
     assert payload["expected_return_time"] == "18:45"
+
+
+def test_parent_attendance_is_linked_shift_aware_and_includes_capture_faces(tmp_path, monkeypatch):
+    db_path = tmp_path / "parent-attendance.db"
+    _create_db(db_path)
+    conn = sqlite3.connect(db_path)
+    conn.executemany(
+        """INSERT INTO attendance
+           (id, vendor_id, person_id, name, timestamp, status, activity, captured_image,
+            device_id, attendance_date)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        [
+            (1, 1, 10, "Student One", "2026-09-12 19:00:00", "CHECK_OUT", "Hostel", "data:image/jpeg;base64,Y2hlY2tvdXQ=", "gate-1", "2026-09-12"),
+            (2, 1, 10, "Student One", "2026-09-13 03:00:00", "CHECK_IN", "Hostel", "data:image/jpeg;base64,Y2hlY2tpbg==", "gate-1", "2026-09-12"),
+            (3, 1, 10, "Student One", "2026-09-13 07:00:00", "CHECK_OUT", "Hostel", None, "gate-1", "2026-09-13"),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(leave_routes, "get_db_connection", _connection_factory(db_path))
+
+    def authenticate():
+        g.user_role = "parent"
+        g.username = "parent_1_STU-1"
+        return 1, None
+
+    monkeypatch.setattr(leave_routes, "authenticate_vendor_access", authenticate)
+    app = Flask(__name__)
+    with app.test_request_context("/parent/attendance?date=2026-09-12"):
+        payload = _json(leave_routes.get_parent_student_attendance())
+
+    assert payload["student"]["id"] == 10
+    assert payload["student"]["face_image"]
+    assert payload["shift"] == {
+        "name": "Hostel", "start_time": "06:00", "end_time": "05:59",
+        "crosses_midnight": True,
+    }
+    assert [record["id"] for record in payload["attendance"]] == [1, 2]
+    assert all(record["captured_image"] for record in payload["attendance"])
+    assert payload["summary"]["first_check_in"] == "03:00 AM"
+    assert payload["summary"]["last_check_out"] == "07:00 PM"
+    assert payload["summary"]["current_status"] == "CHECK_IN"
 
 
 def test_student_rector_hod_parent_is_the_only_valid_order(tmp_path, monkeypatch):
@@ -260,6 +336,10 @@ def test_student_rector_hod_parent_is_the_only_valid_order(tmp_path, monkeypatch
         assert [r["id"] for r in parent_requests] == [100]
         assert parent_requests[0]["start_time"] == "09:15"
         assert parent_requests[0]["end_time"] == "18:45"
+        assert all(
+            "decision_metadata" not in stage and "auth_method" not in stage
+            for stage in parent_requests[0]["approval_steps"]
+        )
     with app.test_request_context(
         "/parent/approve",
         method="POST",

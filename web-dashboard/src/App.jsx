@@ -154,6 +154,8 @@ function App() {
 
             <Route element={<ProtectedRoute allowedRoles={['parent']} />}>
               <Route path="/parent" element={<ParentPortal />} />
+              <Route path="/parent/leaves" element={<ParentPortal />} />
+              <Route path="/parent/attendance" element={<ParentPortal />} />
             </Route>
 
             {/* Standalone Protected Routes */}

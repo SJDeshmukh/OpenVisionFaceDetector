@@ -1,4 +1,5 @@
 from flask import Blueprint, request, jsonify, g, Response
+import base64
 import os
 import re
 import json
@@ -33,7 +34,11 @@ from services.staff_navigation_service import (
     normalize_staff_nav_items,
     serialize_staff_nav_items_for_features,
 )
-from utils import get_db_connection, log_audit, require_feature
+from services.attendance_query_service import build_operational_date_filter, resolve_operational_date
+from services.attendance_shift_service import load_person_shift_policy
+from services.manual_attendance_action_service import normalize_manual_action
+from storage import compact_image_data_url, presigned_url_for_key
+from utils import get_db_connection, log_audit, parse_db_datetime, require_feature
 from middleware.handlers import get_client_ip, rate_limit
 from origin_policy import get_allowed_web_origins
 
@@ -86,7 +91,38 @@ def _parent_leave_payload(row):
     # Descriptive aliases let newer mobile builds avoid guessing what start/end mean.
     item["reporting_time"] = item["start_time"]
     item["expected_return_time"] = item["end_time"]
+    visible_stage_fields = (
+        "id", "stage_key", "display_name", "actor_type", "role_key",
+        "sequence", "status", "decided_at",
+    )
+    if isinstance(item.get("approval_steps"), list):
+        item["approval_steps"] = [
+            {field: stage.get(field) for field in visible_stage_fields}
+            for stage in item["approval_steps"] if isinstance(stage, dict)
+        ]
+    current = item.get("current_stage")
+    if isinstance(current, dict):
+        item["current_stage"] = {
+            field: current.get(field) for field in visible_stage_fields
+        }
     return item
+
+
+def _parent_visible_image(value):
+    """Return a browser-safe thumbnail without exposing private storage keys."""
+    if isinstance(value, memoryview):
+        value = value.tobytes()
+    if isinstance(value, bytes):
+        value = "data:image/jpeg;base64," + base64.b64encode(value).decode("ascii")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    if value.startswith("s3://"):
+        try:
+            return presigned_url_for_key(value)
+        except Exception:
+            logger.warning("Unable to sign a parent attendance image", exc_info=True)
+            return None
+    return compact_image_data_url(value, max_size=320, quality=70)
 
 def get_row_dict(row):
     if row is None: return None
@@ -1583,6 +1619,121 @@ def get_parent_pending_requests():
         return jsonify({"requests": _format_for_parent(pending)})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
+
+
+@leave_bp.route("/parent/attendance", methods=["GET"])
+@rate_limit(key_func=lambda: _parent_rate_key("parent-attendance"), limit=120, window=300)
+def get_parent_student_attendance():
+    """Return one shift-aware attendance day for the authenticated parent's student."""
+    vendor_id, error = authenticate_vendor_access()
+    if error:
+        return error
+
+    requested_date = str(request.args.get("date") or "").strip() or date.today().isoformat()
+    try:
+        attendance_day = date.fromisoformat(requested_date)
+    except ValueError:
+        return jsonify({"error": "Date must use YYYY-MM-DD format"}), 400
+
+    conn = get_db_connection()
+    c = conn.cursor()
+    try:
+        parent = _authenticated_parent(c, vendor_id)
+        if not parent:
+            return jsonify({"error": "Parent access required"}), 403
+
+        person_id = parent.get("selected_person_id")
+        if person_id is None:
+            c.execute(
+                "SELECT person_id FROM system_users WHERE vendor_id = ? AND username = ?",
+                (vendor_id, parent.get("student_number")),
+            )
+            linked = c.fetchone()
+            person_id = linked[0] if linked else None
+        if person_id is None:
+            return jsonify({"error": "No student is linked to this parent account"}), 404
+
+        c.execute(
+            """SELECT id, name, face_image, shift, department, designation, display_id
+               FROM faces WHERE id = ? AND vendor_id = ? LIMIT 1""",
+            (person_id, vendor_id),
+        )
+        student_row = c.fetchone()
+        if not student_row:
+            return jsonify({"error": "The linked student record was not found"}), 404
+        student = get_row_dict(student_row)
+
+        shift_policy = load_person_shift_policy(c, vendor_id, person_id)
+        operational_filter, operational_params = build_operational_date_filter(
+            requested_date,
+            requested_date,
+        )
+        c.execute(
+            f"""SELECT a.id, a.name, a.timestamp, a.status, a.activity, a.is_late,
+                       a.captured_image, a.device_id, a.attendance_date
+                  FROM attendance a
+                 WHERE a.vendor_id = ? AND a.person_id = ?{operational_filter}
+                 ORDER BY a.timestamp ASC, a.id ASC""",
+            (vendor_id, person_id, *operational_params),
+        )
+
+        records = []
+        for row in c.fetchall() or []:
+            item = get_row_dict(row)
+            timestamp = parse_db_datetime(item.get("timestamp"))
+            operational_date = resolve_operational_date(
+                item.get("attendance_date"), timestamp, shift_policy,
+            )
+            if operational_date != attendance_day:
+                continue
+            normalized_status = normalize_manual_action(item.get("status"))
+            records.append({
+                "id": item.get("id"),
+                "timestamp": timestamp.isoformat(sep=" ", timespec="seconds")
+                    if timestamp else str(item.get("timestamp") or ""),
+                "time": timestamp.strftime("%I:%M %p") if timestamp else "",
+                "status": normalized_status or str(item.get("status") or ""),
+                "activity": item.get("activity"),
+                "is_late": bool(item.get("is_late")),
+                "device_id": item.get("device_id"),
+                "captured_image": _parent_visible_image(item.get("captured_image")),
+            })
+
+        check_ins = [item for item in records if item["status"] == "CHECK_IN"]
+        check_outs = [item for item in records if item["status"] == "CHECK_OUT"]
+        response = jsonify({
+            "date": requested_date,
+            "student": {
+                "id": student.get("id"),
+                "display_id": student.get("display_id") or parent.get("student_number"),
+                "student_number": parent.get("student_number"),
+                "name": student.get("name"),
+                "department": student.get("department"),
+                "designation": student.get("designation"),
+                "face_image": _parent_visible_image(student.get("face_image")),
+            },
+            "shift": {
+                "name": shift_policy.name,
+                "start_time": shift_policy.start_time,
+                "end_time": shift_policy.end_time,
+                "crosses_midnight": shift_policy.is_cross_midnight,
+            },
+            "summary": {
+                "check_in_count": len(check_ins),
+                "check_out_count": len(check_outs),
+                "first_check_in": check_ins[0]["time"] if check_ins else None,
+                "last_check_out": check_outs[-1]["time"] if check_outs else None,
+                "current_status": records[-1]["status"] if records else None,
+            },
+            "attendance": records,
+        })
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+    except Exception:
+        logger.exception("Unable to load parent student attendance")
+        return jsonify({"error": "Unable to load student attendance"}), 500
     finally:
         conn.close()
 
