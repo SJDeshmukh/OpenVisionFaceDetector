@@ -1,8 +1,12 @@
 from datetime import datetime
 
+import pytest
+
+from schemas import ManualCheckoutSchema
 from services.attendance_shift_service import ShiftPolicy
 from services.manual_attendance_action_service import (
     normalize_manual_action,
+    resolve_manual_checkout_datetime,
     should_use_manual_kiosk_mode,
     validate_manual_action,
 )
@@ -79,6 +83,49 @@ def test_six_am_shift_groups_pre_six_am_checkout_with_previous_day():
 
     events = [("CHECK_IN", check_in_time)]
     assert validate_manual_action("CHECK_OUT", events, checkout_time, "Anant").accepted
+
+
+def test_manual_checkout_time_maps_overnight_hour_to_next_calendar_day():
+    policy = ShiftPolicy(None, "Work", "06:00", "05:59")
+
+    assert resolve_manual_checkout_datetime(
+        "2026-11-19", "03:00", policy
+    ) == datetime(2026, 11, 20, 3, 0)
+    assert resolve_manual_checkout_datetime(
+        "2026-11-19", "19:30", policy
+    ) == datetime(2026, 11, 19, 19, 30)
+
+
+def test_manual_checkout_time_stays_on_attendance_date_for_day_shift():
+    policy = ShiftPolicy(None, "Day", "09:00", "17:00")
+
+    assert resolve_manual_checkout_datetime(
+        "2026-11-19", "16:45", policy
+    ) == datetime(2026, 11, 19, 16, 45)
+
+
+def test_manual_checkout_rejects_invalid_wall_clock_time():
+    policy = ShiftPolicy(None, "Work", "06:00", "05:59")
+
+    with pytest.raises(ValueError, match="checkout_time"):
+        resolve_manual_checkout_datetime("2026-11-19", "25:00", policy)
+
+
+def test_manual_checkout_request_normalizes_time_and_rejects_bad_person_id():
+    request = ManualCheckoutSchema(
+        person_id=7,
+        attendance_date="2026-11-19",
+        checkout_time="03:15",
+        source_event_id="checkout-7-2026-11-19",
+    )
+    assert request.checkout_time == "03:15:00"
+
+    with pytest.raises(ValueError, match="person_id"):
+        ManualCheckoutSchema(
+            person_id=0,
+            attendance_date="2026-11-19",
+            checkout_time="03:15",
+        )
 
 
 def test_live_kiosk_uses_current_tenant_mode_only():

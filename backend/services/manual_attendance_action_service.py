@@ -1,8 +1,10 @@
 """Validation rules for operator-selected kiosk attendance actions."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from typing import Iterable, Optional
+
+from services.attendance_shift_service import ShiftPolicy
 
 
 _ACTION_ALIASES = {
@@ -34,6 +36,52 @@ class ManualActionDecision:
     accepted: bool
     reason: Optional[str] = None
     text: Optional[str] = None
+
+
+def resolve_manual_checkout_datetime(
+    attendance_day: date | str,
+    checkout_time: time | str,
+    shift_policy: ShiftPolicy,
+) -> datetime:
+    """Map a wall-clock checkout time onto an operational attendance day.
+
+    For a 06:00-05:59 shift, 03:00 belongs to the following calendar date,
+    while 19:00 remains on the attendance date itself. The returned datetime
+    remains naive to match the legacy attendance table contract.
+    """
+
+    if isinstance(attendance_day, str):
+        try:
+            attendance_day = datetime.strptime(attendance_day, "%Y-%m-%d").date()
+        except (TypeError, ValueError) as exc:
+            raise ValueError("attendance_date must use YYYY-MM-DD") from exc
+    if not isinstance(attendance_day, date):
+        raise ValueError("attendance_date must use YYYY-MM-DD")
+
+    if isinstance(checkout_time, str):
+        parsed_time = None
+        for time_format in ("%H:%M", "%H:%M:%S"):
+            try:
+                parsed_time = datetime.strptime(checkout_time.strip(), time_format).time()
+                break
+            except (TypeError, ValueError):
+                continue
+        if parsed_time is None:
+            raise ValueError("checkout_time must use HH:MM or HH:MM:SS")
+        checkout_time = parsed_time
+    if not isinstance(checkout_time, time):
+        raise ValueError("checkout_time must use HH:MM or HH:MM:SS")
+
+    checkout_day = attendance_day
+    checkout_minutes = checkout_time.hour * 60 + checkout_time.minute
+    if shift_policy.is_cross_midnight and checkout_minutes < shift_policy.start_minutes:
+        checkout_day += timedelta(days=1)
+
+    resolved = datetime.combine(checkout_day, checkout_time.replace(microsecond=0))
+    window_start, window_end = shift_policy.attendance_day_bounds(attendance_day)
+    if resolved < window_start or resolved >= window_end:
+        raise ValueError("checkout_time is outside the selected operational shift day")
+    return resolved
 
 
 def should_use_manual_kiosk_mode(

@@ -11,7 +11,8 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  RefreshCw
+  RefreshCw,
+  Save
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { API_URL } from '../config';
@@ -88,6 +89,10 @@ const Attendance = () => {
 
   const [filterOptions, setFilterOptions] = useState({ names: [], departments: [], designations: [], shifts: [], phones: [], dynamic_filters: {}, visible_standard_filters: {}, shift_schedules: [] });
   const [summarySelection, setSummarySelection] = useState({ key: '', status: 'all' });
+  const [checkoutTimes, setCheckoutTimes] = useState({});
+  const [checkoutSavingKey, setCheckoutSavingKey] = useState('');
+  const [checkoutErrors, setCheckoutErrors] = useState({});
+  const [checkoutMessage, setCheckoutMessage] = useState('');
   const [filters, setFilters] = useState(() => {
     const today = getLocalDateString();
     return {
@@ -108,6 +113,7 @@ const Attendance = () => {
   const schoolFlow = usesStudentRecords(user?.vertical);
   const isHostel = isHostelVertical(user?.vertical);
   const isRegularUser = user?.role === 'user' || user?.role === 'student';
+  const canManageCheckout = ['super_admin', 'vendor_admin', 'admin', 'owner'].includes(String(user?.role || '').toLowerCase());
   const lateMarkEnabled = user?.features?.includes('late_mark');
   const [personType, setPersonType] = useState('student');
   const filtersRef = useRef(filters);
@@ -451,6 +457,52 @@ const Attendance = () => {
     .filter(Boolean)
     .sort((a, b) => b.attendanceDate.localeCompare(a.attendanceDate) || a.schedule.start_time.localeCompare(b.schedule.start_time));
 
+  const showManualCheckoutColumn = canManageCheckout
+    && !schoolFlow
+    && !isHostel
+    && summarySelection.key
+    && summarySelection.status === 'missing_checkout';
+
+  const handleManualCheckout = async (group) => {
+    const checkoutTime = checkoutTimes[group.key] || '';
+    if (!group.person_id || !checkoutTime) {
+      setCheckoutErrors((current) => ({
+        ...current,
+        [group.key]: !group.person_id ? 'This record is not linked to an employee.' : 'Choose a checkout time.',
+      }));
+      return;
+    }
+
+    setCheckoutSavingKey(group.key);
+    setCheckoutMessage('');
+    setCheckoutErrors((current) => ({ ...current, [group.key]: '' }));
+    try {
+      const sourceEventId = globalThis.crypto?.randomUUID?.()
+        || `manual-checkout-${group.person_id}-${group.attendanceDate}-${Date.now()}`;
+      const response = await axios.post(`${API_URL}/attendance/manual-checkout`, {
+        person_id: group.person_id,
+        attendance_date: group.attendanceDate,
+        checkout_time: checkoutTime,
+        source_event_id: sourceEventId,
+      });
+      setCheckoutMessage(response.data?.message || `Checkout saved for ${group.name}. Working hours and wages are updated.`);
+      setCheckoutTimes((current) => {
+        const next = { ...current };
+        delete next[group.key];
+        return next;
+      });
+      await Promise.all([
+        fetchLogs(false, true),
+        fetchFilters(filtersRef.current),
+      ]);
+    } catch (requestError) {
+      const message = requestError.response?.data?.error || 'Unable to save the checkout. Please try again.';
+      setCheckoutErrors((current) => ({ ...current, [group.key]: message }));
+    } finally {
+      setCheckoutSavingKey('');
+    }
+  };
+
   const visibleGroups = sortedGroups.filter((group) => {
     if (!summarySelection.key) return true;
     if (`${group.attendanceDate}::${group.shiftName}` !== summarySelection.key) return false;
@@ -468,6 +520,7 @@ const Attendance = () => {
   const visiblePage = Math.min(currentPage, totalPages);
   const pageStart = (visiblePage - 1) * groupsPerPage;
   const paginatedGroups = visibleGroups.slice(pageStart, pageStart + groupsPerPage);
+  const tableColumnCount = 8 + (showShiftColumn ? 1 : 0) + (showManualCheckoutColumn ? 1 : 0);
 
   const changePage = (page) => {
     setCurrentPage(Math.max(1, Math.min(page, totalPages)));
@@ -550,6 +603,12 @@ const Attendance = () => {
       {paginationWarning && (
         <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-lg">
           {paginationWarning}
+        </div>
+      )}
+
+      {checkoutMessage && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-emerald-800" role="status">
+          {checkoutMessage}
         </div>
       )}
 
@@ -696,12 +755,15 @@ const Attendance = () => {
                 <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Place</th>
                 <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Status</th>
                 <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Confidence</th>
+                {showManualCheckoutColumn && (
+                  <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Set checkout</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {(loading || (isRefreshing && visibleGroups.length === 0)) ? (
                 <tr>
-                  <td colSpan="8" className="p-8 text-center text-slate-500">
+                  <td colSpan={tableColumnCount} className="p-8 text-center text-slate-500">
                     <div className="flex items-center justify-center space-x-2">
                       <RefreshCw className="animate-spin text-blue-500 inline mr-2" size={18} />
                       <span>Loading logs...</span>
@@ -709,12 +771,13 @@ const Attendance = () => {
                   </td>
                 </tr>
               ) : visibleGroups.length === 0 ? (
-                <tr><td colSpan="8" className="p-8 text-center text-slate-500">No attendance records found.</td></tr>
+                <tr><td colSpan={tableColumnCount} className="p-8 text-center text-slate-500">No attendance records found.</td></tr>
               ) : (
                 paginatedGroups.map((group) => {
                   const log = group.latestLog; // Show latest log in summary
                   const status = getStatus(log);
                   const isExpanded = expandedRow === group.key;
+                  const checkoutValue = checkoutTimes[group.key] || '';
 
                   return (
                     <Fragment key={group.key}>
@@ -789,10 +852,49 @@ const Attendance = () => {
                             <span>98%</span>
                           </div>
                         </td>
+                        {showManualCheckoutColumn && (
+                          <td className="px-6 py-4" onClick={(event) => event.stopPropagation()}>
+                            <form
+                              className="min-w-[230px]"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                handleManualCheckout(group);
+                              }}
+                            >
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="time"
+                                  step="60"
+                                  value={checkoutValue}
+                                  onChange={(event) => setCheckoutTimes((current) => ({
+                                    ...current,
+                                    [group.key]: event.target.value,
+                                  }))}
+                                  aria-label={`Checkout time for ${group.name}`}
+                                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm text-slate-700 focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                                  required
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={checkoutSavingKey === group.key}
+                                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                                >
+                                  <Save size={15} />
+                                  {checkoutSavingKey === group.key ? 'Saving…' : 'Save checkout'}
+                                </button>
+                              </div>
+                              {checkoutErrors[group.key] && (
+                                <p className="mt-1.5 max-w-[300px] text-xs text-red-600" role="alert">
+                                  {checkoutErrors[group.key]}
+                                </p>
+                              )}
+                            </form>
+                          </td>
+                        )}
                       </tr>
                       {isExpanded && (
                         <tr className="bg-slate-50/50">
-                          <td colSpan="10" className="px-6 py-4 pl-12">
+                          <td colSpan={tableColumnCount} className="px-6 py-4 pl-12">
                             <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
                               <table className="w-full text-left">
                                 <thead className="bg-slate-50 border-b border-slate-100">

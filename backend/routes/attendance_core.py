@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 from utils import (
     get_db_connection, get_table_columns, parse_db_datetime, 
-    cache_get, cache_set, cache_delete_vendor_prefix,
+    cache_get, cache_set, cache_delete_vendor_prefix, log_audit,
     vendor_has_feature, track_metrics, rate_limit,
     require_feature, _run
 )
@@ -32,6 +32,7 @@ from services.attendance_state_service import (
 )
 from services.manual_attendance_action_service import (
     normalize_manual_action,
+    resolve_manual_checkout_datetime,
     should_use_manual_kiosk_mode,
     validate_manual_action,
 )
@@ -47,7 +48,12 @@ from services.attendance_shift_service import (
 from domain.attendance import AttendanceEventSource
 from services.auth_service import require_auth, extract_token
 from middleware.validation import validate_request
-from schemas import AttendanceFilterSchema, PersonEventSchema, PublicAttendanceRequest
+from schemas import (
+    AttendanceFilterSchema,
+    ManualCheckoutSchema,
+    PersonEventSchema,
+    PublicAttendanceRequest,
+)
 from storage import compact_image_data_url
 from services.person_scope_service import (
     class_scope_for,
@@ -1284,6 +1290,252 @@ def person_event(valid_data: PersonEventSchema):
         })
     except Exception as e:
         conn.rollback(); conn.close(); return jsonify({"error": str(e)}), 500
+
+@attendance_core_bp.route("/attendance/manual-checkout", methods=["POST"])
+@require_feature("enable_attendance", "checkin_checkout", "live_attendance", "reports")
+@require_auth(roles=["super_admin", "vendor_admin", "admin", "owner"])
+@validate_request(ManualCheckoutSchema)
+def create_manual_checkout(valid_data: ManualCheckoutSchema):
+    """Close one completed shift after an employee missed their checkout.
+
+    The correction is stored as a normal immutable attendance event so every
+    existing hours, overtime, report, and wage calculation consumes it without
+    a separate payroll-only override.
+    """
+
+    vendor_id = g.vendor_id
+    person_id = valid_data.person_id
+    attendance_day = datetime.strptime(valid_data.attendance_date, "%Y-%m-%d").date()
+    server_now = datetime.now()
+    conn = get_db_connection()
+    set_row_factory(conn)
+    c = conn.cursor()
+
+    try:
+        # Serialize corrections with kiosk punches and other corrections for
+        # the same person. This prevents two admins from creating two checkouts.
+        if getattr(conn, "_is_pg", False):
+            c.execute(
+                "SELECT pg_advisory_xact_lock(?, ?)",
+                (int(vendor_id), int(person_id)),
+            )
+            face_lock = " FOR UPDATE"
+        else:
+            face_lock = ""
+            try:
+                c.execute("BEGIN IMMEDIATE")
+            except Exception:
+                # Some SQLite factories may already have opened a transaction.
+                pass
+
+        c.execute(
+            """SELECT id, name, custom_data FROM faces
+               WHERE id = ? AND vendor_id = ? LIMIT 1""" + face_lock,
+            (person_id, vendor_id),
+        )
+        person = c.fetchone()
+        if not person:
+            conn.rollback()
+            return jsonify({"error": "Employee not found", "code": "PERSON_NOT_FOUND"}), 404
+
+        source_event_id = valid_data.source_event_id
+        if source_event_id:
+            existing = AttendanceEventIngestionService.find_idempotent_event(
+                c, vendor_id, AttendanceEventSource.WEB.value, source_event_id
+            )
+            if existing:
+                c.execute(
+                    """SELECT person_id, attendance_date FROM attendance
+                       WHERE id = ? AND vendor_id = ? LIMIT 1""",
+                    (existing.legacy_attendance_id, vendor_id),
+                )
+                existing_attendance = c.fetchone()
+                if (
+                    not existing_attendance
+                    or int(existing_attendance[0]) != int(person_id)
+                    or str(existing_attendance[1] or "")[:10] != attendance_day.isoformat()
+                ):
+                    conn.rollback()
+                    return jsonify({
+                        "error": "source_event_id was already used for another correction",
+                        "code": "IDEMPOTENCY_KEY_CONFLICT",
+                    }), 409
+                conn.rollback()
+                return jsonify({
+                    "accepted": True,
+                    "duplicate": True,
+                    "person_id": person_id,
+                    "status": existing.event_type or "CHECK_OUT",
+                    "timestamp": str(existing.event_timestamp or ""),
+                    "event_id": existing.event_id,
+                })
+
+        shift_policy = load_person_shift_policy(c, vendor_id, person_id)
+        checkout_at = resolve_manual_checkout_datetime(
+            attendance_day, valid_data.checkout_time, shift_policy
+        )
+        _scheduled_start, scheduled_end = shift_policy.bounds(attendance_day)
+        if scheduled_end > server_now:
+            conn.rollback()
+            return jsonify({
+                "error": "Checkout can be corrected only after the shift has ended",
+                "code": "SHIFT_NOT_COMPLETED",
+            }), 409
+        if checkout_at > server_now:
+            conn.rollback()
+            return jsonify({
+                "error": "Checkout time cannot be in the future",
+                "code": "FUTURE_CHECKOUT_TIME",
+            }), 400
+
+        window_start, window_end = shift_policy.attendance_day_bounds(attendance_day)
+        c.execute(
+            """SELECT id, status, timestamp, activity FROM attendance
+               WHERE vendor_id = ? AND person_id = ?
+                 AND (
+                      attendance_date = ?
+                      OR (
+                          attendance_date IS NULL
+                          AND timestamp >= ? AND timestamp < ?
+                      )
+                 )
+               ORDER BY timestamp ASC, id ASC""",
+            (
+                vendor_id,
+                person_id,
+                attendance_day.isoformat(),
+                window_start.isoformat(sep=" "),
+                window_end.isoformat(sep=" "),
+            ),
+        )
+        shift_events = []
+        latest_event = None
+        for row in c.fetchall() or []:
+            event_at = parse_db_datetime(row[2])
+            status = normalize_manual_action(row[1])
+            if (
+                event_at is None
+                or status not in {"CHECK_IN", "CHECK_OUT"}
+                or shift_policy.attendance_date(event_at) != attendance_day
+            ):
+                continue
+            shift_events.append((status, event_at))
+            if latest_event is None or event_at >= latest_event[2]:
+                latest_event = (row, status, event_at)
+
+        decision = validate_manual_action(
+            "CHECK_OUT", shift_events, checkout_at, person[1]
+        )
+        if not decision.accepted:
+            conn.rollback()
+            return jsonify({
+                "error": decision.text,
+                "code": str(decision.reason or "INVALID_CHECKOUT").upper(),
+            }), 409
+        if latest_event and checkout_at <= latest_event[2]:
+            conn.rollback()
+            return jsonify({
+                "error": "Checkout time must be after the employee's latest check-in",
+                "code": "CHECKOUT_NOT_AFTER_CHECKIN",
+            }), 400
+
+        scope = class_scope_for(person[2])
+        activity = (
+            str(latest_event[0][3] or "").strip()
+            if latest_event else ""
+        ) or shift_policy.name or "Work"
+        ingestion = AttendanceEventIngestionService.ingest(
+            c,
+            LegacyAttendanceEvent(
+                name=person[1],
+                timestamp=checkout_at,
+                status="CHECK_OUT",
+                vendor_id=vendor_id,
+                person_id=person_id,
+                activity=activity,
+                is_late=0,
+                device_id="MANUAL_ADMIN",
+                attendance_date=attendance_day.isoformat(),
+                class_year=scope.get("class_year", ""),
+                division=scope.get("division", ""),
+                branch=scope.get("branch", ""),
+                source=AttendanceEventSource.WEB.value,
+                source_event_id=source_event_id,
+                source_timezone=shift_policy.timezone,
+                verification_method="ADMIN_CORRECTION",
+                payload_metadata={
+                    "correction_type": "MISSING_CHECKOUT",
+                    "attendance_date": attendance_day.isoformat(),
+                    "shift": shift_policy.name,
+                    "actor_username": str(getattr(g, "username", "") or ""),
+                    "actor_role": str(getattr(g, "user_role", "") or ""),
+                },
+            ),
+        )
+        conn.commit()
+    except ValueError as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc), "code": "INVALID_CHECKOUT_TIME"}), 400
+    except Exception:
+        conn.rollback()
+        logger.exception(
+            "Manual checkout failed vendor_id=%s person_id=%s attendance_date=%s",
+            vendor_id,
+            person_id,
+            valid_data.attendance_date,
+        )
+        return jsonify({"error": "Unable to save checkout correction"}), 500
+    finally:
+        conn.close()
+
+    cache_delete_vendor_prefix(vendor_id)
+    log_audit(
+        "attendance_manual_checkout",
+        {
+            "person_id": person_id,
+            "person_name": person[1],
+            "attendance_date": attendance_day.isoformat(),
+            "checkout_timestamp": checkout_at.isoformat(timespec="seconds"),
+            "shift": shift_policy.name,
+            "attendance_event_id": ingestion.event_id,
+        },
+        target_vendor_id=vendor_id,
+    )
+
+    try:
+        from app import socketio
+        socketio.emit(
+            "attendance_updated",
+            {
+                "name": person[1],
+                "person_id": person_id,
+                "vendor_id": vendor_id,
+                "timestamp": checkout_at.isoformat(timespec="milliseconds"),
+                "status": "CHECK_OUT",
+                "latest_status": "CHECK_OUT",
+                "latest_timestamp": checkout_at.isoformat(timespec="milliseconds"),
+                "activity": activity,
+                "device_id": "MANUAL_ADMIN",
+                "event_id": ingestion.event_id,
+                "manual_correction": True,
+            },
+            room=f"vendor_{vendor_id}",
+        )
+    except Exception:
+        logger.debug("Unable to emit manual checkout update", exc_info=True)
+
+    return jsonify({
+        "accepted": True,
+        "duplicate": ingestion.duplicate,
+        "person_id": person_id,
+        "status": "CHECK_OUT",
+        "timestamp": checkout_at.isoformat(timespec="milliseconds"),
+        "attendance_date": attendance_day.isoformat(),
+        "shift": shift_policy.name,
+        "event_id": ingestion.event_id,
+        "message": "Checkout saved. Working hours and wages have been recalculated.",
+    }), 201
+
 
 @attendance_core_bp.route("/attendance", methods=["GET"], endpoint="attendance_list_route")
 @track_metrics("attendance_list")

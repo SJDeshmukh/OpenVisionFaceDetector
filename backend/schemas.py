@@ -53,6 +53,45 @@ class PersonEventSchema(BaseModel):
     status: Optional[str] = None
     mode_at_creation: Optional[str] = None
 
+
+class ManualCheckoutSchema(BaseModel):
+    person_id: int
+    attendance_date: str
+    checkout_time: str
+    source_event_id: Optional[str] = None
+
+    @validator('person_id')
+    def validate_manual_checkout_person_id(cls, value):
+        if int(value) <= 0:
+            raise ValueError('person_id must be a positive integer')
+        return int(value)
+
+    @validator('attendance_date')
+    def validate_manual_checkout_date(cls, value):
+        try:
+            return datetime.strptime(str(value).strip(), '%Y-%m-%d').date().isoformat()
+        except (TypeError, ValueError):
+            raise ValueError('attendance_date must use YYYY-MM-DD')
+
+    @validator('checkout_time')
+    def validate_manual_checkout_time(cls, value):
+        normalized = str(value or '').strip()
+        for time_format in ('%H:%M', '%H:%M:%S'):
+            try:
+                return datetime.strptime(normalized, time_format).strftime('%H:%M:%S')
+            except (TypeError, ValueError):
+                continue
+        raise ValueError('checkout_time must use HH:MM or HH:MM:SS')
+
+    @validator('source_event_id')
+    def validate_manual_checkout_source_event_id(cls, value):
+        if value is None:
+            return None
+        normalized = str(value).strip()
+        if not normalized or len(normalized) > 128:
+            raise ValueError('source_event_id must contain 1 to 128 characters')
+        return normalized
+
 class ClassBatchStartSchema(BaseModel):
     class_year: Optional[str] = ""
     division: Optional[str] = ""
