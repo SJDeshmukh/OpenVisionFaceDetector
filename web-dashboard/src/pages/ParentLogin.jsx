@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { CreditCard, Loader2, Phone, ShieldCheck } from 'lucide-react';
+import { Loader2, Mail, Phone, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import BrandLogo from '../components/BrandLogo';
 
 const configuredVendor = import.meta.env.VITE_PARENT_VENDOR_ID || '';
 
 const ParentLogin = () => {
-  const [studentId, setStudentId] = useState('');
+  const [studentEmail, setStudentEmail] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -25,15 +25,15 @@ const ParentLogin = () => {
     event.preventDefault();
     if (submitted.current) return;
     const digits = mobileNumber.replace(/\D/g, '');
-    if (studentId.trim().length > 255 || digits.length < 7 || digits.length > 15) {
-      setError('Enter your valid Student ID and registered mobile number.');
+    if (!studentEmail.trim() || studentEmail.trim().length > 255 || digits.length < 7 || digits.length > 15) {
+      setError('Enter the student email address and registered parent mobile number.');
       return;
     }
     submitted.current = true;
     setLoading(true);
     setError('');
     try {
-      const result = await parentLogin(studentId, mobileNumber, vendorId);
+      const result = await parentLogin(studentEmail, mobileNumber, vendorId);
       if (!result.success) {
         setError(result.error);
         return;
@@ -61,22 +61,24 @@ const ParentLogin = () => {
             <div className="flex items-start gap-3">
               <ShieldCheck className="mt-0.5 shrink-0 text-violet-300" size={20} />
               <p className="text-sm leading-6 text-white/65">
-                Sign in using the student ID and the parent mobile number registered with the institution.
+                Sign in using the student email address and the parent mobile number registered with the institution.
               </p>
             </div>
           </div>
 
           <form onSubmit={submit} className="space-y-5">
             <label className="block">
-              <span className="mb-2 block text-xs font-semibold uppercase tracking-wider text-white/45">Student ID</span>
+              <span className="mb-2 block text-xs font-semibold uppercase tracking-wider text-white/45">Student email address</span>
               <span className="relative block">
-                <CreditCard className="absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={18} />
+                <Mail className="absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={18} />
                 <input
-                  autoComplete="username"
+                  type="email"
+                  inputMode="email"
+                  autoComplete="email"
                   autoFocus
-                  value={studentId}
-                  onChange={(event) => setStudentId(event.target.value)}
-                  placeholder="Enter student ID"
+                  value={studentEmail}
+                  onChange={(event) => setStudentEmail(event.target.value)}
+                  placeholder="student@example.com"
                   className="w-full rounded-xl border border-white/10 bg-black/25 py-3.5 pl-11 pr-4 text-sm outline-none transition focus:border-violet-400/70 focus:ring-4 focus:ring-violet-500/10"
                   required
                 />
@@ -84,7 +86,7 @@ const ParentLogin = () => {
             </label>
 
             <label className="block">
-              <span className="mb-2 block text-xs font-semibold uppercase tracking-wider text-white/45">Registered mobile number</span>
+              <span className="mb-2 block text-xs font-semibold uppercase tracking-wider text-white/45">Parent's registered mobile number</span>
               <span className="relative block">
                 <Phone className="absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={18} />
                 <input

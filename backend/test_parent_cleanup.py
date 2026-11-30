@@ -114,11 +114,23 @@ class TestParentCleanup(unittest.TestCase):
         self.assertEqual(response.status_code, 200, f"Email-based parent login failed: {response.data}")
         self.assertEqual(response.json.get("status"), "success")
 
-    def test_parent_web_login_uses_only_student_id_and_mobile(self):
-        self._create_student(student_number="HOSTEL-42", phone="9876543210")
+    def test_parent_web_login_uses_student_email_and_parent_mobile_without_vendor_hint(self):
+        pid = self._create_student(student_number="HOSTEL-42", phone="9876543210")
+        conn = sqlite3.connect(TEST_DB)
+        c = conn.cursor()
+        c.execute("SELECT custom_data FROM faces WHERE id = ?", (pid,))
+        custom_data = json.loads(c.fetchone()[0] or "{}")
+        custom_data.update({
+            "student_email": "hostel.student@example.com",
+            "parent_phone": "9123456780",
+        })
+        c.execute("UPDATE faces SET custom_data = ? WHERE id = ?", (json.dumps(custom_data), pid))
+        conn.commit()
+        conn.close()
+
         response = self.client.post('/api/parents/login', headers={"Origin": "http://localhost"}, json={
-            "student_id": "HOSTEL-42",
-            "mobile_number": "9876543210",
+            "student_email": "HOSTEL.Student@Example.com",
+            "mobile_number": "+91 91234 56780",
             "device_id": "web-test-device",
             "platform": "web",
         })
@@ -131,6 +143,39 @@ class TestParentCleanup(unittest.TestCase):
         self.assertEqual(current.status_code, 200, current.data)
         self.assertEqual(current.json.get("role"), "parent")
         self.assertEqual(current.json.get("student_number"), "HOSTEL-42")
+
+    def test_parent_web_login_rejects_student_id_identifier(self):
+        self._create_student(student_number="HOSTEL-43", phone="9876543210")
+        response = self.client.post('/api/parents/login', headers={"Origin": "http://localhost"}, json={
+            "student_id": "HOSTEL-43",
+            "mobile_number": "9876543210",
+            "device_id": "web-test-device",
+            "platform": "web",
+        })
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("student email", response.json.get("error", "").lower())
+
+    def test_parent_web_login_does_not_accept_student_mobile(self):
+        pid = self._create_student(student_number="HOSTEL-44", phone="9876543210")
+        conn = sqlite3.connect(TEST_DB)
+        c = conn.cursor()
+        c.execute("SELECT custom_data FROM faces WHERE id = ?", (pid,))
+        custom_data = json.loads(c.fetchone()[0] or "{}")
+        custom_data.update({
+            "student_email": "hostel.student44@example.com",
+            "parent_phone": "9123456780",
+        })
+        c.execute("UPDATE faces SET custom_data = ? WHERE id = ?", (json.dumps(custom_data), pid))
+        conn.commit()
+        conn.close()
+
+        response = self.client.post('/api/parents/login', headers={"Origin": "http://localhost"}, json={
+            "student_email": "hostel.student44@example.com",
+            "mobile_number": "9876543210",
+            "device_id": "web-test-device",
+            "platform": "web",
+        })
+        self.assertEqual(response.status_code, 404, response.data)
 
 if __name__ == '__main__':
     unittest.main()

@@ -401,7 +401,7 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const parentLogin = async (studentId, mobileNumber, vendorId = null) => {
+  const parentLogin = async (studentEmail, mobileNumber, vendorId = null) => {
     try {
       let deviceId = localStorage.getItem('web_device_id');
       if (!deviceId) {
@@ -409,7 +409,7 @@ export const AuthProvider = ({ children }) => {
         localStorage.setItem('web_device_id', deviceId);
       }
       const payload = {
-        student_id: String(studentId || '').trim(),
+        student_email: String(studentEmail || '').trim().toLowerCase(),
         mobile_number: String(mobileNumber || '').trim(),
         device_id: deviceId,
         platform: 'web',

@@ -1195,17 +1195,28 @@ def parent_login():
         return jsonify({"error": "Invalid parent login request"}), 400
     if not isinstance(data, dict):
         return jsonify({"error": "Invalid parent login request"}), 400
-    student_id = str(data.get("student_id") or "").strip()
+    login_identifier = str(data.get("student_email") or data.get("student_id") or "").strip()
+    student_id = login_identifier
     mobile_number = str(data.get("mobile_number") or "").strip()
     device_id = str(data.get("device_id") or "").strip()
     vendor_id = data.get("vendor_id")
     fcm_token = data.get("fcm_token")
     platform = str(data.get("platform") or "parent").strip().lower()
     
-    if not student_id or not mobile_number or not device_id:
-        return jsonify({"error": "Student ID and mobile number are required"}), 400
-    if len(student_id) > 255 or len(device_id) > 255 or platform not in {"parent", "web"}:
+    if not login_identifier or not mobile_number or not device_id:
+        identity_label = "Student email" if platform == "web" else "Student ID or email"
+        return jsonify({"error": f"{identity_label} and parent mobile number are required"}), 400
+    if len(login_identifier) > 255 or len(device_id) > 255 or platform not in {"parent", "web"}:
         return jsonify({"error": "Invalid parent login request"}), 400
+    if platform == "web" and not is_valid_login_email(login_identifier):
+        return jsonify({"error": "Enter a valid student email address"}), 400
+    if vendor_id not in (None, ""):
+        try:
+            vendor_id = int(vendor_id)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid parent login request"}), 400
+        if vendor_id <= 0:
+            return jsonify({"error": "Invalid parent login request"}), 400
     if platform == "web":
         origin = str(request.headers.get("Origin") or "").rstrip("/")
         same_origin = str(request.host_url or "").rstrip("/")
@@ -1260,10 +1271,77 @@ def parent_login():
         resolved_person_id = None
         from utils import extract_parent_info_from_custom_data, extract_student_number_from_custom_data
 
-        # The web portal intentionally asks for only Student ID + Mobile Number.
-        # Institution-specific links may still send vendor_id, while a shared
-        # portal resolves it only when the pair identifies exactly one record.
-        if not vendor_id:
+        def _student_email_matches(email, vendor_to_check=None):
+            """Resolve an exact student-email + registered-parent-phone pair."""
+            normalized_email = normalize_login_email(email)
+            is_pg = getattr(conn, "_is_pg", False)
+            if is_pg:
+                query = """SELECT id, vendor_id, custom_data, designation
+                             FROM faces
+                            WHERE (student_status IS NULL OR student_status <> 'deleted')
+                              AND (
+                                  LOWER(TRIM(COALESCE(custom_data::jsonb->>'email', ''))) = ? OR
+                                  LOWER(TRIM(COALESCE(custom_data::jsonb->>'Email', ''))) = ? OR
+                                  LOWER(TRIM(COALESCE(custom_data::jsonb->>'student_email', ''))) = ?
+                              )"""
+            else:
+                query = """SELECT id, vendor_id, custom_data, designation
+                             FROM faces
+                            WHERE (student_status IS NULL OR student_status <> 'deleted')
+                              AND json_valid(custom_data) = 1
+                              AND (
+                                  LOWER(TRIM(COALESCE(json_extract(custom_data, '$.email'), ''))) = ? OR
+                                  LOWER(TRIM(COALESCE(json_extract(custom_data, '$.Email'), ''))) = ? OR
+                                  LOWER(TRIM(COALESCE(json_extract(custom_data, '$.student_email'), ''))) = ?
+                              )"""
+            params = [normalized_email, normalized_email, normalized_email]
+            if vendor_to_check not in (None, ""):
+                query += " AND vendor_id = ?"
+                params.append(vendor_to_check)
+            query += " LIMIT 100"
+            c.execute(query, tuple(params))
+
+            matches = []
+            for candidate in c.fetchall() or []:
+                profile_raw = _row_get(candidate, 2, "custom_data")
+                try:
+                    profile = json.loads(profile_raw) if isinstance(profile_raw, str) else (profile_raw or {})
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(profile, dict):
+                    continue
+                if not is_student_profile(_row_get(candidate, 3, "designation"), profile):
+                    continue
+                profile_emails = {
+                    normalize_login_email(profile.get(key))
+                    for key in ("email", "Email", "student_email")
+                    if profile.get(key)
+                }
+                if normalized_email not in profile_emails:
+                    continue
+                parent_phone = extract_parent_info_from_custom_data(profile).get("phone")
+                if not parent_phone or _digits(parent_phone)[-10:] != mobile_tail:
+                    continue
+                student_number = extract_student_number_from_custom_data(profile)
+                if not student_number:
+                    continue
+                matches.append((
+                    int(_row_get(candidate, 0, "id")),
+                    int(_row_get(candidate, 1, "vendor_id")),
+                    student_number,
+                ))
+            return list({match for match in matches})
+
+        # The web portal uses an exact student email + registered parent phone.
+        # A vendor link narrows the lookup; the shared portal accepts the pair
+        # only when it resolves to one active student across all tenants.
+        if is_valid_login_email(login_identifier):
+            email_matches = _student_email_matches(login_identifier, vendor_id)
+            if len(email_matches) != 1:
+                conn.close()
+                return jsonify({"error": "No identity found"}), 404
+            resolved_person_id, vendor_id, student_id = email_matches[0]
+        elif not vendor_id:
             is_pg = getattr(conn, "_is_pg", False)
             if is_pg:
                 c.execute(
@@ -1308,74 +1386,14 @@ def parent_login():
                 return jsonify({"error": "No identity found"}), 404
             resolved_person_id, vendor_id = next(iter(unique_matches))
 
-            # Apply the business-type restriction after resolving the tenant.
-            c.execute("SELECT vertical FROM vendors WHERE id = ?", (vendor_id,))
-            resolved_vendor = c.fetchone()
-            resolved_vertical = _row_get(resolved_vendor, 0, "vertical") if resolved_vendor else None
-            if str(resolved_vertical or "").lower() in {'daily_wages', 'factory', 'enterprise'}:
-                conn.close()
-                return jsonify({"error": "Parent login is not available for this business type"}), 403
-        if is_valid_login_email(student_id):
-            original_identifier = str(student_id).strip()
-            is_pg = getattr(conn, "_is_pg", False)
-            if is_pg:
-                c.execute(
-                    """SELECT id, phone, custom_data FROM faces
-                       WHERE vendor_id = %s AND (
-                           LOWER(COALESCE(custom_data::jsonb->>'email', '')) = LOWER(%s) OR
-                           LOWER(COALESCE(custom_data::jsonb->>'Email', '')) = LOWER(%s) OR
-                           LOWER(COALESCE(custom_data::jsonb->>'student_email', '')) = LOWER(%s) OR
-                           LOWER(COALESCE(custom_data::jsonb->>'employee_email', '')) = LOWER(%s)
-                       )""",
-                    (vendor_id, original_identifier, original_identifier, original_identifier, original_identifier),
-                )
-            else:
-                c.execute(
-                    """SELECT id, phone, custom_data FROM faces
-                       WHERE vendor_id = ? AND (
-                           LOWER(COALESCE(json_extract(custom_data, '$.email'), '')) = LOWER(?) OR
-                           LOWER(COALESCE(json_extract(custom_data, '$.Email'), '')) = LOWER(?) OR
-                           LOWER(COALESCE(json_extract(custom_data, '$.student_email'), '')) = LOWER(?) OR
-                           LOWER(COALESCE(json_extract(custom_data, '$.employee_email'), '')) = LOWER(?)
-                       )""",
-                    (vendor_id, original_identifier, original_identifier, original_identifier, original_identifier),
-                )
-            email_candidates = c.fetchall() or []
-            for candidate in email_candidates:
-                profile_raw = _row_get(candidate, 2, "custom_data")
-                try:
-                    profile = json.loads(profile_raw) if isinstance(profile_raw, str) else profile_raw
-                except (TypeError, ValueError):
-                    profile = {}
-                if not isinstance(profile, dict):
-                    profile = {}
-                profile_emails = {
-                    normalize_login_email(profile.get(key))
-                    for key in ("email", "Email", "student_email", "employee_email")
-                    if profile.get(key)
-                }
-                if normalize_login_email(original_identifier) not in profile_emails:
-                    continue
-                candidate_phones = [_row_get(candidate, 1, "phone")]
-                candidate_phones.extend(
-                    profile.get(key)
-                    for key in (
-                        "phone", "student_phone", "mobile", "mobile_number",
-                        "phone_number", "contact_phone", "parent_phone",
-                    )
-                )
-                if not mobile_tail or not any(
-                    _digits(phone_value)[-10:] == mobile_tail
-                    for phone_value in candidate_phones
-                    if phone_value
-                ):
-                    continue
-                student_id = (
-                    extract_student_number_from_custom_data(profile, search_term=original_identifier)
-                    or original_identifier
-                )
-                resolved_person_id = _row_get(candidate, 0, "id")
-                break
+        # Apply the business-type restriction after a shared-portal identity
+        # resolves its tenant. The pre-check above only covers vendor links.
+        c.execute("SELECT vertical FROM vendors WHERE id = ?", (vendor_id,))
+        resolved_vendor = c.fetchone()
+        resolved_vertical = _row_get(resolved_vendor, 0, "vertical") if resolved_vendor else None
+        if str(resolved_vertical or "").lower() in {'daily_wages', 'factory', 'enterprise'}:
+            conn.close()
+            return jsonify({"error": "Parent login is not available for this business type"}), 403
 
         def _find_student_person_id(vendor_to_check):
             # Search both faces.phone and custom_data (school/hostel may store phone

@@ -479,7 +479,7 @@ const Login = () => {
 
                 <motion.div custom={5} variants={itemVariants} initial={false} animate="visible" className="pt-1 text-center">
                   <Link to="/parent-login" className="text-xs font-semibold transition-colors" style={{ color: '#B69AFF' }}>
-                    Parent? Sign in with Student ID and mobile number
+                    Parent? Sign in with student email and parent mobile number
                   </Link>
                 </motion.div>
               </motion.form>
