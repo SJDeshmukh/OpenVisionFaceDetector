@@ -18,6 +18,7 @@ import base64
 import sqlite3
 import logging
 import time
+import hashlib
 from db_factory import get_table_columns
 from utils import error_logger
 
@@ -31,6 +32,27 @@ auth_bp = Blueprint('auth_bp', __name__)
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 TEMPORARY_PASSWORD_ALPHABET = string.ascii_uppercase + string.digits
+PARENT_LOGIN_MAX_BYTES = 16_384
+
+
+def _parent_login_rate_key(scope="identity"):
+    """Rate-limit a parent login without storing its email in the Redis key."""
+    client_ip = get_client_ip()
+    if scope == "ip":
+        return f"parent-login:ip:{client_ip}"
+
+    content_length = request.content_length
+    if content_length is None or content_length > PARENT_LOGIN_MAX_BYTES:
+        return f"parent-login:identity:{client_ip}:unknown"
+    try:
+        data = request.get_json(silent=True)
+    except Exception:
+        data = None
+    identifier = ""
+    if isinstance(data, dict):
+        identifier = str(data.get("student_email") or data.get("student_id") or "").strip().lower()
+    identity_hash = hashlib.sha256(identifier.encode("utf-8")).hexdigest()[:20]
+    return f"parent-login:identity:{client_ip}:{identity_hash}"
 
 
 def _temporary_password(length=5):
@@ -1177,17 +1199,25 @@ def register_parent():
 
 @auth_bp.route("/parents/login", methods=["POST"])
 @rate_limit(
-    key_func=lambda: f"parent-login:{get_client_ip()}",
-    limit=10,
-    window=300,
+    key_func=lambda: _parent_login_rate_key("ip"),
+    limit=60,
+    window=15,
+)
+@rate_limit(
+    key_func=_parent_login_rate_key,
+    limit=8,
+    window=15,
 )
 def parent_login():
     from app import get_db_connection, socketio, is_testing, ALL_FEATURES
-    max_login_bytes = 16_384
-    if request.content_length is not None and request.content_length > max_login_bytes:
+    if request.content_length is not None and request.content_length > PARENT_LOGIN_MAX_BYTES:
         return jsonify({"error": "Login request is too large"}), 413
-    raw_request = request.stream.read(max_login_bytes + 1)
-    if len(raw_request) > max_login_bytes:
+    if request.content_length is None:
+        raw_request = request.stream.read(PARENT_LOGIN_MAX_BYTES + 1)
+    else:
+        # The identity-scoped limiter safely parsed and cached this small body.
+        raw_request = request.get_data(cache=True)
+    if len(raw_request) > PARENT_LOGIN_MAX_BYTES:
         return jsonify({"error": "Login request is too large"}), 413
     try:
         data = json.loads(raw_request.decode("utf-8")) if raw_request else {}

@@ -11,6 +11,7 @@ const ParentLogin = () => {
   const [mobileNumber, setMobileNumber] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [retryAfter, setRetryAfter] = useState(0);
   const submitted = useRef(false);
   const { user, parentLogin, completeLoginTransition } = useAuth();
   const [searchParams] = useSearchParams();
@@ -21,9 +22,17 @@ const ParentLogin = () => {
     if (user?.role === 'parent') navigate('/parent', { replace: true });
   }, [user, navigate]);
 
+  useEffect(() => {
+    if (retryAfter <= 0) return undefined;
+    const timer = window.setTimeout(() => {
+      setRetryAfter((seconds) => Math.max(0, seconds - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [retryAfter]);
+
   const submit = async (event) => {
     event.preventDefault();
-    if (submitted.current) return;
+    if (submitted.current || retryAfter > 0) return;
     const digits = mobileNumber.replace(/\D/g, '');
     if (!studentEmail.trim() || studentEmail.trim().length > 255 || digits.length < 7 || digits.length > 15) {
       setError('Enter the student email address and registered parent mobile number.');
@@ -35,7 +44,12 @@ const ParentLogin = () => {
     try {
       const result = await parentLogin(studentEmail, mobileNumber, vendorId);
       if (!result.success) {
-        setError(result.error);
+        if (result.retryAfter > 0) {
+          setError('');
+          setRetryAfter(result.retryAfter);
+        } else {
+          setError(result.error);
+        }
         return;
       }
       await completeLoginTransition(() => navigate('/parent', { replace: true }));
@@ -102,15 +116,24 @@ const ParentLogin = () => {
               </span>
             </label>
 
+            {retryAfter > 0 && (
+              <p role="alert" className="rounded-xl border border-amber-400/20 bg-amber-400/10 px-4 py-3 text-sm text-amber-100">
+                Too many attempts. You can try again in {retryAfter} second{retryAfter === 1 ? '' : 's'}.
+              </p>
+            )}
             {error && <p role="alert" className="rounded-xl border border-red-400/20 bg-red-400/10 px-4 py-3 text-sm text-red-200">{error}</p>}
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || retryAfter > 0}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold transition hover:bg-violet-500 disabled:cursor-wait disabled:opacity-60"
             >
               {loading && <Loader2 className="animate-spin" size={17} />}
-              {loading ? 'Verifying details…' : 'Open Parent Portal'}
+              {loading
+                ? 'Verifying details…'
+                : retryAfter > 0
+                  ? `Try again in ${retryAfter}s`
+                  : 'Open Parent Portal'}
             </button>
           </form>
 

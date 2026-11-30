@@ -61,8 +61,8 @@ def track_metrics(endpoint):
         return inner
     return wrapper
 
-def _local_rate_check(key, limit, window):
-    """Sliding-window rate check using an in-process deque. Thread-safe."""
+def _local_rate_status(key, limit, window):
+    """Return ``(allowed, retry_after_seconds)`` for the local limiter."""
     now = time.time()
     cutoff = now - window
     with _local_lock:
@@ -71,9 +71,29 @@ def _local_rate_check(key, limit, window):
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
         if len(bucket) >= limit:
-            return False
+            retry_after = max(1, int((bucket[0] + window - now) + 0.999))
+            return False, retry_after
         bucket.append(now)
-        return True
+        return True, 0
+
+
+def _local_rate_check(key, limit, window):
+    """Backward-compatible boolean wrapper for existing callers/tests."""
+    allowed, _ = _local_rate_status(key, limit, window)
+    return allowed
+
+
+def _rate_limit_response(retry_after):
+    retry_after = max(1, int(retry_after or 1))
+    response = jsonify({
+        "error": f"Too many requests. Try again in {retry_after} seconds.",
+        "code": "RATE_LIMITED",
+        "retry_after": retry_after,
+    })
+    response.status_code = 429
+    response.headers["Retry-After"] = str(retry_after)
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    return response
 
 def get_client_ip():
     """Extract real client IP considering Nginx reverse proxy headers."""
@@ -99,18 +119,33 @@ def rate_limit(key_func=None, limit=100, window=60):
             key = f"rl:{key_val}"
             if redis_client:
                 try:
-                    pipe = redis_client.pipeline()
-                    pipe.incr(key, 1)
-                    pipe.expire(key, window)
-                    count, _ = pipe.execute()
-                    if count and int(count) > limit:
-                        return jsonify({"error": "Too Many Requests. Please wait a moment."}), 429
-                    return fn(*args, **kwargs)
+                    # Only the first request starts the fixed window. Refreshing
+                    # EXPIRE on every rejected retry would keep a user locked out
+                    # indefinitely as they press the button again.
+                    count = int(redis_client.incr(key))
+                    if count == 1:
+                        redis_client.expire(key, window)
+                        retry_after = window
+                    else:
+                        retry_after = int(redis_client.ttl(key))
+                        if retry_after < 0:
+                            redis_client.expire(key, window)
+                            retry_after = window
+                        else:
+                            retry_after = max(1, retry_after)
                 except Exception:
                     pass  # Redis unavailable — fall through to in-memory
+                else:
+                    if count > limit:
+                        return _rate_limit_response(retry_after)
+                    # Keep application exceptions outside the Redis try/except.
+                    # Otherwise an endpoint failure would be swallowed and the
+                    # handler could be executed a second time via the fallback.
+                    return fn(*args, **kwargs)
             # In-memory fallback
-            if not _local_rate_check(key, limit, window):
-                return jsonify({"error": "Too Many Requests. Please wait a moment."}), 429
+            allowed, retry_after = _local_rate_status(key, limit, window)
+            if not allowed:
+                return _rate_limit_response(retry_after)
             return fn(*args, **kwargs)
         return inner
     return decorator
@@ -151,7 +186,7 @@ def setup_middleware(app):
                 resp.headers['Access-Control-Allow-Credentials'] = 'true'
                 resp.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Vendor-ID, x-vendor-id, X-App-Brand, x-app-brand'
                 resp.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, PATCH, OPTIONS'
-                resp.headers['Access-Control-Expose-Headers'] = 'Authorization'
+                resp.headers['Access-Control-Expose-Headers'] = 'Authorization, Retry-After'
         except Exception:
             pass
         return resp

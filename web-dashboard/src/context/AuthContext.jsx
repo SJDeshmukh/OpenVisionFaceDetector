@@ -430,9 +430,13 @@ export const AuthProvider = ({ children }) => {
       }
       return { success: true, role: 'parent', faceRegistered: Boolean(data.face_registered) };
     } catch (error) {
+      const rawRetryAfter = error.response?.data?.retry_after
+        ?? error.response?.headers?.['retry-after'];
+      const retryAfter = Number.parseInt(rawRetryAfter, 10);
       return {
         success: false,
         error: error.response?.data?.error || error.message || 'Unable to sign in',
+        retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 0,
       };
     }
   };
