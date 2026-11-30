@@ -1347,6 +1347,16 @@ def create_leave_request():
         conn.commit()
         steps = snapshot_request(conn, vendor_id, request_id) if request_id else []
         if request_id:
+            if not is_parent_caller:
+                try:
+                    from services.evolution_whatsapp_service import notify_leave_event_async
+                    notify_leave_event_async(vendor_id, request_id, "raised")
+                except Exception:
+                    logger.warning(
+                        "Unable to queue parent WhatsApp alert for leave request %s",
+                        request_id,
+                        exc_info=True,
+                    )
             st1 = current_stage(steps)
             if st1 and st1.get("actor_type") == "parent":
                 _notify_parent_when_current(conn, vendor_id, {

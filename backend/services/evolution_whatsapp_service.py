@@ -5,6 +5,7 @@ import logging
 import threading
 import requests
 from datetime import datetime
+from urllib.parse import urlencode, urlparse, urlunparse
 
 logger = logging.getLogger("evolution_whatsapp")
 
@@ -249,6 +250,173 @@ def send_whatsapp_text(vendor_id, to_phone, message_text):
         return {"success": False, "error": str(e)}
 
 
+def _message_field(value, default="", max_length=180):
+    """Keep database/user text from breaking the WhatsApp message structure."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f*_~`]", " ", str(value or default))
+    return re.sub(r"\s+", " ", cleaned).strip()[:max_length] or default
+
+
+def _parent_portal_leave_link(vendor_id):
+    """Build a trusted public parent-portal link without accepting request input."""
+    fallback = "https://tapinx.in"
+    configured = str(
+        os.environ.get("TAPINX_PORTAL_URL")
+        or os.environ.get("FRONTEND_URL")
+        or fallback
+    ).strip().rstrip("/")
+    parsed = urlparse(configured)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+    ):
+        configured = fallback
+        parsed = urlparse(configured)
+    hostname = str(parsed.hostname or "").lower()
+    if hostname == "openvisionx.in" or hostname.endswith(".openvisionx.in"):
+        configured = fallback
+    else:
+        configured = urlunparse((parsed.scheme, parsed.netloc, "", "", "", ""))
+    query = urlencode({"vendor": int(vendor_id), "redirect": "/parent/leaves"})
+    return f"{configured}/parent-login?{query}"
+
+
+def _row_value(row, index, key):
+    if row is None:
+        return None
+    try:
+        return row[key]
+    except (KeyError, TypeError, IndexError):
+        try:
+            return row[index]
+        except (TypeError, IndexError):
+            return None
+
+
+def _linked_parent_phone(cursor, vendor_id, person_id, custom_data):
+    """Resolve a parent phone linked to this tenant and student only."""
+    queries = (
+        (
+            """SELECT pu.contact_phone
+                 FROM student_parents sp
+                 JOIN parent_users pu ON pu.id = sp.parent_id AND pu.vendor_id = sp.vendor_id
+                WHERE sp.vendor_id = ? AND sp.person_id = ?
+                  AND pu.contact_phone IS NOT NULL AND TRIM(pu.contact_phone) <> ''
+                ORDER BY pu.id ASC LIMIT 1""",
+            (vendor_id, person_id),
+        ),
+        (
+            """SELECT contact_phone FROM parent_users
+                WHERE vendor_id = ? AND selected_person_id = ?
+                  AND contact_phone IS NOT NULL AND TRIM(contact_phone) <> ''
+                ORDER BY id ASC LIMIT 1""",
+            (vendor_id, person_id),
+        ),
+    )
+    for query, params in queries:
+        try:
+            cursor.execute(query, params)
+            row = cursor.fetchone()
+            phone = _row_value(row, 0, "contact_phone")
+            if clean_phone_number(phone):
+                return phone
+        except Exception:
+            logger.debug("Unable to resolve linked parent phone", exc_info=True)
+
+    try:
+        from utils import extract_parent_info_from_custom_data
+        phone = extract_parent_info_from_custom_data(custom_data).get("phone")
+        return phone if clean_phone_number(phone) else None
+    except Exception:
+        return None
+
+
+def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update):
+    """Send one configured WhatsApp leave notification synchronously."""
+    from utils import vendor_has_feature
+    if not vendor_has_feature(vendor_id, "whatsapp_alerts"):
+        return {"status": "skipped", "reason": "WhatsApp alerts are not enabled"}
+
+    settings = get_or_create_settings(vendor_id)
+    if not settings or not settings.get("auto_leave_alerts"):
+        return {"status": "skipped", "reason": "Automatic leave alerts are disabled"}
+    if settings.get("status") != "connected":
+        return {"status": "skipped", "reason": "WhatsApp is disconnected"}
+
+    conn = get_db()
+    try:
+        c = conn.cursor()
+        c.execute("""
+            SELECT lr.leave_type, lr.start_date, lr.end_date, lr.reason, lr.final_status,
+                   f.name, f.phone, f.department, f.custom_data, lr.student_id,
+                   lr.start_time, lr.end_time
+            FROM leave_requests lr
+            LEFT JOIN faces f ON f.id = lr.student_id AND f.vendor_id = lr.vendor_id
+            WHERE lr.id = ? AND lr.vendor_id = ?
+        """, (leave_request_id, vendor_id))
+        row = c.fetchone()
+        if not row:
+            return {"status": "skipped", "reason": "Leave request was not found"}
+
+        leave_type = _row_value(row, 0, "leave_type")
+        start_date = _row_value(row, 1, "start_date")
+        end_date = _row_value(row, 2, "end_date")
+        reason = _row_value(row, 3, "reason")
+        student_name = _row_value(row, 5, "name")
+        student_phone = _row_value(row, 6, "phone")
+        custom_data = _row_value(row, 8, "custom_data")
+        person_id = _row_value(row, 9, "student_id")
+        start_time = _row_value(row, 10, "start_time")
+        end_time = _row_value(row, 11, "end_time")
+        status_label = str(status_update or "").strip().upper()
+
+        if status_label == "RAISED":
+            parent_phone = _linked_parent_phone(c, vendor_id, person_id, custom_data)
+            if not parent_phone:
+                return {"status": "skipped", "reason": "No linked parent WhatsApp number"}
+            message = (
+                "📣 *New Leave Request Raised*\n\n"
+                "Dear Parent/Guardian,\n"
+                f"Your ward *{_message_field(student_name, 'Student', 100)}* has submitted a leave request.\n\n"
+                f"🆔 *Request:* #{int(leave_request_id)}\n"
+                f"📝 *Type:* {_message_field(str(leave_type or 'Leave').replace('_', ' ').title(), 'Leave', 80)}\n"
+                f"📅 *Dates:* {_message_field(start_date, '-', 20)} to {_message_field(end_date, '-', 20)}\n"
+                f"🕒 *Time:* {_message_field(start_time, '10:00', 20)} to {_message_field(end_time, '18:00', 20)}\n"
+                f"📄 *Reason:* {_message_field(reason, 'Not provided')}\n\n"
+                "Open TapInX to review the request, follow its approval status, and approve it when it reaches the parent stage:\n"
+                f"{_parent_portal_leave_link(vendor_id)}\n\n"
+                "Sign in using the student's email address and your registered mobile number.\n\n"
+                "_TapInX Attendance & Leave Portal · Powered by OpenVisionX_"
+            )
+            result = send_whatsapp_text(vendor_id, parent_phone, message)
+            return {
+                "status": "sent" if result and not result.get("error") and result.get("success", True) is not False else "failed",
+                "recipient": clean_phone_number(parent_phone),
+                "result": result,
+            }
+
+        status_icon = "✅" if status_label == "APPROVED" else ("❌" if status_label == "REJECTED" else "ℹ️")
+        message = (
+            f"{status_icon} *Leave Request Update: {status_label}*\n\n"
+            f"👤 *Employee / Student:* {_message_field(student_name, 'Student', 100)}\n"
+            f"📝 *Type:* {_message_field(str(leave_type or 'Leave').replace('_', ' ').title(), 'Leave', 80)}\n"
+            f"📅 *Duration:* {_message_field(start_date, '-', 20)} to {_message_field(end_date, '-', 20)}\n"
+            f"📊 *Status:* {status_label}\n\n"
+            "_TapInX Workforce Portal._"
+        )
+        if not student_phone:
+            return {"status": "skipped", "reason": "Student phone is unavailable"}
+        result = send_whatsapp_text(vendor_id, student_phone, message)
+        return {
+            "status": "sent" if result and not result.get("error") and result.get("success", True) is not False else "failed",
+            "recipient": clean_phone_number(student_phone),
+            "result": result,
+        }
+    finally:
+        conn.close()
+
+
 # --- Automated Operational Event Dispatchers (Async Background Threads) ---
 
 def notify_punch_event_async(vendor_id, person_id, punch_type, timestamp, is_late=0, location="Kiosk"):
@@ -337,50 +505,7 @@ def notify_leave_event_async(vendor_id, leave_request_id, status_update):
     """Background thread worker for leave & gate-pass updates."""
     def worker():
         try:
-            from utils import vendor_has_feature
-            if not vendor_has_feature(vendor_id, "whatsapp_alerts"):
-                return
-
-            settings = get_or_create_settings(vendor_id)
-            if not settings or not settings.get('auto_leave_alerts') or settings.get('status') != 'connected':
-                return
-
-            conn = get_db()
-            c = conn.cursor()
-            c.execute("""
-                SELECT lr.leave_type, lr.start_date, lr.end_date, lr.reason, lr.final_status,
-                       f.name, f.phone, f.department
-                FROM leave_requests lr
-                LEFT JOIN faces f ON f.id = lr.student_id
-                WHERE lr.id = ? AND lr.vendor_id = ?
-            """, (leave_request_id, vendor_id))
-            row = c.fetchone()
-            if not row:
-                conn.close()
-                return
-
-            l_type = row[0] if not hasattr(row, 'keys') else row['leave_type']
-            s_date = row[1] if not hasattr(row, 'keys') else row['start_date']
-            e_date = row[2] if not hasattr(row, 'keys') else row['end_date']
-            p_name = row[5] if not hasattr(row, 'keys') else row['name']
-            p_phone = row[6] if not hasattr(row, 'keys') else row['phone']
-
-            status_label = str(status_update).upper()
-            status_icon = "✅" if status_label == "APPROVED" else ("❌" if status_label == "REJECTED" else "ℹ️")
-
-            msg = (
-                f"{status_icon} *Leave Request Update: {status_label}*\n\n"
-                f"👤 *Employee / Student:* {p_name}\n"
-                f"📝 *Type:* {str(l_type).title()}\n"
-                f"📅 *Duration:* {s_date} to {e_date}\n"
-                f"📊 *Status:* {status_label}\n\n"
-                f"_TapInX Workforce Portal._"
-            )
-
-            if p_phone:
-                send_whatsapp_text(vendor_id, p_phone, msg)
-
-            conn.close()
+            dispatch_leave_event_notification(vendor_id, leave_request_id, status_update)
         except Exception as e:
             logger.error(f"Error in notify_leave_event_async worker: {e}", exc_info=True)
 

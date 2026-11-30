@@ -18,10 +18,14 @@ const ParentLogin = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const vendorId = searchParams.get('vendor') || searchParams.get('vendor_id') || configuredVendor || null;
+  const requestedRedirect = searchParams.get('redirect');
+  const parentDestination = ['/parent', '/parent/leaves', '/parent/attendance'].includes(requestedRedirect)
+    ? requestedRedirect
+    : '/parent';
 
   useEffect(() => {
-    if (user?.role === 'parent') navigate('/parent', { replace: true });
-  }, [user, navigate]);
+    if (user?.role === 'parent') navigate(parentDestination, { replace: true });
+  }, [user, navigate, parentDestination]);
 
   useEffect(() => {
     if (retryAfter <= 0) return undefined;
@@ -53,7 +57,7 @@ const ParentLogin = () => {
         }
         return;
       }
-      await completeLoginTransition(() => navigate('/parent', { replace: true }));
+      await completeLoginTransition(() => navigate(parentDestination, { replace: true }));
     } finally {
       submitted.current = false;
       setLoading(false);
