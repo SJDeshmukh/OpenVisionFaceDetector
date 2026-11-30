@@ -8,6 +8,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
 import BrandLogo from '../components/BrandLogo';
+import ThemeSwitch from '../components/ThemeSwitch';
 
 const wait = (duration) => new Promise(resolve => window.setTimeout(resolve, duration));
 const WEB_CAPTURE_FRAME_COUNT = 7;
@@ -238,10 +239,10 @@ const inputDate = (value = new Date()) => {
 const formatStatus = value => String(value || 'pending').replaceAll('_', ' ');
 
 const statusTone = (status) => {
-  if (status === 'approved') return 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200';
-  if (status === 'rejected') return 'border-red-400/25 bg-red-400/10 text-red-200';
-  if (status === 'skipped') return 'border-white/10 bg-white/5 text-white/35';
-  return 'border-amber-300/20 bg-amber-300/10 text-amber-100';
+  if (status === 'approved') return 'border-emerald-200 bg-emerald-50 text-emerald-700';
+  if (status === 'rejected') return 'border-red-200 bg-red-50 text-red-700';
+  if (status === 'skipped') return 'border-slate-200 bg-slate-50 text-slate-500';
+  return 'border-amber-200 bg-amber-50 text-amber-700';
 };
 
 const ApprovalHierarchy = ({ request }) => {
@@ -249,8 +250,8 @@ const ApprovalHierarchy = ({ request }) => {
     .sort((first, second) => Number(first.sequence) - Number(second.sequence));
   if (!stages.length) return null;
   return (
-    <div className="mt-5 border-t border-white/10 pt-4">
-      <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.16em] text-white/35">Approval hierarchy</p>
+    <div className="mt-5 border-t border-[var(--border-card)] pt-4">
+      <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--text-tertiary)]">Approval hierarchy</p>
       <div className="grid gap-2 sm:grid-cols-3">
         {stages.map((stage, index) => {
           const status = String(stage.status || 'pending').toLowerCase();
@@ -276,7 +277,7 @@ const ParentPortal = () => {
   const { user, logoutWithTransition } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
-  const activeSection = location.pathname.endsWith('/attendance') ? 'attendance' : 'leaves';
+  const activeSection = location.pathname.endsWith('/leaves') ? 'leaves' : 'attendance';
   const [pending, setPending] = useState([]);
   const [history, setHistory] = useState([]);
   const [faceRegistered, setFaceRegistered] = useState(false);
@@ -358,8 +359,8 @@ const ParentPortal = () => {
     setAttendanceDate(inputDate(selected));
   };
   const navItems = [
-    { key: 'leaves', label: 'Leave approvals', icon: ClipboardCheck, path: '/parent/leaves' },
     { key: 'attendance', label: 'Attendance', icon: UsersRound, path: '/parent/attendance' },
+    { key: 'leaves', label: 'Leave approvals', icon: ClipboardCheck, path: '/parent/leaves' },
   ];
   const refresh = activeSection === 'attendance' ? () => loadAttendance(attendanceDate) : load;
   const refreshing = activeSection === 'attendance' ? attendanceLoading : loading;
@@ -368,106 +369,107 @@ const ParentPortal = () => {
   const summary = attendanceData?.summary || {};
 
   const leaveCard = (request, canDecide = false) => (
-    <article key={request.id} className="rounded-2xl border border-white/10 bg-[#111418] p-5">
+    <article key={request.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex items-start justify-between gap-3">
-        <div><p className="text-lg font-semibold capitalize">{formatStatus(request.leave_type)}</p><p className="mt-1 text-sm text-white/45">Request #{request.id}</p></div>
+        <div><p className="text-lg font-semibold capitalize text-slate-900">{formatStatus(request.leave_type)}</p><p className="mt-1 text-sm text-slate-500">Request #{request.id}</p></div>
         <span className={`rounded-full border px-2.5 py-1 text-xs font-medium capitalize ${statusTone(canDecide ? 'pending' : String(request.final_status || 'pending').toLowerCase())}`}>
           {canDecide ? 'Awaiting parent' : formatStatus(request.final_status)}
         </span>
       </div>
-      <p className="mt-4 text-sm leading-6 text-white/65">{request.reason || 'No reason provided'}</p>
-      <div className="mt-4 grid gap-3 text-xs text-white/50 sm:grid-cols-2">
+      <p className="mt-4 text-sm leading-6 text-slate-600">{request.reason || 'No reason provided'}</p>
+      <div className="mt-4 grid gap-3 text-xs text-slate-500 sm:grid-cols-2">
         <p className="flex items-center gap-2"><CalendarDays size={14} />{request.start_date} – {request.end_date}</p>
         <p className="flex items-center gap-2"><Clock3 size={14} />{request.start_time} – {request.end_time}</p>
       </div>
       <ApprovalHierarchy request={request} />
       {canDecide && (
         <div className="mt-5 grid grid-cols-2 gap-3">
-          <button disabled={!faceRegistered} onClick={() => beginDecision(request, 'rejected')} className="flex items-center justify-center gap-2 rounded-xl border border-red-400/25 px-4 py-3 text-sm font-semibold text-red-200 hover:bg-red-400/10 disabled:cursor-not-allowed disabled:opacity-40"><XCircle size={17} /> Reject</button>
-          <button disabled={!faceRegistered} onClick={() => beginDecision(request, 'approved')} className="flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-semibold text-emerald-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"><Check size={17} /> Approve</button>
+          <button disabled={!faceRegistered} onClick={() => beginDecision(request, 'rejected')} className="flex items-center justify-center gap-2 rounded-xl border border-red-200 px-4 py-3 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"><XCircle size={17} /> Reject</button>
+          <button disabled={!faceRegistered} onClick={() => beginDecision(request, 'approved')} className="flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"><Check size={17} /> Approve</button>
         </div>
       )}
     </article>
   );
 
   return (
-    <main className="min-h-screen bg-[#080a0d] text-white">
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-white/10 bg-[#0d1014] md:flex">
-        <div className="flex items-center gap-3 border-b border-white/10 px-5 py-5">
+    <main className="app-content min-h-screen bg-[var(--bg-body)] text-[var(--text-main)]">
+      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-[var(--border-sidebar)] bg-[var(--bg-sidebar)] shadow-[var(--shadow-sidebar)] backdrop-blur-xl md:flex">
+        <div className="flex items-center gap-3 border-b border-[var(--border-sidebar)] px-5 py-5">
           <BrandLogo className="h-10 w-10" />
-          <div><p className="font-bold">Parent Portal</p><p className="text-xs text-white/40">Student {user?.student_number || ''}</p></div>
+          <div><p className="font-bold text-[var(--text-primary)]">Parent Portal</p><p className="text-xs text-[var(--text-tertiary)]">Student {user?.student_number || ''}</p></div>
         </div>
         <nav className="flex-1 space-y-2 p-4">
           {navItems.map(item => {
             const Icon = item.icon;
             const active = item.key === activeSection;
-            return <button key={item.key} onClick={() => navigate(item.path)} className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-sm font-medium transition ${active ? 'bg-violet-500/15 text-violet-200' : 'text-white/50 hover:bg-white/5 hover:text-white'}`}><Icon size={18} />{item.label}</button>;
+            return <button key={item.key} onClick={() => navigate(item.path)} className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-sm font-medium transition ${active ? 'bg-violet-100 text-violet-700' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'}`}><Icon size={18} />{item.label}</button>;
           })}
         </nav>
-        <div className="border-t border-white/10 p-4"><button onClick={logout} className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm text-white/50 hover:bg-white/5 hover:text-white"><LogOut size={17} /> Sign out</button></div>
+        <div className="border-t border-[var(--border-sidebar)] p-4"><button onClick={logout} className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm text-slate-500 hover:bg-slate-100 hover:text-slate-900"><LogOut size={17} /> Sign out</button></div>
       </aside>
 
       <div className="min-h-screen md:pl-64">
-        <header className="sticky top-0 z-20 border-b border-white/10 bg-[#0d1014]/95 px-4 py-4 backdrop-blur sm:px-8">
+        <header className="sticky top-0 z-20 border-b border-[var(--border-top)] bg-[var(--bg-topbar)] px-4 py-4 shadow-[var(--shadow-topbar)] backdrop-blur-xl sm:px-8">
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
-            <div><h1 className="text-xl font-bold">{activeSection === 'attendance' ? 'Student attendance' : 'Leave approvals'}</h1><p className="mt-0.5 text-xs text-white/40">{activeSection === 'attendance' ? 'Shift-aware check-in and check-out history' : 'Review requests and follow every approval stage'}</p></div>
+            <div><h1 className="text-xl font-bold text-[var(--text-primary)]">{activeSection === 'attendance' ? 'Student attendance' : 'Leave approvals'}</h1><p className="mt-0.5 text-xs text-[var(--text-tertiary)]">{activeSection === 'attendance' ? 'Shift-aware check-in and check-out history' : 'Review requests and follow every approval stage'}</p></div>
             <div className="flex items-center gap-2">
-              <button onClick={refresh} disabled={refreshing} className="flex items-center gap-2 rounded-xl border border-white/10 px-3 py-2 text-sm text-white/60 hover:bg-white/5"><RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} /><span className="hidden sm:inline">Refresh</span></button>
-              <button onClick={logout} className="rounded-xl border border-white/10 p-2 text-white/55 hover:bg-white/5 md:hidden" aria-label="Sign out"><LogOut size={17} /></button>
+              <ThemeSwitch />
+              <button onClick={refresh} disabled={refreshing} className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-600 hover:bg-slate-100"><RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} /><span className="hidden sm:inline">Refresh</span></button>
+              <button onClick={logout} className="rounded-xl border border-slate-200 p-2 text-slate-600 hover:bg-slate-100 md:hidden" aria-label="Sign out"><LogOut size={17} /></button>
             </div>
           </div>
           <nav className="mx-auto mt-4 grid max-w-6xl grid-cols-2 gap-2 md:hidden">
-            {navItems.map(item => { const Icon = item.icon; const active = item.key === activeSection; return <button key={item.key} onClick={() => navigate(item.path)} className={`flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold ${active ? 'bg-violet-500 text-white' : 'bg-white/5 text-white/50'}`}><Icon size={15} />{item.label}</button>; })}
+            {navItems.map(item => { const Icon = item.icon; const active = item.key === activeSection; return <button key={item.key} onClick={() => navigate(item.path)} className={`flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold ${active ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-600'}`}><Icon size={15} />{item.label}</button>; })}
           </nav>
         </header>
 
         {activeSection === 'leaves' ? (
           <div className="mx-auto max-w-6xl space-y-7 px-4 py-8 sm:px-8">
-            {error && <p role="alert" className="rounded-2xl border border-red-400/20 bg-red-400/10 px-5 py-4 text-sm text-red-200">{error}</p>}
+            {error && <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700">{error}</p>}
             {!faceRegistered && !loading && (
-              <section className="rounded-3xl border border-amber-300/20 bg-amber-300/5 p-6 sm:flex sm:items-center sm:justify-between sm:gap-6">
-                <div className="flex items-start gap-4"><UserRoundCheck className="mt-1 shrink-0 text-amber-200" /><div><h2 className="font-semibold">Register the parent face</h2><p className="mt-1 max-w-xl text-sm leading-6 text-white/50">Complete one server-verified live capture before approving or rejecting leave requests.</p></div></div>
-                <button onClick={() => setCapture({ purpose: 'enrollment' })} className="mt-5 flex shrink-0 items-center gap-2 rounded-xl bg-amber-300 px-4 py-3 text-sm font-semibold text-black hover:bg-amber-200 sm:mt-0"><Camera size={17} /> Register face</button>
+              <section className="rounded-3xl border border-amber-200 bg-amber-50 p-6 sm:flex sm:items-center sm:justify-between sm:gap-6">
+                <div className="flex items-start gap-4"><UserRoundCheck className="mt-1 shrink-0 text-amber-600" /><div><h2 className="font-semibold text-slate-900">Register the parent face</h2><p className="mt-1 max-w-xl text-sm leading-6 text-slate-600">Complete one server-verified live capture before approving or rejecting leave requests.</p></div></div>
+                <button onClick={() => setCapture({ purpose: 'enrollment' })} className="mt-5 flex shrink-0 items-center gap-2 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-white hover:bg-amber-400 sm:mt-0"><Camera size={17} /> Register face</button>
               </section>
             )}
             <section>
-              <div className="mb-3 flex items-center gap-2"><ShieldCheck className="text-violet-300" size={19} /><h2 className="font-semibold">Waiting for you</h2><span className="rounded-full bg-violet-400/10 px-2 py-0.5 text-xs text-violet-200">{pending.length}</span></div>
-              {loading ? <div className="flex h-40 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.025]"><Loader2 className="animate-spin text-violet-300" /></div> : pending.length === 0 ? <div className="rounded-2xl border border-white/10 bg-white/[0.025] p-8 text-center text-sm text-white/40">No leave requests are waiting for parent approval.</div> : <div className="grid gap-4 lg:grid-cols-2">{pending.map(request => leaveCard(request, true))}</div>}
+              <div className="mb-3 flex items-center gap-2"><ShieldCheck className="text-violet-600" size={19} /><h2 className="font-semibold text-slate-900">Waiting for you</h2><span className="rounded-full bg-violet-100 px-2 py-0.5 text-xs text-violet-700">{pending.length}</span></div>
+              {loading ? <div className="flex h-40 items-center justify-center rounded-2xl border border-slate-200 bg-white"><Loader2 className="animate-spin text-violet-600" /></div> : pending.length === 0 ? <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">No leave requests are waiting for parent approval.</div> : <div className="grid gap-4 lg:grid-cols-2">{pending.map(request => leaveCard(request, true))}</div>}
             </section>
             <section>
-              <h2 className="mb-3 font-semibold">Leave history and hierarchy</h2>
-              {!history.length && !loading ? <div className="rounded-2xl border border-white/10 bg-white/[0.025] p-8 text-center text-sm text-white/40">No leave history available.</div> : <div className="grid gap-4 lg:grid-cols-2">{history.slice(0, 10).map(request => leaveCard(request))}</div>}
+              <h2 className="mb-3 font-semibold text-slate-900">Leave history and hierarchy</h2>
+              {!history.length && !loading ? <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">No leave history available.</div> : <div className="grid gap-4 lg:grid-cols-2">{history.slice(0, 10).map(request => leaveCard(request))}</div>}
             </section>
           </div>
         ) : (
           <div className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-8">
-            <section className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-white/10 bg-[#111418] p-4">
-              <div><label htmlFor="attendance-date" className="text-[11px] font-semibold uppercase tracking-wider text-white/40">Attendance date</label><input id="attendance-date" type="date" max={inputDate()} value={attendanceDate} onChange={event => { if (event.target.value) setAttendanceDate(event.target.value); }} className="mt-2 block rounded-xl border border-white/10 bg-[#0b0e12] px-4 py-2.5 text-sm text-white outline-none focus:border-violet-400/60" /></div>
-              <div className="flex gap-2"><button onClick={() => changeAttendanceDate(-1)} className="rounded-xl border border-white/10 p-2.5 text-white/55 hover:bg-white/5" aria-label="Previous date"><ChevronLeft size={18} /></button><button onClick={() => setAttendanceDate(inputDate())} className="rounded-xl border border-white/10 px-4 py-2.5 text-sm text-white/65 hover:bg-white/5">Today</button><button disabled={attendanceDate >= inputDate()} onClick={() => changeAttendanceDate(1)} className="rounded-xl border border-white/10 p-2.5 text-white/55 hover:bg-white/5 disabled:opacity-30" aria-label="Next date"><ChevronRight size={18} /></button></div>
+            <section className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div><label htmlFor="attendance-date" className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Attendance date</label><input id="attendance-date" type="date" max={inputDate()} value={attendanceDate} onChange={event => { if (event.target.value) setAttendanceDate(event.target.value); }} className="mt-2 block rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-900 outline-none focus:border-violet-500 focus:ring-4 focus:ring-violet-500/10" /></div>
+              <div className="flex gap-2"><button onClick={() => changeAttendanceDate(-1)} className="rounded-xl border border-slate-200 p-2.5 text-slate-600 hover:bg-slate-100" aria-label="Previous date"><ChevronLeft size={18} /></button><button onClick={() => setAttendanceDate(inputDate())} className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm text-slate-600 hover:bg-slate-100">Today</button><button disabled={attendanceDate >= inputDate()} onClick={() => changeAttendanceDate(1)} className="rounded-xl border border-slate-200 p-2.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30" aria-label="Next date"><ChevronRight size={18} /></button></div>
             </section>
-            {attendanceError && <p role="alert" className="rounded-2xl border border-red-400/20 bg-red-400/10 px-5 py-4 text-sm text-red-200">{attendanceError}</p>}
-            {attendanceLoading ? <div className="flex h-48 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.025]"><Loader2 className="animate-spin text-violet-300" /></div> : attendanceData && (
+            {attendanceError && <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700">{attendanceError}</p>}
+            {attendanceLoading ? <div className="flex h-48 items-center justify-center rounded-2xl border border-slate-200 bg-white"><Loader2 className="animate-spin text-violet-600" /></div> : attendanceData && (
               <>
-                <section className="flex flex-wrap items-center justify-between gap-5 rounded-2xl border border-white/10 bg-[#111418] p-5">
+                <section className="flex flex-wrap items-center justify-between gap-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                   <div className="flex items-center gap-4">
-                    {student?.face_image ? <img src={student.face_image} alt={student.name || 'Student'} className="h-16 w-16 rounded-2xl border border-white/10 object-cover" /> : <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-violet-500/15 text-xl font-bold text-violet-200">{student?.name?.charAt(0) || 'S'}</div>}
-                    <div><p className="text-lg font-semibold">{student?.name || 'Student'}</p><p className="mt-1 text-xs text-white/40">{student?.display_id || student?.student_number}</p></div>
+                    {student?.face_image ? <img src={student.face_image} alt={student.name || 'Student'} className="h-16 w-16 rounded-2xl border border-slate-200 object-cover" /> : <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-violet-100 text-xl font-bold text-violet-700">{student?.name?.charAt(0) || 'S'}</div>}
+                    <div><p className="text-lg font-semibold text-slate-900">{student?.name || 'Student'}</p><p className="mt-1 text-xs text-slate-500">{student?.display_id || student?.student_number}</p></div>
                   </div>
-                  <div className="rounded-xl bg-white/5 px-4 py-3 text-right"><p className="text-xs text-white/40">{attendanceData.shift?.name || 'Shift'}</p><p className="mt-1 text-sm font-semibold">{attendanceData.shift?.start_time} – {attendanceData.shift?.end_time}{attendanceData.shift?.crosses_midnight ? ' · next day' : ''}</p></div>
+                  <div className="rounded-xl bg-slate-100 px-4 py-3 text-right"><p className="text-xs text-slate-500">{attendanceData.shift?.name || 'Shift'}</p><p className="mt-1 text-sm font-semibold text-slate-900">{attendanceData.shift?.start_time} – {attendanceData.shift?.end_time}{attendanceData.shift?.crosses_midnight ? ' · next day' : ''}</p></div>
                 </section>
                 <section className="grid gap-3 sm:grid-cols-3">
-                  <div className="rounded-2xl border border-emerald-400/15 bg-emerald-400/5 p-4"><p className="text-xs text-emerald-200/60">First check-in</p><p className="mt-2 text-xl font-bold text-emerald-200">{summary.first_check_in || '—'}</p><p className="mt-1 text-xs text-white/35">{summary.check_in_count || 0} check-in event(s)</p></div>
-                  <div className="rounded-2xl border border-sky-400/15 bg-sky-400/5 p-4"><p className="text-xs text-sky-200/60">Last check-out</p><p className="mt-2 text-xl font-bold text-sky-200">{summary.last_check_out || '—'}</p><p className="mt-1 text-xs text-white/35">{summary.check_out_count || 0} check-out event(s)</p></div>
-                  <div className="rounded-2xl border border-white/10 bg-white/[0.025] p-4"><p className="text-xs text-white/40">Latest status</p><p className="mt-2 text-xl font-bold capitalize">{summary.current_status ? formatStatus(summary.current_status) : 'No activity'}</p><p className="mt-1 text-xs text-white/35">For attendance day {attendanceData.date}</p></div>
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4"><p className="text-xs text-emerald-700">First check-in</p><p className="mt-2 text-xl font-bold text-emerald-700">{summary.first_check_in || '—'}</p><p className="mt-1 text-xs text-slate-500">{summary.check_in_count || 0} check-in event(s)</p></div>
+                  <div className="rounded-2xl border border-blue-200 bg-blue-50 p-4"><p className="text-xs text-blue-700">Last check-out</p><p className="mt-2 text-xl font-bold text-blue-700">{summary.last_check_out || '—'}</p><p className="mt-1 text-xs text-slate-500">{summary.check_out_count || 0} check-out event(s)</p></div>
+                  <div className="rounded-2xl border border-slate-200 bg-white p-4"><p className="text-xs text-slate-500">Latest status</p><p className="mt-2 text-xl font-bold capitalize text-slate-900">{summary.current_status ? formatStatus(summary.current_status) : 'No activity'}</p><p className="mt-1 text-xs text-slate-500">For attendance day {attendanceData.date}</p></div>
                 </section>
                 <section>
-                  <h2 className="mb-3 font-semibold">Check-in and check-out timeline</h2>
-                  {!attendance.length ? <div className="rounded-2xl border border-white/10 bg-white/[0.025] p-10 text-center text-sm text-white/40">No attendance was recorded for this date.</div> : (
+                  <h2 className="mb-3 font-semibold text-slate-900">Check-in and check-out timeline</h2>
+                  {!attendance.length ? <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">No attendance was recorded for this date.</div> : (
                     <div className="grid gap-4 lg:grid-cols-2">
                       {attendance.map(record => {
                         const checkedIn = record.status === 'CHECK_IN';
                         const image = record.captured_image || student?.face_image;
-                        return <article key={record.id} className="flex gap-4 rounded-2xl border border-white/10 bg-[#111418] p-4">{image ? <img src={image} alt={`${formatStatus(record.status)} capture`} className="h-24 w-24 shrink-0 rounded-xl border border-white/10 object-cover" /> : <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-xl bg-white/5 text-white/25"><Camera size={22} /></div>}<div className="min-w-0 flex-1"><div className="flex flex-wrap items-center justify-between gap-2"><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${checkedIn ? 'bg-emerald-400/10 text-emerald-200' : 'bg-sky-400/10 text-sky-200'}`}>{checkedIn ? 'Checked in' : record.status === 'CHECK_OUT' ? 'Checked out' : formatStatus(record.status)}</span><span className="text-sm font-semibold">{record.time}</span></div><p className="mt-3 text-xs text-white/45">{record.activity || 'Hostel attendance'}</p><p className="mt-2 text-[11px] text-white/30">{record.captured_image ? 'Attendance capture' : 'Registered student photo'}{record.device_id ? ` · Device ${record.device_id}` : ''}</p>{record.is_late && <p className="mt-2 text-xs font-medium text-amber-200">Marked late</p>}</div></article>;
+                        return <article key={record.id} className="flex gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">{image ? <img src={image} alt={`${formatStatus(record.status)} capture`} className="h-24 w-24 shrink-0 rounded-xl border border-slate-200 object-cover" /> : <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-400"><Camera size={22} /></div>}<div className="min-w-0 flex-1"><div className="flex flex-wrap items-center justify-between gap-2"><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${checkedIn ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'}`}>{checkedIn ? 'Checked in' : record.status === 'CHECK_OUT' ? 'Checked out' : formatStatus(record.status)}</span><span className="text-sm font-semibold text-slate-900">{record.time}</span></div><p className="mt-3 text-xs text-slate-500">{record.activity || 'Hostel attendance'}</p><p className="mt-2 text-[11px] text-slate-400">{record.captured_image ? 'Attendance capture' : 'Registered student photo'}{record.device_id ? ` · Device ${record.device_id}` : ''}</p>{record.is_late && <p className="mt-2 text-xs font-medium text-amber-700">Marked late</p>}</div></article>;
                       })}
                     </div>
                   )}
