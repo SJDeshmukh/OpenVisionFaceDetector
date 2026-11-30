@@ -9,6 +9,7 @@ import { useAuth } from '../context/AuthContext';
 import BrandLogo from '../components/BrandLogo';
 
 const wait = (duration) => new Promise(resolve => window.setTimeout(resolve, duration));
+const WEB_CAPTURE_FRAME_COUNT = 5;
 
 const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }) => {
   const videoRef = useRef(null);
@@ -16,6 +17,8 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
   const [status, setStatus] = useState('Opening camera…');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [capturedFrames, setCapturedFrames] = useState([]);
+  const [verificationState, setVerificationState] = useState('idle');
 
   useEffect(() => {
     let cancelled = false;
@@ -60,24 +63,38 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
     return canvas.toDataURL('image/jpeg', 0.82);
   };
 
+  const captureVisibleFrame = (frames) => {
+    const image = frame();
+    frames.push(image);
+    setCapturedFrames([...frames]);
+    return image;
+  };
+
   const capture = async () => {
     if (busy) return;
     setBusy(true);
     setError('');
+    setCapturedFrames([]);
+    setVerificationState('capturing');
     try {
       const { data: challenge } = await axios.post(`${API_URL}/leave/parent/face-challenge`, {
         purpose,
         request_id: requestId || undefined,
       });
-      setStatus('Look straight at the camera and keep still');
+      const frames = [];
+      setStatus(`Look straight and hold still · 0/${WEB_CAPTURE_FRAME_COUNT}`);
       await wait(900);
-      const frames = [frame()];
-      setStatus(challenge.instruction);
-      await wait(1800);
-      frames.push(frame());
-      await wait(650);
-      frames.push(frame());
-      setStatus('Securely verifying your live capture…');
+      captureVisibleFrame(frames);
+
+      setStatus(`${challenge.instruction}. Hold that position · 1/${WEB_CAPTURE_FRAME_COUNT}`);
+      await wait(1100);
+      for (let index = 1; index < WEB_CAPTURE_FRAME_COUNT; index += 1) {
+        captureVisibleFrame(frames);
+        setStatus(`${challenge.instruction}. Hold that position · ${index + 1}/${WEB_CAPTURE_FRAME_COUNT}`);
+        if (index < WEB_CAPTURE_FRAME_COUNT - 1) await wait(450);
+      }
+      setVerificationState('verifying');
+      setStatus('Checking liveness, anti-spoofing and movement…');
 
       if (purpose === 'enrollment') {
         await axios.post(`${API_URL}/leave/parent/register-face`, {
@@ -88,12 +105,16 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
         });
       } else {
         await onComplete({ challengeId: challenge.challenge_id, frames });
-        return;
       }
-      onComplete();
+      setVerificationState('verified');
+      setStatus('All frames verified securely');
+      if (purpose === 'enrollment') await onComplete();
+      await wait(1500);
+      onCancel();
     } catch (captureError) {
+      setVerificationState('rejected');
       setError(captureError.response?.data?.error || captureError.message || 'Face verification failed');
-      setStatus('Center your face inside the guide');
+      setStatus('Capture was not accepted. Follow the guide and try again.');
     } finally {
       setBusy(false);
     }
@@ -101,7 +122,7 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-      <section className="w-full max-w-lg overflow-hidden rounded-3xl border border-white/10 bg-[#111418] text-white shadow-2xl">
+      <section className="max-h-[calc(100vh-2rem)] w-full max-w-lg overflow-y-auto rounded-3xl border border-white/10 bg-[#111418] text-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
           <div><p className="font-semibold">Live face verification</p><p className="text-xs text-white/45">Images are formatted and verified on the server</p></div>
           <button onClick={onCancel} disabled={busy} className="rounded-lg p-2 text-white/50 hover:bg-white/10 hover:text-white"><X size={18} /></button>
@@ -112,6 +133,47 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
             <div className="pointer-events-none absolute inset-[12%_22%] rounded-[45%] border-2 border-violet-300/80 shadow-[0_0_0_999px_rgba(0,0,0,0.28)]" />
           </div>
           <p className="mt-4 min-h-6 text-center text-sm font-medium text-white/75">{status}</p>
+          {capturedFrames.length > 0 && (
+            <div className="mt-4">
+              <div className="mb-2 flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-white/40">
+                <span>Captured frames</span>
+                <span>{capturedFrames.length}/{WEB_CAPTURE_FRAME_COUNT}</span>
+              </div>
+              <div className="grid grid-cols-5 gap-2">
+                {Array.from({ length: WEB_CAPTURE_FRAME_COUNT }, (_, index) => {
+                  const image = capturedFrames[index];
+                  const verified = verificationState === 'verified';
+                  const rejected = verificationState === 'rejected';
+                  return (
+                    <div
+                      key={index}
+                      className={`relative aspect-[3/4] overflow-hidden rounded-lg border bg-black/35 ${
+                        verified ? 'border-emerald-400/70' : rejected ? 'border-red-400/60' : image ? 'border-violet-300/50' : 'border-white/10'
+                      }`}
+                    >
+                      {image ? (
+                        <img src={image} alt={`Captured frame ${index + 1}`} className="h-full w-full object-cover [transform:scaleX(-1)]" />
+                      ) : (
+                        <span className="flex h-full items-center justify-center text-xs text-white/25">{index + 1}</span>
+                      )}
+                      {image && (
+                        <span className={`absolute bottom-1 right-1 flex h-5 w-5 items-center justify-center rounded-full ${
+                          verified ? 'bg-emerald-400 text-emerald-950' : rejected ? 'bg-red-400 text-red-950' : 'bg-black/65 text-white/70'
+                        }`}>
+                          {verified ? <Check size={13} strokeWidth={3} /> : rejected ? <X size={12} strokeWidth={3} /> : index + 1}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {verificationState === 'verified' && (
+                <p className="mt-3 flex items-center justify-center gap-2 text-xs font-semibold text-emerald-300">
+                  <ShieldCheck size={15} /> Liveness and anti-spoofing verified
+                </p>
+              )}
+            </div>
+          )}
           {error && <p role="alert" className="mt-3 rounded-xl border border-red-400/20 bg-red-400/10 px-4 py-3 text-sm text-red-200">{error}</p>}
           <button onClick={capture} disabled={busy || Boolean(error && !streamRef.current)} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold hover:bg-violet-500 disabled:opacity-60">
             {busy ? <Loader2 className="animate-spin" size={18} /> : <Camera size={18} />}
@@ -161,7 +223,6 @@ const ParentPortal = () => {
 
   const finishCapture = async (result) => {
     if (capture?.purpose === 'enrollment') {
-      setCapture(null);
       await load();
       return;
     }
@@ -174,8 +235,6 @@ const ParentPortal = () => {
       captured_frames: result.frames,
       captured_face: result.frames[0],
     });
-    setCapture(null);
-    setDecision(null);
     await load();
   };
 

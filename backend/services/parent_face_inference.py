@@ -31,6 +31,14 @@ MAX_CAPTURE_FRAMES = int(os.environ.get("PARENT_FACE_MAX_CAPTURE_FRAMES", 5))
 LIVENESS_THRESHOLD = float(os.environ.get("PARENT_FACE_LIVENESS_THRESHOLD", 0.78))
 MOIRE_THRESHOLD = float(os.environ.get("PARENT_FACE_MOIRE_THRESHOLD", 2.2))
 MATCH_THRESHOLD = float(os.environ.get("PARENT_FACE_MATCH_THRESHOLD", 0.58))
+TURN_HEAD_DELTA_THRESHOLD = max(
+    0.06,
+    min(float(os.environ.get("PARENT_FACE_TURN_HEAD_DELTA_THRESHOLD", "0.08")), 0.2),
+)
+MOVE_CLOSER_RATIO_THRESHOLD = max(
+    1.08,
+    min(float(os.environ.get("PARENT_FACE_MOVE_CLOSER_RATIO_THRESHOLD", "1.10")), 1.5),
+)
 MODEL_FAMILY = "mobilefacenet-arcface-v1"
 PIPELINE_VERSION = "android-onnx-parent-face-v1"
 MODEL_SHA256 = {
@@ -379,11 +387,17 @@ class ParentFaceInference:
         # One inference at a time prevents ONNX/OpenCV from exhausting a t3.micro.
         with self._lock:
             analyses = [self.analyze_frame(frame) for frame in values]
-        first, last = analyses[0], analyses[-1]
+        first = analyses[0]
         if challenge_action == "turn_head":
-            challenge_passed = max(abs(item.yaw_ratio - first.yaw_ratio) for item in analyses[1:]) >= 0.12
+            challenge_passed = (
+                max(abs(item.yaw_ratio - first.yaw_ratio) for item in analyses[1:])
+                >= TURN_HEAD_DELTA_THRESHOLD
+            )
         elif challenge_action == "move_closer":
-            challenge_passed = max(item.face_area_ratio for item in analyses[1:]) >= first.face_area_ratio * 1.15
+            challenge_passed = (
+                max(item.face_area_ratio for item in analyses[1:])
+                >= first.face_area_ratio * MOVE_CLOSER_RATIO_THRESHOLD
+            )
         else:
             raise ParentFaceError("Face challenge is invalid")
         if not challenge_passed:

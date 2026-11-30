@@ -355,7 +355,7 @@ def create_parent_face_challenge():
             "challenge_id": challenge_id,
             "action": action,
             "instruction": instructions[action],
-            "required_frames": 3,
+            "required_frames": 5,
             "expires_at": expires_at.isoformat(),
         })
     finally:

@@ -1,11 +1,21 @@
 import base64
 import io
+import threading
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from services.mobile_face_template import decode_face_template, encode_face_template
-from services.parent_face_inference import ParentFaceInference, canonical_rgb, decode_capture
+from services.parent_face_inference import (
+    MOVE_CLOSER_RATIO_THRESHOLD,
+    TURN_HEAD_DELTA_THRESHOLD,
+    FrameAnalysis,
+    ParentFaceError,
+    ParentFaceInference,
+    canonical_rgb,
+    decode_capture,
+)
 
 
 def test_fid1_server_encoding_is_android_compatible():
@@ -37,3 +47,48 @@ def test_scrfd_letterbox_uses_android_dimensions_and_grey_padding():
     assert pad_y == 80.0
     assert np.array_equal(canvas[0, 0], [114, 114, 114])
     assert np.array_equal(canvas[320, 320], [10, 20, 30])
+
+
+def _frame_analysis(*, yaw=0.0, area=0.2):
+    embedding = np.ones(512, dtype=np.float32)
+    embedding /= np.linalg.norm(embedding)
+    return FrameAnalysis(
+        embedding=embedding,
+        live_score=0.95,
+        moire_score=0.1,
+        yaw_ratio=yaw,
+        face_area_ratio=area,
+    )
+
+
+def _capture_engine(analyses):
+    engine = object.__new__(ParentFaceInference)
+    engine._lock = threading.RLock()
+    iterator = iter(analyses)
+    engine.analyze_frame = lambda _frame: next(iterator)
+    return engine
+
+
+def test_five_frame_turn_head_challenge_accepts_guided_movement():
+    analyses = [_frame_analysis() for _ in range(5)]
+    analyses[3] = _frame_analysis(yaw=TURN_HEAD_DELTA_THRESHOLD * 1.05)
+
+    result = _capture_engine(analyses).analyze_capture(["frame"] * 5, "turn_head")
+
+    assert result.challenge_passed is True
+
+
+def test_five_frame_move_closer_challenge_accepts_guided_movement():
+    analyses = [_frame_analysis() for _ in range(5)]
+    analyses[4] = _frame_analysis(area=0.2 * MOVE_CLOSER_RATIO_THRESHOLD * 1.02)
+
+    result = _capture_engine(analyses).analyze_capture(["frame"] * 5, "move_closer")
+
+    assert result.challenge_passed is True
+
+
+def test_movement_challenge_still_rejects_static_frames():
+    analyses = [_frame_analysis() for _ in range(5)]
+
+    with pytest.raises(ParentFaceError, match="requested movement"):
+        _capture_engine(analyses).analyze_capture(["frame"] * 5, "turn_head")
