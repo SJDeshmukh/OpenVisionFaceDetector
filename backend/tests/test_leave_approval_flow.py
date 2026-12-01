@@ -65,7 +65,10 @@ def _create_db(db_path):
             face_image TEXT,
             shift TEXT,
             designation TEXT,
-            display_id TEXT
+            display_id TEXT,
+            student_status TEXT DEFAULT 'active',
+            hostel_status TEXT DEFAULT 'active',
+            login_enabled INTEGER DEFAULT 1
         );
         CREATE TABLE parent_users (
             id INTEGER PRIMARY KEY,
@@ -123,6 +126,9 @@ def _create_db(db_path):
             rector_status TEXT DEFAULT 'pending',
             hod_status TEXT DEFAULT 'pending',
             final_status TEXT DEFAULT 'pending',
+            is_cancellation INTEGER DEFAULT 0,
+            cancellation_reason TEXT,
+            cancellation_status TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE leave_workflows (
@@ -205,6 +211,81 @@ def test_parent_leave_payload_uses_iso_dates_and_submitted_times():
     assert payload["end_time"] == "18:45"
     assert payload["reporting_time"] == "09:15"
     assert payload["expected_return_time"] == "18:45"
+
+
+def _submit_overlapping_student_leave(db_path, monkeypatch):
+    monkeypatch.setattr(leave_routes, "get_db_connection", _connection_factory(db_path))
+    monkeypatch.setattr(leave_routes, "snapshot_request", lambda *_args, **_kwargs: [])
+
+    import services.evolution_whatsapp_service as whatsapp_service
+    monkeypatch.setattr(whatsapp_service, "notify_leave_event_async", lambda *_args: None)
+
+    def authenticate():
+        g.user_role = "student"
+        g.username = "student@example.com"
+        return 1, None
+
+    monkeypatch.setattr(leave_routes, "authenticate_vendor_access", authenticate)
+    app = Flask(__name__)
+    with app.test_request_context(
+        "/request",
+        method="POST",
+        json={
+            "student_id": "10",
+            "leave_type": "home",
+            "reason": "New family visit",
+            "start_date": "2026-09-12",
+            "end_date": "2026-09-13",
+            "start_time": "10:00",
+            "end_time": "18:00",
+        },
+    ):
+        result = leave_routes.create_leave_request.__wrapped__()
+        response = result[0] if isinstance(result, tuple) else result
+        status = result[1] if isinstance(result, tuple) else response.status_code
+        return response.get_json(), status
+
+
+def test_parent_approved_cancellation_releases_dates_for_new_leave(tmp_path, monkeypatch):
+    db_path = tmp_path / "cancelled-leave-overlap.db"
+    _create_db(db_path)
+    conn = sqlite3.connect(db_path)
+    # Protect against legacy/partially synchronized rows as well: an approved
+    # cancellation is authoritative even if final_status was not yet normalized.
+    conn.execute(
+        """UPDATE leave_requests
+           SET final_status = 'approved', cancellation_status = 'approved', is_cancellation = 0
+           WHERE id = 100"""
+    )
+    conn.commit()
+    conn.close()
+
+    payload, status = _submit_overlapping_student_leave(db_path, monkeypatch)
+
+    assert status == 200
+    assert payload["status"] == "success"
+    conn = sqlite3.connect(db_path)
+    count = conn.execute("SELECT COUNT(*) FROM leave_requests").fetchone()[0]
+    conn.close()
+    assert count == 2
+
+
+def test_active_approved_leave_still_blocks_overlapping_dates(tmp_path, monkeypatch):
+    db_path = tmp_path / "active-leave-overlap.db"
+    _create_db(db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """UPDATE leave_requests
+           SET final_status = 'approved', cancellation_status = 'rejected', is_cancellation = 0
+           WHERE id = 100"""
+    )
+    conn.commit()
+    conn.close()
+
+    payload, status = _submit_overlapping_student_leave(db_path, monkeypatch)
+
+    assert status == 409
+    assert payload["error_code"] == "LEAVE_OVERLAP"
 
 
 def test_parent_attendance_is_linked_shift_aware_and_includes_capture_faces(tmp_path, monkeypatch):

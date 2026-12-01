@@ -1294,7 +1294,10 @@ def create_leave_request():
                 SELECT id, leave_type, start_date, end_date, final_status
                 FROM leave_requests
                 WHERE vendor_id = %s AND student_id = %s
-                  AND final_status NOT IN ('rejected', 'cancelled', 'completed')
+                  AND LOWER(TRIM(COALESCE(final_status, 'pending')))
+                      NOT IN ('rejected', 'cancelled', 'completed')
+                  AND LOWER(TRIM(COALESCE(cancellation_status, '')))
+                      NOT IN ('approved', 'cancelled')
                   AND start_date <= %s AND end_date >= %s
                 ORDER BY start_date ASC
                 LIMIT 1
@@ -1304,7 +1307,10 @@ def create_leave_request():
                 SELECT id, leave_type, start_date, end_date, final_status
                 FROM leave_requests
                 WHERE vendor_id = ? AND student_id = ?
-                  AND final_status NOT IN ('rejected', 'cancelled', 'completed')
+                  AND LOWER(TRIM(COALESCE(final_status, 'pending')))
+                      NOT IN ('rejected', 'cancelled', 'completed')
+                  AND LOWER(TRIM(COALESCE(cancellation_status, '')))
+                      NOT IN ('approved', 'cancelled')
                   AND start_date <= ? AND end_date >= ?
                 ORDER BY start_date ASC
                 LIMIT 1
@@ -1495,7 +1501,10 @@ def update_leave_request(request_id):
                 FROM leave_requests
                 WHERE vendor_id = %s AND student_id = %s
                   AND id != %s
-                  AND final_status NOT IN ('rejected', 'cancelled', 'completed')
+                  AND LOWER(TRIM(COALESCE(final_status, 'pending')))
+                      NOT IN ('rejected', 'cancelled', 'completed')
+                  AND LOWER(TRIM(COALESCE(cancellation_status, '')))
+                      NOT IN ('approved', 'cancelled')
                   AND start_date <= %s AND end_date >= %s
                 ORDER BY start_date ASC
                 LIMIT 1
@@ -1506,7 +1515,10 @@ def update_leave_request(request_id):
                 FROM leave_requests
                 WHERE vendor_id = ? AND student_id = ?
                   AND id != ?
-                  AND final_status NOT IN ('rejected', 'cancelled', 'completed')
+                  AND LOWER(TRIM(COALESCE(final_status, 'pending')))
+                      NOT IN ('rejected', 'cancelled', 'completed')
+                  AND LOWER(TRIM(COALESCE(cancellation_status, '')))
+                      NOT IN ('approved', 'cancelled')
                   AND start_date <= ? AND end_date >= ?
                 ORDER BY start_date ASC
                 LIMIT 1
