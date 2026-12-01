@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { MessageRetryStore } = require('./message_retry_store');
+const { MessageRetryStore, RetryCounterCache } = require('./message_retry_store');
 
 const codec = {
   encodeMessage: (message) => Buffer.from(JSON.stringify(message)).toString('base64'),
@@ -74,4 +74,26 @@ test('expires old messages', async (t) => {
   now += 60_001;
   assert.equal(await store.getMessage(key), undefined);
   await store.writeQueue;
+});
+
+test('retry counter cache survives socket recreation and expires stale counters', () => {
+  let now = 1_000_000;
+  const cache = new RetryCounterCache({ ttlMs: 60_000, now: () => now });
+  cache.set('message-1:parent-device', 1);
+
+  assert.equal(cache.get('message-1:parent-device'), 1);
+  now += 60_001;
+  assert.equal(cache.get('message-1:parent-device'), undefined);
+});
+
+test('retry counter cache supports deletion and complete reset', () => {
+  const cache = new RetryCounterCache();
+  cache.set('first', 1);
+  cache.set('second', 2);
+  cache.del('first');
+
+  assert.equal(cache.get('first'), undefined);
+  assert.equal(cache.get('second'), 2);
+  cache.flushAll();
+  assert.equal(cache.get('second'), undefined);
 });

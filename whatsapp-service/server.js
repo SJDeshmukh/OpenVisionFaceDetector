@@ -3,7 +3,7 @@ const qrcode = require('qrcode');
 const pino = require('pino');
 const fs = require('fs');
 const path = require('path');
-const { MessageRetryStore } = require('./message_retry_store');
+const { MessageRetryStore, RetryCounterCache } = require('./message_retry_store');
 
 const baileys = require('@whiskeysockets/baileys');
 const makeWASocket = baileys.default || baileys;
@@ -19,8 +19,18 @@ const API_KEYS = new Set([
   'YOUR_SECURE_GLOBAL_API_KEY_2026'
 ].filter(Boolean));
 
-const SESSIONS_DIR = path.join(__dirname, 'sessions');
+const configuredSessionsDir = String(process.env.WHATSAPP_SESSIONS_DIR || '').trim();
+if (configuredSessionsDir && !path.isAbsolute(configuredSessionsDir)) {
+  throw new TypeError('WHATSAPP_SESSIONS_DIR must be an absolute path');
+}
+const SESSIONS_DIR = configuredSessionsDir || path.join(__dirname, 'sessions');
 const INSTANCE_NAME_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
+const RECONNECT_DELAY_MS = boundedInteger(
+  process.env.WHATSAPP_RECONNECT_DELAY_MS,
+  4000,
+  1000,
+  60_000
+);
 
 function boundedInteger(value, fallback, minimum, maximum) {
   const parsed = Number.parseInt(value, 10);
@@ -127,7 +137,13 @@ async function getOrCreateInstance(instanceName) {
     ownerJid: null,
     sock: null,
     sessionPath: sessionPath,
-    retryStore: retryStoreFor(sessionPath)
+    retryStore: retryStoreFor(sessionPath),
+    retryCounterCache: new RetryCounterCache(),
+    connectPromise: null,
+    reconnectTimer: null,
+    generation: 0,
+    stopped: false,
+    credentialWriteQueue: Promise.resolve()
   };
   instances.set(instanceName, inst);
 
@@ -139,70 +155,140 @@ async function connectSocket(instanceName) {
   const inst = instances.get(instanceName);
   if (!inst) return;
 
-  try {
-    const { state, saveCreds } = await useMultiFileAuthState(inst.sessionPath);
-    const socketLogger = pino({ level: 'silent' });
+  if (inst.connectPromise) return inst.connectPromise;
+  if (inst.reconnectTimer) {
+    clearTimeout(inst.reconnectTimer);
+    inst.reconnectTimer = null;
+  }
+  inst.stopped = false;
+  const generation = ++inst.generation;
 
-    const sock = makeWASocket({
-      auth: {
-        creds: state.creds,
-        keys: makeCacheableSignalKeyStore(state.keys, socketLogger)
-      },
-      printQRInTerminal: false,
-      logger: socketLogger,
-      browser: ['TapInX Gateway', 'Chrome', '120.0.0.0'],
-      getMessage: async (key) => inst.retryStore.getMessage(key)
-    });
+  const connectOperation = (async () => {
+    try {
+      const { state, saveCreds } = await useMultiFileAuthState(inst.sessionPath);
+      const socketLogger = pino({ level: 'silent' });
 
-    inst.sock = sock;
-    inst.state = 'connecting';
+      const sock = makeWASocket({
+        auth: {
+          creds: state.creds,
+          keys: makeCacheableSignalKeyStore(state.keys, socketLogger)
+        },
+        printQRInTerminal: false,
+        logger: socketLogger,
+        browser: ['TapInX Gateway', 'Chrome', '120.0.0.0'],
+        msgRetryCounterCache: inst.retryCounterCache,
+        maxMsgRetryCount: 5,
+        getMessage: async (key) => {
+          const message = await inst.retryStore.getMessage(key);
+          if (!message) {
+            console.warn(`[${instanceName}] Retry requested for unavailable message ${key?.id || 'unknown'}`);
+          }
+          return message;
+        }
+      });
 
-    sock.ev.on('creds.update', saveCreds);
+      if (generation !== inst.generation || inst.stopped) {
+        try { sock.end(new Error('Superseded WhatsApp connection')); } catch (_) {}
+        return;
+      }
 
-    sock.ev.on('connection.update', async (update) => {
-      const { connection, lastDisconnect, qr } = update;
+      inst.sock = sock;
+      inst.state = 'connecting';
 
-      if (qr) {
-        inst.qrRaw = qr;
+      sock.ev.on('creds.update', async () => {
+        if (generation !== inst.generation || inst.stopped) return;
         try {
-          inst.qrBase64 = await qrcode.toDataURL(qr);
-        } catch (e) {
-          console.error(`[${instanceName}] QR generation error:`, e);
+          const persistCredentials = async () => {
+            if (generation !== inst.generation || inst.stopped) return;
+            await saveCreds();
+          };
+          inst.credentialWriteQueue = inst.credentialWriteQueue.then(
+            persistCredentials,
+            persistCredentials
+          );
+          await inst.credentialWriteQueue;
+        } catch (saveError) {
+          console.error(`[${instanceName}] Failed to persist WhatsApp credentials:`, saveError);
         }
-        inst.state = 'connecting';
-        console.log(`[${instanceName}] Fresh pairing QR code generated`);
-      }
+      });
 
-      if (connection === 'open') {
-        inst.state = 'open';
-        inst.qrBase64 = null;
-        inst.qrRaw = null;
-        const jid = sock.user?.id || sock.user?.jid || '';
-        inst.ownerJid = jid ? jid.split(':')[0] + '@s.whatsapp.net' : null;
-        console.log(`[${instanceName}] Connected successfully! Owner JID: ${inst.ownerJid}`);
-      }
+      sock.ev.on('connection.update', async (update) => {
+        if (generation !== inst.generation || inst.stopped) return;
+        const { connection, lastDisconnect, qr } = update;
 
-      if (connection === 'close') {
-        const statusCode = (lastDisconnect?.error)?.output?.statusCode;
-        const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-        inst.state = 'close';
-        inst.qrBase64 = null;
-        inst.qrRaw = null;
-        console.log(`[${instanceName}] Connection closed (statusCode: ${statusCode}). Reconnect: ${shouldReconnect}`);
-
-        if (statusCode === DisconnectReason.loggedOut) {
+        if (qr) {
+          inst.qrRaw = qr;
           try {
-            fs.rmSync(inst.sessionPath, { recursive: true, force: true });
-          } catch (e) {}
-          inst.ownerJid = null;
-        } else if (shouldReconnect) {
-          setTimeout(() => connectSocket(instanceName), 4000);
+            inst.qrBase64 = await qrcode.toDataURL(qr);
+          } catch (e) {
+            console.error(`[${instanceName}] QR generation error:`, e);
+          }
+          inst.state = 'connecting';
+          console.log(`[${instanceName}] Fresh pairing QR code generated`);
         }
+
+        if (connection === 'open') {
+          inst.state = 'open';
+          inst.qrBase64 = null;
+          inst.qrRaw = null;
+          const jid = sock.user?.id || sock.user?.jid || '';
+          inst.ownerJid = jid ? jid.split(':')[0] + '@s.whatsapp.net' : null;
+          console.log(`[${instanceName}] Connected successfully! Owner JID: ${inst.ownerJid}`);
+        }
+
+        if (connection === 'close') {
+          const statusCode = (lastDisconnect?.error)?.output?.statusCode;
+          const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+          inst.state = 'close';
+          inst.sock = null;
+          inst.qrBase64 = null;
+          inst.qrRaw = null;
+          console.log(`[${instanceName}] Connection closed (statusCode: ${statusCode}). Reconnect: ${shouldReconnect}`);
+
+          if (statusCode === DisconnectReason.loggedOut) {
+            inst.stopped = true;
+            inst.generation += 1;
+            try {
+              fs.rmSync(inst.sessionPath, { recursive: true, force: true });
+            } catch (_) {}
+            inst.retryCounterCache.flushAll();
+            inst.ownerJid = null;
+            instances.delete(instanceName);
+          } else if (shouldReconnect) {
+            scheduleReconnect(instanceName, generation);
+          }
+        }
+      });
+    } catch (err) {
+      console.error(`[${instanceName}] Error initializing Baileys socket:`, err);
+      if (generation === inst.generation && !inst.stopped) {
+        inst.state = 'close';
+        inst.sock = null;
+        scheduleReconnect(instanceName, generation);
       }
+    }
+  })();
+
+  inst.connectPromise = connectOperation;
+  try {
+    return await connectOperation;
+  } finally {
+    if (inst.connectPromise === connectOperation) inst.connectPromise = null;
+  }
+}
+
+function scheduleReconnect(instanceName, generation) {
+  const inst = instances.get(instanceName);
+  if (!inst || inst.stopped || generation !== inst.generation || inst.reconnectTimer) return;
+  inst.reconnectTimer = setTimeout(() => {
+    inst.reconnectTimer = null;
+    if (instances.get(instanceName) !== inst || inst.stopped || generation !== inst.generation) return;
+    connectSocket(instanceName).catch((error) => {
+      console.error(`[${instanceName}] Automatic reconnect failed:`, error);
     });
-  } catch (err) {
-    console.error(`[${instanceName}] Error initializing Baileys socket:`, err);
-    inst.state = 'close';
+  }, RECONNECT_DELAY_MS);
+  if (typeof inst.reconnectTimer.unref === 'function') {
+    inst.reconnectTimer.unref();
   }
 }
 
@@ -371,6 +457,12 @@ app.delete('/instance/logout/:instanceName', async (req, res) => {
   const inst = instances.get(instanceName);
 
   if (inst) {
+    inst.stopped = true;
+    inst.generation += 1;
+    if (inst.reconnectTimer) {
+      clearTimeout(inst.reconnectTimer);
+      inst.reconnectTimer = null;
+    }
     try {
       if (inst.sock) {
         await inst.sock.logout();
@@ -379,6 +471,7 @@ app.delete('/instance/logout/:instanceName', async (req, res) => {
     try {
       fs.rmSync(inst.sessionPath, { recursive: true, force: true });
     } catch (e) {}
+    inst.retryCounterCache.flushAll();
     instances.delete(instanceName);
   }
 
@@ -414,5 +507,6 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`  TapInX WhatsApp Baileys Gateway Running   `);
   console.log(`  Port: ${PORT}                             `);
   console.log(`  No Docker, No DB, Native Node.js & PM2    `);
+  console.log(`  Session storage: ${SESSIONS_DIR}          `);
   console.log(`=============================================`);
 });

@@ -4,6 +4,51 @@ const path = require('path');
 
 const STORE_VERSION = 1;
 
+class RetryCounterCache {
+  constructor({ ttlMs = 60 * 60 * 1000, maxEntries = 5000, now = () => Date.now() } = {}) {
+    this.ttlMs = Math.max(60_000, Math.min(Number(ttlMs) || 3_600_000, 24 * 60 * 60 * 1000));
+    this.maxEntries = Math.max(100, Math.min(Number(maxEntries) || 5000, 50_000));
+    this.now = now;
+    this.records = new Map();
+  }
+
+  _prune() {
+    const cutoff = this.now() - this.ttlMs;
+    for (const [key, record] of this.records) {
+      if (record.updatedAt < cutoff) this.records.delete(key);
+    }
+    if (this.records.size <= this.maxEntries) return;
+    const oldestFirst = [...this.records.entries()]
+      .sort((first, second) => first[1].updatedAt - second[1].updatedAt);
+    for (const [key] of oldestFirst.slice(0, this.records.size - this.maxEntries)) {
+      this.records.delete(key);
+    }
+  }
+
+  get(key) {
+    const record = this.records.get(String(key));
+    if (!record) return undefined;
+    if (record.updatedAt < this.now() - this.ttlMs) {
+      this.records.delete(String(key));
+      return undefined;
+    }
+    return record.value;
+  }
+
+  set(key, value) {
+    this.records.set(String(key), { value, updatedAt: this.now() });
+    this._prune();
+  }
+
+  del(key) {
+    this.records.delete(String(key));
+  }
+
+  flushAll() {
+    this.records.clear();
+  }
+}
+
 class MessageRetryStore {
   constructor({
     filePath,
@@ -171,4 +216,4 @@ class MessageRetryStore {
   }
 }
 
-module.exports = { MessageRetryStore };
+module.exports = { MessageRetryStore, RetryCounterCache };
