@@ -4,10 +4,16 @@ const pino = require('pino');
 const fs = require('fs');
 const path = require('path');
 const { MessageRetryStore, RetryCounterCache } = require('./message_retry_store');
+const { applyLegacyMacOSPlatform } = require('./baileys_compat');
 
 const baileys = require('@whiskeysockets/baileys');
+const legacyPlatformPatched = applyLegacyMacOSPlatform(baileys);
 const makeWASocket = baileys.default || baileys;
-const { useMultiFileAuthState, DisconnectReason, makeCacheableSignalKeyStore, proto } = baileys;
+const { useMultiFileAuthState, DisconnectReason, makeCacheableSignalKeyStore, proto, Browsers } = baileys;
+
+if (legacyPlatformPatched) {
+  console.log('[Compatibility] Baileys registration platform set to MACOS to prevent QR handshake 405 errors');
+}
 
 const app = express();
 app.use(express.json({ limit: '32kb' }));
@@ -175,7 +181,7 @@ async function connectSocket(instanceName) {
         },
         printQRInTerminal: false,
         logger: socketLogger,
-        browser: ['TapInX Gateway', 'Chrome', '120.0.0.0'],
+        browser: Browsers?.macOS ? Browsers.macOS('Desktop') : ['Mac OS', 'Desktop', '10.15.7'],
         msgRetryCounterCache: inst.retryCounterCache,
         maxMsgRetryCount: 5,
         getMessage: async (key) => {

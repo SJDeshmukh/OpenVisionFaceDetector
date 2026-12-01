@@ -95,6 +95,7 @@ const Settings = () => {
   const [showQrModal, setShowQrModal] = useState(false);
   const [qrCodeData, setQrCodeData] = useState(null);
   const [qrPolling, setQrPolling] = useState(false);
+  const [qrError, setQrError] = useState('');
   const [testPhone, setTestPhone] = useState('');
   const [sendingTest, setSendingTest] = useState(false);
   const [savingWhatsapp, setSavingWhatsapp] = useState(false);
@@ -136,47 +137,75 @@ const Settings = () => {
     setWhatsappLoading(true);
     setShowQrModal(true);
     setQrCodeData(null);
+    setQrError('');
+    setQrPolling(false);
     try {
       const res = await axios.get(`${API_URL}/whatsapp/qr`, {
         headers: getAuthHeaders()
       });
       if (res.data?.qr_code) {
         setQrCodeData(res.data.qr_code);
-        setQrPolling(true);
       } else {
-        alert(res.data?.error || "Failed to generate WhatsApp QR code. Make sure WhatsApp service is running.");
+        setQrError(res.data?.error || 'QR code is initializing. Retrying automatically...');
       }
     } catch (err) {
-      alert("Error contacting WhatsApp service: " + (err.response?.data?.error || err.message));
+      setQrError(`Error contacting WhatsApp service: ${err.response?.data?.error || err.message}`);
     } finally {
       setWhatsappLoading(false);
+      setQrPolling(true);
     }
   };
 
   useEffect(() => {
-    let interval = null;
-    if (showQrModal && qrPolling) {
-      interval = setInterval(async () => {
-        try {
-          const res = await axios.post(`${API_URL}/whatsapp/sync`, {}, {
-            headers: getAuthHeaders()
-          });
-          if (res.data?.settings?.status === 'connected') {
-            setWhatsappSettings(res.data.settings);
-            if (res.data.settings.phone_number) {
-              setTestPhone(res.data.settings.phone_number);
-            }
-            setQrPolling(false);
-            setShowQrModal(false);
-            alert(`WhatsApp successfully connected with +${res.data.settings.phone_number || ''}!`);
+    let timer = null;
+    let cancelled = false;
+
+    const pollWhatsappPairing = async () => {
+      if (cancelled) return;
+      try {
+        const syncRes = await axios.post(`${API_URL}/whatsapp/sync`, {}, {
+          headers: getAuthHeaders()
+        });
+        if (cancelled) return;
+        if (syncRes.data?.settings?.status === 'connected') {
+          setWhatsappSettings(syncRes.data.settings);
+          if (syncRes.data.settings.phone_number) {
+            setTestPhone(syncRes.data.settings.phone_number);
           }
-        } catch (e) {
-          console.error("Polling whatsapp sync error:", e);
+          setQrPolling(false);
+          setShowQrModal(false);
+          alert(`WhatsApp successfully connected with +${syncRes.data.settings.phone_number || ''}!`);
+          return;
         }
-      }, 3000);
+
+        const qrRes = await axios.get(`${API_URL}/whatsapp/qr`, {
+          headers: getAuthHeaders()
+        });
+        if (cancelled) return;
+        if (qrRes.data?.qr_code) {
+          setQrCodeData(qrRes.data.qr_code);
+          setQrError('');
+        } else {
+          setQrError(qrRes.data?.error || 'QR code is initializing. Retrying automatically...');
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setQrError(e.response?.data?.error || e.message || 'Unable to contact WhatsApp gateway. Retrying...');
+        }
+      } finally {
+        if (!cancelled) {
+          timer = setTimeout(pollWhatsappPairing, 3000);
+        }
+      }
+    };
+
+    if (showQrModal && qrPolling) {
+      timer = setTimeout(pollWhatsappPairing, 1000);
     }
+
     return () => {
-      if (interval) clearInterval(interval);
+      cancelled = true;
+      if (timer) clearTimeout(timer);
     };
   }, [showQrModal, qrPolling, user?.token]);
 
@@ -1071,8 +1100,10 @@ const Settings = () => {
                   </span>
                 </div>
               ) : (
-                <div className="text-xs text-red-500">
-                  Unable to generate QR Code. Please check server gateway connection.
+                <div className="flex max-w-xs flex-col items-center gap-3 text-xs text-amber-600">
+                  <RefreshCw className="animate-spin text-emerald-600" size={30} />
+                  <span>{qrError || 'QR code is initializing...'}</span>
+                  <span className="text-[11px] text-slate-400">Retrying automatically—keep this window open.</span>
                 </div>
               )}
             </div>
