@@ -5,6 +5,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { MessageRetryStore, RetryCounterCache } = require('./message_retry_store');
+const { installSensitiveLogGuard } = require('./sensitive_log_guard');
+
+installSensitiveLogGuard();
 
 let makeWASocket;
 let useMultiFileAuthState;
