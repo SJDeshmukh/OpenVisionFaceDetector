@@ -122,6 +122,31 @@ const lifecycleStatusFor = (person) => {
   return 'active';
 };
 
+const runWithTransactionRetry = async (operation, maxAttempts = 3) => {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      // Retry only when the server explicitly confirms that its transaction
+      // was rolled back. A generic network failure has an unknown outcome and
+      // must not be replayed automatically for a destructive request.
+      const retryable = error.response?.status === 503 && error.response?.data?.retryable === true;
+      if (!retryable || attempt === maxAttempts) throw error;
+
+      const retryAfterSeconds = Number(error.response?.headers?.['retry-after']);
+      const delayMs = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+        ? Math.min(retryAfterSeconds * 1000, 3000)
+        : Math.min(250 * (2 ** (attempt - 1)), 2000);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw new Error('Transaction retry attempts exhausted');
+};
+
+const deletePersonWithRetry = (personId) => runWithTransactionRetry(
+  () => axios.delete(`${API_URL}/sync/delete/id/${personId}`)
+);
+
 const personImageSource = (person) => {
   if (person.image_url) return person.image_url;
   if (!person.face_image) return null;
@@ -308,12 +333,12 @@ const People = () => {
     if (selectedPersonIds.length === 0) return;
     setBulkStatusSubmitting(true);
     try {
-      const res = await axios.post(`${API_URL}/persons/bulk-status`, {
-        person_ids: selectedPersonIds,
-        status: bulkStatusData.status,
-        effective_date: bulkStatusData.effective_date,
-        reason: bulkStatusData.reason
-      });
+      const res = await runWithTransactionRetry(() => axios.post(`${API_URL}/persons/bulk-status`, {
+          person_ids: selectedPersonIds,
+          status: bulkStatusData.status,
+          effective_date: bulkStatusData.effective_date,
+          reason: bulkStatusData.reason
+        }));
       addToast(`Successfully updated status for ${res.data.updated_count || selectedPersonIds.length} ${peopleLabel.toLowerCase()}`, 'success');
       setIsBulkStatusModalOpen(false);
 
@@ -346,7 +371,9 @@ const People = () => {
     if (!statusModalTarget) return;
     setStatusSubmitting(true);
     try {
-      const res = await axios.put(`${API_URL}/persons/${statusModalTarget.id}/status`, statusModalData);
+      const res = await runWithTransactionRetry(
+        () => axios.put(`${API_URL}/persons/${statusModalTarget.id}/status`, statusModalData)
+      );
       addToast('Student status updated successfully', 'success');
       setIsStatusModalOpen(false);
       
@@ -799,7 +826,7 @@ const People = () => {
         .filter((person) => String(person.id || person.person_id) !== String(id))
         .map((person, index) => ({ ...person, display_id: index + 1 })));
       try {
-        const resp = await axios.delete(`${API_URL}/sync/delete/id/${id}`);
+        const resp = await deletePersonWithRetry(id);
         if (resp.data && resp.data.status === 'success') {
           const displayIds = new Map(
             (resp.data.renumbered || []).map((item) => [String(item.person_id), item.display_id])
@@ -851,7 +878,7 @@ const People = () => {
     // IDs. Parallel requests could race while applying that compaction.
     for (const personId of personIds) {
       try {
-        const response = await axios.delete(`${API_URL}/sync/delete/id/${personId}`);
+        const response = await deletePersonWithRetry(personId);
         if (response.data?.status === 'success') {
           deletedIds.push(personId);
         } else {
@@ -1065,7 +1092,9 @@ const People = () => {
         }
       }
 
-      const response = await axios.post(`${API_URL}/sync/upload`, payload);
+      const response = await runWithTransactionRetry(
+        () => axios.post(`${API_URL}/sync/upload`, payload)
+      );
       if (response.data.status === 'success') {
         const committedPerson = response.data.person;
         if (formData.id && committedPerson) {

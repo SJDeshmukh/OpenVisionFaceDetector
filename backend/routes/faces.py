@@ -35,7 +35,11 @@ from services.person_scope_service import (
     vendor_vertical,
 )
 from services.person_delete_service import delete_person_dependencies
-from services.display_id_service import compact_vendor_display_ids
+from services.display_id_service import (
+    acquire_vendor_mutation_locks,
+    compact_vendor_display_ids,
+    is_retryable_transaction_error,
+)
 from services.person_image_cache_service import (
     PRIVATE_IMAGE_CACHE_CONTROL,
     PRIVATE_IMAGE_REDIRECT_CACHE_CONTROL,
@@ -124,6 +128,20 @@ def rate_limit(*args, **kwargs):
     return decorator
 
 faces_bp = Blueprint('faces_bp', __name__)
+
+
+def _transaction_busy_response(error, *, operation):
+    """Return a retryable response for PostgreSQL transaction contention."""
+    if not is_retryable_transaction_error(error):
+        return None
+    logger.warning("Retryable database contention during %s: %s", operation, error)
+    response = jsonify({
+        "error": "Another update is in progress. Retrying is safe.",
+        "code": "DATABASE_TRANSACTION_BUSY",
+        "retryable": True,
+    })
+    response.headers["Retry-After"] = "1"
+    return response, 503
 
 
 def _person_image_url(person_id, version=None):
@@ -1108,6 +1126,8 @@ def upload_face():
     assigned_display_id = None
     
     try:
+        if vendor_id:
+            acquire_vendor_mutation_locks(conn, [vendor_id])
         # 2. Employee Limit Check & Operation
         if not person_id and vendor_id:
             # New mobile enrolments for a vendor share one sequence. Serialize
@@ -1614,9 +1634,13 @@ def upload_face():
             pass
         return jsonify({"error": str(e)}), 409
     except Exception as e:
-        if getattr(conn, "_is_pg", False):
-            try: conn.rollback()
-            except Exception: pass
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        busy_response = _transaction_busy_response(e, operation="person registration or update")
+        if busy_response:
+            return busy_response
         return jsonify({"error": str(e)}), 500
     finally:
         conn.close()
@@ -1910,11 +1934,27 @@ def delete_face(name):
     try:
         face_rows = []
         if vendor_id:
+            # Serialize all destructive person mutations for this tenant before
+            # touching dependency tables or display IDs.
+            acquire_vendor_mutation_locks(conn, [vendor_id])
             c.execute("SELECT id, vendor_id, display_id, phone, custom_data, name FROM faces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND vendor_id = ?", (name, vendor_id))
             face_rows = c.fetchall() or []
         else:
             c.execute("SELECT id, vendor_id, display_id, phone, custom_data, name FROM faces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))", (name,))
             face_rows = c.fetchall() or []
+            if face_rows:
+                # Superadmin operations may span tenants. Lock them in sorted
+                # order, then re-read only the originally matched records to
+                # close the lookup-to-delete race without capturing a person
+                # concurrently registered under a previously unseen tenant.
+                matched_ids = [int(row[0]) for row in face_rows]
+                acquire_vendor_mutation_locks(conn, [row[1] for row in face_rows])
+                matched_placeholders = ",".join("?" for _ in matched_ids)
+                c.execute(
+                    f"SELECT id, vendor_id, display_id, phone, custom_data, name FROM faces WHERE id IN ({matched_placeholders})",
+                    matched_ids,
+                )
+                face_rows = c.fetchall() or []
         
         if not face_rows:
             return jsonify({"error": "User not found"}), 404
@@ -1932,6 +1972,8 @@ def delete_face(name):
                 logging.getLogger(__name__).warning(f"Safe execute skipped: {_sql!r} -> {_e}")
                 if is_pg:
                     c.execute("ROLLBACK TO SAVEPOINT sp_safe_exec")
+                if is_retryable_transaction_error(_e):
+                    raise
 
         for r in face_rows:
             v_id = r[1]
@@ -1947,8 +1989,10 @@ def delete_face(name):
                 fac_usernames = [row[0] for row in fac_rows if row[0]]
                 if fac_usernames and v_id:
                     _unassign_faculty_from_classes(c, conn, v_id, fac_usernames)
-            except Exception:
+            except Exception as _e:
                 if getattr(conn, "_is_pg", False): c.execute("ROLLBACK TO SAVEPOINT sp_fac")
+                if is_retryable_transaction_error(_e):
+                    raise
                 pass
 
             # Remove every FK dependency before deleting the faces row. This
@@ -1960,7 +2004,9 @@ def delete_face(name):
         if vendor_id:
             c.execute("DELETE FROM faces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND vendor_id = ?", (name, vendor_id))
         else:
-            c.execute("DELETE FROM faces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))", (name,))
+            delete_ids = [int(row[0]) for row in face_rows]
+            delete_placeholders = ",".join("?" for _ in delete_ids)
+            c.execute(f"DELETE FROM faces WHERE id IN ({delete_placeholders})", delete_ids)
         deleted_faces = c.rowcount
 
         by_vendor = {}
@@ -2051,10 +2097,14 @@ def delete_face(name):
                             if sn_val:
                                 _safe_execute("DELETE FROM parent_tokens WHERE vendor_id = ? AND student_number = ?", (vid, str(sn_val).strip()))
                         _safe_execute("DELETE FROM parent_users WHERE vendor_id = ? AND contact_phone = ? AND NOT EXISTS (SELECT 1 FROM student_parents WHERE parent_id = parent_users.id)", (vid, ph))
-                    except Exception:
+                    except Exception as _e:
                         if getattr(conn, "_is_pg", False): c.execute("ROLLBACK TO SAVEPOINT sp_ph_del")
+                        if is_retryable_transaction_error(_e):
+                            raise
                         pass
-        except Exception:
+        except Exception as _e:
+            if is_retryable_transaction_error(_e):
+                raise
             pass
 
         renumbered_by_vendor = {}
@@ -2107,8 +2157,11 @@ def delete_face(name):
             })
         else:
             return jsonify({"error": "User not found"}), 404
-    except Exception:
+    except Exception as error:
         conn.rollback()
+        busy_response = _transaction_busy_response(error, operation="person deletion by name")
+        if busy_response:
+            return busy_response
         logger.exception("Unable to delete face(s) by name")
         return jsonify({"error": "Unable to delete employee and related records safely"}), 500
     finally:
@@ -2131,6 +2184,7 @@ def delete_face_by_id(person_id):
         phone = None
         custom_data = None
         if vendor_id:
+            acquire_vendor_mutation_locks(conn, [vendor_id])
             c.execute("SELECT name, phone, custom_data FROM faces WHERE id = ? AND vendor_id = ?", (person_id, vendor_id))
         else:
             c.execute("SELECT name, vendor_id, phone, custom_data FROM faces WHERE id = ?", (person_id,))
@@ -2143,6 +2197,13 @@ def delete_face_by_id(person_id):
                 target_vendor_id = row[1]
             except Exception:
                 target_vendor_id = None
+            if target_vendor_id:
+                acquire_vendor_mutation_locks(conn, [target_vendor_id])
+                c.execute("SELECT name, vendor_id, phone, custom_data FROM faces WHERE id = ? AND vendor_id = ?", (person_id, target_vendor_id))
+                row = c.fetchone()
+                if not row:
+                    return jsonify({"error": "User not found"}), 404
+                name = row[0]
         try:
             phone = row[2] if not vendor_id else row[1]
         except Exception:
@@ -2160,10 +2221,12 @@ def delete_face_by_id(person_id):
         except Exception:
             sn = None
         # Get display_id and vendor_id for re-indexing
-        c.execute("SELECT display_id, vendor_id FROM faces WHERE id = ?", (person_id,))
+        c.execute("SELECT display_id, vendor_id FROM faces WHERE id = ? AND vendor_id = ?", (person_id, target_vendor_id))
         del_row = c.fetchone()
-        deleted_display_id = del_row[0] if del_row else None
-        target_vendor_id = del_row[1] if del_row else None
+        if not del_row:
+            return jsonify({"error": "User not found"}), 404
+        deleted_display_id = del_row[0]
+        target_vendor_id = del_row[1]
         lookup_finished = time.perf_counter()
 
         logger.info(f"Cleaning up associated records for person_id={person_id}")
@@ -2180,6 +2243,8 @@ def delete_face_by_id(person_id):
                 logger.warning(f"Safe execute skipped: {_sql!r} -> {_e}")
                 if is_pg:
                     c.execute("ROLLBACK TO SAVEPOINT sp_safe_exec")
+                if is_retryable_transaction_error(_e):
+                    raise
 
         # If this person is a faculty member, unassign them from classes before deletion
         try:
@@ -2192,6 +2257,8 @@ def delete_face_by_id(person_id):
                 _unassign_faculty_from_classes(c, conn, target_vendor_id, fac_usernames)
         except Exception as _e:
             if getattr(conn, "_is_pg", False): c.execute("ROLLBACK TO SAVEPOINT sp_fac")
+            if is_retryable_transaction_error(_e):
+                raise
             logger.warning(f"Faculty class unassign skipped for person_id={person_id}: {_e}")
 
         delete_person_dependencies(_safe_execute, person_id, target_vendor_id, name=name)
@@ -2237,15 +2304,14 @@ def delete_face_by_id(person_id):
                 _safe_execute("DELETE FROM parent_users WHERE vendor_id = ? AND contact_phone = ? AND NOT EXISTS (SELECT 1 FROM student_parents WHERE parent_id = parent_users.id)", (target_vendor_id, str(phone).strip()))
             except Exception as e:
                 if getattr(conn, "_is_pg", False): c.execute("ROLLBACK TO SAVEPOINT sp_ph")
+                if is_retryable_transaction_error(e):
+                    raise
                 logger.warning(f"Phone-based parent cleanup skipped for person_id={person_id}: {e}")
 
         dependencies_finished = time.perf_counter()
 
         # 2. Delete the face record itself
-        if vendor_id:
-            c.execute("DELETE FROM faces WHERE id = ? AND vendor_id = ?", (person_id, vendor_id))
-        else:
-            c.execute("DELETE FROM faces WHERE id = ?", (person_id,))
+        c.execute("DELETE FROM faces WHERE id = ? AND vendor_id = ?", (person_id, target_vendor_id))
         deleted_faces = c.rowcount
         face_delete_finished = time.perf_counter()
 
@@ -2313,8 +2379,11 @@ def delete_face_by_id(person_id):
             })
         else:
             return jsonify({"error": "User not found"}), 404
-    except Exception:
+    except Exception as error:
         conn.rollback()
+        busy_response = _transaction_busy_response(error, operation="person deletion by id")
+        if busy_response:
+            return busy_response
         logger.exception("Unable to delete employee person_id=%s", person_id)
         return jsonify({"error": "Unable to delete employee and related records safely"}), 500
     finally:
@@ -2334,6 +2403,7 @@ def delete_all_faces():
     conn = get_db_connection()
     c = conn.cursor()
     try:
+        acquire_vendor_mutation_locks(conn, [vendor_id])
         if target == 'faculty':
             # Collect faculty usernames before deletion so we can unassign from classes
             c.execute("SELECT username FROM system_users WHERE vendor_id = ? AND role = 'faculty'", (vendor_id,))
@@ -2383,7 +2453,9 @@ def delete_all_faces():
         
         try:
             compact_vendor_display_ids(conn, vendor_id)
-        except Exception:
+        except Exception as error:
+            if is_retryable_transaction_error(error):
+                raise
             pass
         conn.commit()
         
@@ -2396,9 +2468,14 @@ def delete_all_faces():
         
         return jsonify({"status": "success", "message": message})
     except Exception as e:
-        if getattr(conn, "_is_pg", False):
-            try: conn.rollback()
-            except Exception: pass
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        busy_response = _transaction_busy_response(e, operation="delete-all")
+        if busy_response:
+            return busy_response
+        logger.exception("Unable to delete all people for vendor_id=%s target=%s", vendor_id, target)
         return jsonify({"error": str(e)}), 500
     finally:
         conn.close()
@@ -2773,6 +2850,7 @@ def update_person_status(person_id):
     set_row_factory(conn)
     c = conn.cursor()
     try:
+        acquire_vendor_mutation_locks(conn, [vendor_id])
         vertical = vendor_vertical(c, vendor_id) if vendor_id else ""
         c.execute(
             """SELECT id, name, vendor_id, student_status, hostel_status, login_enabled
@@ -2849,6 +2927,8 @@ def update_person_status(person_id):
                     if uname:
                         c.execute("DELETE FROM active_sessions WHERE username = ?", (uname,))
             except Exception as session_err:
+                if is_retryable_transaction_error(session_err):
+                    raise
                 logger.warning(f"Failed to clear active sessions for person {person_id}: {session_err}")
 
         if target_hostel_status == "left_hostel":
@@ -2857,7 +2937,9 @@ def update_person_status(person_id):
                     "DELETE FROM hostel_allocations WHERE person_id = ? AND vendor_id = ?",
                     (person_id, vendor_id),
                 )
-            except Exception:
+            except Exception as allocation_error:
+                if is_retryable_transaction_error(allocation_error):
+                    raise
                 pass
 
         audit_details = json.dumps({
@@ -2877,6 +2959,8 @@ def update_person_status(person_id):
                 (actor_username, getattr(g, "user_role", "admin"), vendor_id, audit_details),
             )
         except Exception as audit_err:
+            if is_retryable_transaction_error(audit_err):
+                raise
             logger.warning(f"Failed to write audit log: {audit_err}")
 
         conn.commit()
@@ -2905,9 +2989,13 @@ def update_person_status(person_id):
             "status_updated_by": actor_username,
         })
     except Exception as e:
-        if getattr(conn, "_is_pg", False):
-            try: conn.rollback()
-            except Exception: pass
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        busy_response = _transaction_busy_response(e, operation="person lifecycle update")
+        if busy_response:
+            return busy_response
         logger.error(f"Error updating person status {person_id}: {e}", exc_info=True)
         return jsonify({"error": str(e)}), 500
     finally:
@@ -2956,6 +3044,7 @@ def update_persons_bulk_status():
     set_row_factory(conn)
     c = conn.cursor()
     try:
+        acquire_vendor_mutation_locks(conn, [vendor_id])
         vertical = vendor_vertical(c, vendor_id) if vendor_id else ""
         actor_username = getattr(g, "username", "admin")
 
@@ -3019,6 +3108,8 @@ def update_persons_bulk_status():
                     session_placeholders = ",".join("?" for _ in unames)
                     c.execute(f"DELETE FROM active_sessions WHERE username IN ({session_placeholders})", unames)
             except Exception as session_err:
+                if is_retryable_transaction_error(session_err):
+                    raise
                 logger.warning(f"Failed to clear active sessions for bulk persons: {session_err}")
 
         if target_hostel_status == "left_hostel":
@@ -3027,7 +3118,9 @@ def update_persons_bulk_status():
                     f"DELETE FROM hostel_allocations WHERE vendor_id = ? AND person_id IN ({placeholders})",
                     [vendor_id, *clean_ids],
                 )
-            except Exception:
+            except Exception as allocation_error:
+                if is_retryable_transaction_error(allocation_error):
+                    raise
                 pass
 
         audit_details = json.dumps({
@@ -3046,6 +3139,8 @@ def update_persons_bulk_status():
                 (actor_username, getattr(g, "user_role", "admin"), vendor_id, audit_details),
             )
         except Exception as audit_err:
+            if is_retryable_transaction_error(audit_err):
+                raise
             logger.warning(f"Failed to write audit log: {audit_err}")
 
         conn.commit()
@@ -3075,9 +3170,13 @@ def update_persons_bulk_status():
             "status_updated_by": actor_username,
         })
     except Exception as e:
-        if getattr(conn, "_is_pg", False):
-            try: conn.rollback()
-            except Exception: pass
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        busy_response = _transaction_busy_response(e, operation="bulk lifecycle update")
+        if busy_response:
+            return busy_response
         logger.error(f"Error in bulk updating person status: {e}", exc_info=True)
         return jsonify({"error": str(e)}), 500
     finally:

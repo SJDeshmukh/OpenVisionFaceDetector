@@ -1,11 +1,81 @@
 """Authoritative allocation repair for vendor-visible person serial numbers."""
 
 
+RETRYABLE_TRANSACTION_SQLSTATES = {
+    "40001",  # serialization_failure
+    "40P01",  # deadlock_detected
+    "55P03",  # lock_not_available / lock timeout
+}
+
+
+class VendorMutationBusyError(RuntimeError):
+    """Raised when a tenant mutation cannot acquire its transaction lock."""
+
+    pgcode = "55P03"
+
+
 def _is_postgres_connection(conn):
     if getattr(conn, "_is_pg", False):
         return True
     module_name = getattr(type(conn), "__module__", "")
     return module_name.startswith("psycopg")
+
+
+def transaction_sqlstate(error):
+    """Return a PostgreSQL SQLSTATE from a wrapped exception chain, if any."""
+    seen = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        code = getattr(current, "pgcode", None) or getattr(current, "sqlstate", None)
+        if code:
+            return str(code)
+        current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
+    return None
+
+
+def is_retryable_transaction_error(error):
+    return transaction_sqlstate(error) in RETRYABLE_TRANSACTION_SQLSTATES
+
+
+def acquire_vendor_mutation_locks(conn, vendor_ids):
+    """Serialize person mutations for one or more tenants in stable order.
+
+    The lock is transaction-scoped, so commit/rollback always releases it.
+    A bounded PostgreSQL lock timeout prevents a request from waiting forever;
+    callers should roll back and return a retryable response when this raises.
+    """
+    if not _is_postgres_connection(conn):
+        return []
+
+    normalized_ids = set()
+    for vendor_id in vendor_ids or []:
+        if vendor_id is None:
+            continue
+        try:
+            normalized_id = int(vendor_id)
+        except (TypeError, ValueError):
+            continue
+        if normalized_id > 0:
+            normalized_ids.add(normalized_id)
+    normalized_ids = sorted(normalized_ids)
+    if not normalized_ids:
+        return []
+
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SET LOCAL lock_timeout = '3s'")
+        for vendor_id in normalized_ids:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", (vendor_id,))
+    except Exception as error:
+        if is_retryable_transaction_error(error):
+            raise VendorMutationBusyError(
+                "Tenant data is currently being updated; retry the transaction."
+            ) from error
+        raise
+    finally:
+        cursor.close()
+    return normalized_ids
 
 
 def compact_vendor_display_ids(conn, vendor_id):
