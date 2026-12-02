@@ -181,10 +181,10 @@ function MessageEditor({ title, description, value, onChange, onReset, accent, f
                   </div>
                 </div>
                 <div className="ml-auto max-w-[96%] rounded-2xl rounded-br-xs bg-[#d9fdd3] px-3.5 py-2.5 shadow-sm">
-                  <p className="whitespace-pre-wrap text-xs leading-5 text-slate-800 font-sans">{previewTemplate(value) || 'Your message preview will appear here.'}</p>
-                  <div className="mt-1.5 flex items-center justify-end gap-1 text-[10px] text-slate-500">
+                  <p className="whitespace-pre-wrap text-xs leading-5 text-[#111b21] font-sans">{previewTemplate(value) || 'Your message preview will appear here.'}</p>
+                  <div className="mt-1.5 flex items-center justify-end gap-1 text-[10px] text-[#667781]">
                     <span>Just now</span>
-                    <span className="text-emerald-600 font-bold">✓✓</span>
+                    <span className="font-bold text-[#53bdeb]">✓✓</span>
                   </div>
                 </div>
               </div>
