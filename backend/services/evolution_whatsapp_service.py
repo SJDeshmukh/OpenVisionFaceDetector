@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from urllib.parse import urlencode, urlparse, urlunparse
 
+from services.student_lifecycle_service import is_active_student
+
 logger = logging.getLogger("evolution_whatsapp")
 
 EVOLUTION_API_URL = os.environ.get("EVOLUTION_API_URL", "http://localhost:8080").rstrip("/")
@@ -470,7 +472,8 @@ def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update
         c.execute("""
             SELECT lr.leave_type, lr.start_date, lr.end_date, lr.reason, lr.final_status,
                    f.name, f.phone, f.department, f.custom_data, lr.student_id,
-                   lr.start_time, lr.end_time, lr.cancellation_reason, lr.cancellation_status
+                   lr.start_time, lr.end_time, lr.cancellation_reason, lr.cancellation_status,
+                   f.id AS face_id, f.student_status, f.login_enabled
             FROM leave_requests lr
             LEFT JOIN faces f ON f.id = lr.student_id AND f.vendor_id = lr.vendor_id
             WHERE lr.id = ? AND lr.vendor_id = ?
@@ -490,6 +493,11 @@ def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update
         start_time = _row_value(row, 10, "start_time")
         end_time = _row_value(row, 11, "end_time")
         cancellation_reason = _row_value(row, 12, "cancellation_reason")
+        face_id = _row_value(row, 14, "face_id")
+        student_status = _row_value(row, 15, "student_status")
+        login_enabled = _row_value(row, 16, "login_enabled")
+        if face_id is None or not is_active_student(student_status, login_enabled):
+            return {"status": "skipped", "reason": "Student is not active"}
         status_label = re.sub(r"[\s-]+", "_", str(status_update or "").strip().upper())
 
         if status_label == "RAISED":
@@ -604,9 +612,20 @@ def notify_punch_event_async(vendor_id, person_id, punch_type, timestamp, is_lat
 
             conn = get_db()
             c = conn.cursor()
-            c.execute("SELECT name, phone, department FROM faces WHERE id = ? AND vendor_id = ?", (person_id, vendor_id))
+            c.execute("""
+                SELECT name, phone, department,
+                       student_status, login_enabled
+                FROM faces WHERE id = ? AND vendor_id = ?
+            """, (person_id, vendor_id))
             person = c.fetchone()
             if not person:
+                conn.close()
+                return
+
+            if not is_active_student(
+                person[3] if not hasattr(person, 'keys') else person['student_status'],
+                person[4] if not hasattr(person, 'keys') else person['login_enabled'],
+            ):
                 conn.close()
                 return
             

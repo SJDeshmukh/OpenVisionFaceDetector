@@ -6,6 +6,8 @@ import json
 import logging
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from services.student_lifecycle_service import is_active_hostel_resident
+
 
 logger = logging.getLogger(__name__)
 FEATURE_NAME = "hostel_attendance_alerts"
@@ -517,10 +519,25 @@ def process_due_alerts(now_utc=None, connection_factory=None, sender=None):
             summary_alert_type = _revisioned_alert_type("owner_summary", schedule_revision)
             stats["vendors"] += 1
 
-            c.execute("SELECT id, name, phone, custom_data FROM faces WHERE vendor_id = ? ORDER BY id", (vendor_id,))
+            c.execute("""
+                SELECT id, name, phone, custom_data,
+                       student_status, hostel_status, login_enabled
+                FROM faces
+                WHERE vendor_id = ?
+                ORDER BY id
+            """, (vendor_id,))
             people = []
             for row in c.fetchall() or []:
-                person = _row_dict(row, ("id", "name", "phone", "custom_data"))
+                person = _row_dict(row, (
+                    "id", "name", "phone", "custom_data",
+                    "student_status", "hostel_status", "login_enabled",
+                ))
+                if not is_active_hostel_resident(
+                    person.get("student_status"),
+                    person.get("hostel_status"),
+                    person.get("login_enabled"),
+                ):
+                    continue
                 custom = _parse_custom(person.get("custom_data"))
                 person_type = str(custom.get("person_type") or "student").lower()
                 if person_type not in {"student", "resident"}:
@@ -650,11 +667,24 @@ def process_leave_checkout_alert(vendor_id, person_id, timestamp=None, connectio
             return {"status": "skipped", "reason": "WhatsApp disconnected"}
 
         # 2. Check resident
-        c.execute("SELECT id, name, phone, custom_data FROM faces WHERE id = ? AND vendor_id = ?", (person_id, vendor_id))
+        c.execute("""
+            SELECT id, name, phone, custom_data,
+                   student_status, hostel_status, login_enabled
+            FROM faces WHERE id = ? AND vendor_id = ?
+        """, (person_id, vendor_id))
         person_row = c.fetchone()
         if not person_row:
             return {"status": "skipped", "reason": "Person not found"}
-        person = _row_dict(person_row, ("id", "name", "phone", "custom_data"))
+        person = _row_dict(person_row, (
+            "id", "name", "phone", "custom_data",
+            "student_status", "hostel_status", "login_enabled",
+        ))
+        if not is_active_hostel_resident(
+            person.get("student_status"),
+            person.get("hostel_status"),
+            person.get("login_enabled"),
+        ):
+            return {"status": "skipped", "reason": "Student is not active"}
         custom = _parse_custom(person.get("custom_data"))
         person["custom"] = custom
 
@@ -795,11 +825,24 @@ def process_leave_return_alert(vendor_id, person_id, leave_id=None, timestamp=No
             return {"status": "skipped", "reason": "WhatsApp disconnected"}
 
         # 2. Check resident
-        c.execute("SELECT id, name, phone, custom_data FROM faces WHERE id = ? AND vendor_id = ?", (person_id, vendor_id))
+        c.execute("""
+            SELECT id, name, phone, custom_data,
+                   student_status, hostel_status, login_enabled
+            FROM faces WHERE id = ? AND vendor_id = ?
+        """, (person_id, vendor_id))
         person_row = c.fetchone()
         if not person_row:
             return {"status": "skipped", "reason": "Person not found"}
-        person = _row_dict(person_row, ("id", "name", "phone", "custom_data"))
+        person = _row_dict(person_row, (
+            "id", "name", "phone", "custom_data",
+            "student_status", "hostel_status", "login_enabled",
+        ))
+        if not is_active_hostel_resident(
+            person.get("student_status"),
+            person.get("hostel_status"),
+            person.get("login_enabled"),
+        ):
+            return {"status": "skipped", "reason": "Student is not active"}
         custom = _parse_custom(person.get("custom_data"))
         person["custom"] = custom
 

@@ -5,6 +5,8 @@ import json
 import logging
 from threading import Lock
 
+from services.student_lifecycle_service import is_active_hostel_resident
+
 
 logger = logging.getLogger(__name__)
 
@@ -373,8 +375,23 @@ def get_state(conn, vendor_id, access):
         building["summary"] = summarize_rooms([room for floor in building["floors"] for room in floor["rooms"]])
 
     visible_bed_ids = {int(bed["id"]) for building in buildings for floor in building["floors"] for room in floor["rooms"] for bed in room["beds"]}
-    c.execute("SELECT id, name, display_id, phone, department, custom_data FROM faces WHERE vendor_id = ? ORDER BY name", (vendor_id,))
-    residents = [_person_profile(row) for row in (c.fetchall() or [])]
+    c.execute("""
+        SELECT id, name, display_id, phone, department, custom_data,
+               student_status, hostel_status, login_enabled
+        FROM faces WHERE vendor_id = ? ORDER BY name
+    """, (vendor_id,))
+    residents = []
+    for row in c.fetchall() or []:
+        person = _row(row, (
+            "id", "name", "display_id", "phone", "department", "custom_data",
+            "student_status", "hostel_status", "login_enabled",
+        ))
+        if is_active_hostel_resident(
+            person.get("student_status"),
+            person.get("hostel_status"),
+            person.get("login_enabled"),
+        ):
+            residents.append(_person_profile(person))
     c.execute("SELECT person_id, bed_id, allocated_at FROM hostel_allocations WHERE vendor_id = ?", (vendor_id,))
     allocations = {}
     for row in c.fetchall() or []:
@@ -498,9 +515,23 @@ def allocate(conn, vendor_id, person_id, bed_id, actor, access, reason=None, ove
         if c.fetchone(): raise HostelAllocationError("This bed was allocated by another administrator", 409, "BED_ALREADY_OCCUPIED")
         status = _effective_bed_status(bed, False)
         if status != "available": raise HostelAllocationError(f"This bed is {status} and cannot accept a resident", 409, "BED_NOT_AVAILABLE")
-        c.execute("SELECT id, name, display_id, phone, department, custom_data FROM faces WHERE id = ? AND vendor_id = ?", (person_id, vendor_id)); person_row = c.fetchone()
+        c.execute("""
+            SELECT id, name, display_id, phone, department, custom_data,
+                   student_status, hostel_status, login_enabled
+            FROM faces WHERE id = ? AND vendor_id = ?
+        """, (person_id, vendor_id)); person_row = c.fetchone()
         if not person_row: raise HostelAllocationError("Resident not found", 404, "NOT_FOUND")
-        person = _person_profile(person_row); rules = _merge_rules(bed["building_rules"], bed["floor_rules"], bed["room_rules"]); eligibility = _eligibility_errors(person, rules)
+        person_data = _row(person_row, (
+            "id", "name", "display_id", "phone", "department", "custom_data",
+            "student_status", "hostel_status", "login_enabled",
+        ))
+        if not is_active_hostel_resident(
+            person_data.get("student_status"),
+            person_data.get("hostel_status"),
+            person_data.get("login_enabled"),
+        ):
+            raise HostelAllocationError("Only active students can be allocated", 409, "STUDENT_NOT_ACTIVE")
+        person = _person_profile(person_data); rules = _merge_rules(bed["building_rules"], bed["floor_rules"], bed["room_rules"]); eligibility = _eligibility_errors(person, rules)
         if eligibility:
             if not override: raise HostelAllocationError("; ".join(eligibility), 409, "ELIGIBILITY_FAILED")
             require_permission(access, "can_override_eligibility", bed["building_id"])
@@ -624,8 +655,19 @@ def update_bed(conn, vendor_id, bed_id, data, access):
             raise HostelAllocationError("Reservation expiry must be a valid future date and time")
         intended = data.get("reserved_for_person_id") or None
         if intended:
-            c.execute("SELECT id FROM faces WHERE id=? AND vendor_id=?", (intended, vendor_id))
-            if not c.fetchone(): raise HostelAllocationError("Intended resident was not found", 404, "NOT_FOUND")
+            c.execute("""
+                SELECT id, student_status, hostel_status, login_enabled
+                FROM faces WHERE id=? AND vendor_id=?
+            """, (intended, vendor_id))
+            intended_person = c.fetchone()
+            if not intended_person: raise HostelAllocationError("Intended resident was not found", 404, "NOT_FOUND")
+            intended_person = _row(intended_person, ("id", "student_status", "hostel_status", "login_enabled"))
+            if not is_active_hostel_resident(
+                intended_person.get("student_status"),
+                intended_person.get("hostel_status"),
+                intended_person.get("login_enabled"),
+            ):
+                raise HostelAllocationError("Only active students can be reserved a bed", 409, "STUDENT_NOT_ACTIVE")
         c.execute("UPDATE hostel_beds SET reservation_expires_at=?, reserved_for_person_id=?, reservation_note=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (expiry, intended, str(data.get("note") or "").strip() or None, bed_id))
     elif mode == "available":
         c.execute("UPDATE hostel_beds SET availability_status='available', unavailable_reason=NULL, unavailable_note=NULL, unavailable_from=NULL, expected_reopening_date=NULL, reservation_expires_at=NULL, reserved_for_person_id=NULL, reservation_note=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?", (bed_id,))

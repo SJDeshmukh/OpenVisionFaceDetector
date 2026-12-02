@@ -539,6 +539,7 @@ def get_attendance_summary(valid_data: AttendanceFilterSchema):
 @validate_request(PersonEventSchema)
 def person_event(valid_data: PersonEventSchema):
     from app import socketio
+    from services.student_lifecycle_service import is_active_student
     detected, recognized = valid_data.detected, valid_data.recognized
     name, person_id = valid_data.name, valid_data.person_id
     
@@ -575,6 +576,14 @@ def person_event(valid_data: PersonEventSchema):
              "code": "CROSS_TENANT_PERSON",
              "speak": False,
          }), 403
+
+    if recognized and fr and not is_active_student(fr[1], fr[3]):
+        return jsonify({
+            "error": "Attendance is disabled because this student is not active",
+            "code": "STUDENT_NOT_ACTIVE",
+            "speak": True,
+            "text": "This student is no longer active. Please contact the administrator.",
+        }), 403
 
     vendor_id_to_check = kiosk_vendor_id if kiosk_vendor_id else person_vendor_id
     if recognized and not person_id and not vendor_id_to_check and name:

@@ -23,7 +23,11 @@ def _database(tmp_path):
         CREATE TABLE vendors (id INTEGER PRIMARY KEY, status TEXT, vertical TEXT);
         CREATE TABLE subscriptions (vendor_id INTEGER, features TEXT);
         CREATE TABLE vendor_whatsapp_settings (vendor_id INTEGER, status TEXT, phone_number TEXT);
-        CREATE TABLE faces (id INTEGER PRIMARY KEY, vendor_id INTEGER, name TEXT, phone TEXT, custom_data TEXT);
+        CREATE TABLE faces (
+            id INTEGER PRIMARY KEY, vendor_id INTEGER, name TEXT, phone TEXT, custom_data TEXT,
+            student_status TEXT DEFAULT 'active', hostel_status TEXT DEFAULT 'resident',
+            login_enabled INTEGER DEFAULT 1
+        );
         CREATE TABLE attendance (id INTEGER PRIMARY KEY, vendor_id INTEGER, person_id INTEGER, status TEXT, timestamp DATETIME, attendance_date DATE);
         CREATE TABLE leave_requests (id INTEGER PRIMARY KEY, vendor_id INTEGER, student_id INTEGER, leave_type TEXT, reason TEXT, start_date DATE, end_date DATE, start_time TEXT, end_time TEXT, final_status TEXT, rector_status TEXT);
         CREATE TABLE student_parents (id INTEGER PRIMARY KEY, vendor_id INTEGER, person_id INTEGER, parent_id INTEGER);
@@ -32,7 +36,7 @@ def _database(tmp_path):
         INSERT INTO vendors VALUES (1, 'active', 'hostel');
         INSERT INTO subscriptions VALUES (1, '["hostel_attendance_alerts"]');
         INSERT INTO vendor_whatsapp_settings VALUES (1, 'connected', '919000000099');
-        INSERT INTO faces VALUES
+        INSERT INTO faces (id, vendor_id, name, phone, custom_data) VALUES
             (1, 1, 'Late Resident', '9000000001', '{"person_type":"student","parent_phone":"9000000002"}'),
             (2, 1, 'Inside Resident', '9000000003', '{"person_type":"student","parent_phone":"9000000004"}'),
             (3, 1, 'Resident On Leave', '9000000005', '{"person_type":"student","parent_phone":"9000000006"}');
@@ -75,6 +79,48 @@ def test_cutoff_and_parent_escalation_are_idempotent(tmp_path):
     assert first["sent"] == 3  # resident, parent, owner summary
     assert second["sent"] == 0
     assert [phone for _vendor, phone, _message in sent] == ["9000000001", "9000000002", "9000000099"]
+
+
+def test_inactive_students_are_excluded_from_alerts_and_summary(tmp_path):
+    factory = _database(tmp_path)
+    conn = factory()
+    conn.executemany(
+        """INSERT INTO faces
+           (id, vendor_id, name, phone, custom_data, student_status, hostel_status, login_enabled)
+           VALUES (?, 1, ?, ?, ?, ?, ?, ?)""",
+        [
+            (4, "Graduated Resident", "9000000010", '{"person_type":"student","parent_phone":"9000000011"}', "graduated", "left_hostel", 0),
+            (5, "Left College Resident", "9000000012", '{"person_type":"student","parent_phone":"9000000013"}', "left_college", "left_hostel", 0),
+            (6, "Suspended Resident", "9000000014", '{"person_type":"student","parent_phone":"9000000015"}', "suspended", "resident", 0),
+            (7, "Former Hostel Resident", "9000000016", '{"person_type":"student","parent_phone":"9000000017"}', "active", "left_hostel", 1),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    save_settings(1, {
+        "enabled": True,
+        "owner_phone": "9000000099",
+        "cutoff_time": "19:00",
+        "escalation_minutes": 60,
+        "timezone": "Asia/Kolkata",
+        "owner_summary_enabled": True,
+    }, connection_factory=factory)
+    sent = []
+
+    result = process_due_alerts(
+        datetime(2026, 9, 21, 14, 31, tzinfo=timezone.utc),
+        connection_factory=factory,
+        sender=lambda vendor_id, phone, message: sent.append((phone, message)) or {"success": True},
+    )
+
+    assert result["sent"] == 3
+    assert [phone for phone, _message in sent] == ["9000000001", "9000000002", "9000000099"]
+    summary = sent[-1][1]
+    assert "Late Resident" in summary
+    assert "Graduated Resident" not in summary
+    assert "Left College Resident" not in summary
+    assert "Suspended Resident" not in summary
+    assert "Former Hostel Resident" not in summary
 
 
 def test_qr_connected_number_defaults_hostel_administrator_recipient(tmp_path):
@@ -241,7 +287,7 @@ def test_time_change_starts_new_same_day_alert_cycle(tmp_path):
 def test_approved_leave_with_datetime_string_suppresses_alerts(tmp_path):
     factory = _database(tmp_path)
     conn = factory()
-    conn.execute("INSERT INTO faces VALUES (4, 1, 'Leave Resident', '9000000010', '{\"person_type\":\"student\",\"parent_phone\":\"9000000011\"}')")
+    conn.execute("INSERT INTO faces (id, vendor_id, name, phone, custom_data) VALUES (4, 1, 'Leave Resident', '9000000010', '{\"person_type\":\"student\",\"parent_phone\":\"9000000011\"}')")
     conn.execute("INSERT INTO leave_requests VALUES (2, 1, 4, 'home', 'Family visit', '2026-09-21 10:00:00', '2026-09-22 18:00:00', '10:00', '18:00', 'approved', 'approved')")
     conn.commit()
     conn.close()
@@ -269,8 +315,8 @@ def test_approved_leave_with_datetime_string_suppresses_alerts(tmp_path):
 def test_leave_checkout_alert_dispatches_to_parent_for_all_residents(tmp_path):
     factory = _database(tmp_path)
     conn = factory()
-    conn.execute("INSERT INTO faces VALUES (5, 1, 'Priya Patel', '9000000020', '{\"person_type\":\"student\",\"gender\":\"female\",\"parent_phone\":\"9000000021\"}')")
-    conn.execute("INSERT INTO faces VALUES (6, 1, 'Rahul Verma', '9000000022', '{\"person_type\":\"student\",\"gender\":\"male\",\"parent_phone\":\"9000000023\"}')")
+    conn.execute("INSERT INTO faces (id, vendor_id, name, phone, custom_data) VALUES (5, 1, 'Priya Patel', '9000000020', '{\"person_type\":\"student\",\"gender\":\"female\",\"parent_phone\":\"9000000021\"}')")
+    conn.execute("INSERT INTO faces (id, vendor_id, name, phone, custom_data) VALUES (6, 1, 'Rahul Verma', '9000000022', '{\"person_type\":\"student\",\"gender\":\"male\",\"parent_phone\":\"9000000023\"}')")
     conn.execute("INSERT INTO leave_requests VALUES (101, 1, 5, 'night_out', 'Family function', '2026-09-21', '2026-09-22', '18:00', '20:00', 'approved', 'approved')")
     conn.execute("INSERT INTO leave_requests VALUES (102, 1, 6, 'night_out', 'Friends meetup', '2026-09-21', '2026-09-22', '18:00', '20:00', 'approved', 'approved')")
     conn.commit()
@@ -314,7 +360,7 @@ def test_leave_return_alert_dispatches_to_parent(tmp_path):
     from services.hostel_alert_service import process_leave_return_alert
     factory = _database(tmp_path)
     conn = factory()
-    conn.execute("INSERT INTO faces VALUES (5, 1, 'Priya Patel', '9000000020', '{\"person_type\":\"student\",\"gender\":\"female\",\"parent_phone\":\"9000000021\"}')")
+    conn.execute("INSERT INTO faces (id, vendor_id, name, phone, custom_data) VALUES (5, 1, 'Priya Patel', '9000000020', '{\"person_type\":\"student\",\"gender\":\"female\",\"parent_phone\":\"9000000021\"}')")
     conn.execute("INSERT INTO leave_requests VALUES (101, 1, 5, 'night_out', 'Family function', '2026-09-21', '2026-09-22', '18:00', '20:00', 'completed', 'approved')")
     conn.commit()
     conn.close()
@@ -345,4 +391,38 @@ def test_leave_return_alert_dispatches_to_parent(tmp_path):
     res_dup = process_leave_return_alert(1, 5, leave_id=101, timestamp=return_time, connection_factory=factory, sender=sender)
     assert res_dup["status"] == "skipped"
     assert len(sent) == 1
+
+
+def test_leave_movement_alerts_skip_inactive_students(tmp_path):
+    from services.hostel_alert_service import process_leave_return_alert
+
+    factory = _database(tmp_path)
+    conn = factory()
+    conn.execute("""
+        INSERT INTO faces
+            (id, vendor_id, name, phone, custom_data, student_status, hostel_status, login_enabled)
+        VALUES
+            (5, 1, 'Former Resident', '9000000020',
+             '{"person_type":"student","parent_phone":"9000000021"}',
+             'graduated', 'left_hostel', 0)
+    """)
+    conn.execute("INSERT INTO leave_requests VALUES (101, 1, 5, 'night_out', 'Family function', '2026-09-21', '2026-09-22', '18:00', '20:00', 'approved', 'approved')")
+    conn.commit()
+    conn.close()
+    save_settings(1, {
+        "enabled": True,
+        "leave_checkout_alert_enabled": True,
+        "leave_return_alert_enabled": True,
+        "timezone": "Asia/Kolkata",
+    }, connection_factory=factory)
+    sent = []
+    sender = lambda vendor_id, phone, message: sent.append(phone) or {"success": True}
+    event_time = datetime(2026, 9, 21, 12, 30, tzinfo=timezone.utc)
+
+    checkout = process_leave_checkout_alert(1, 5, event_time, connection_factory=factory, sender=sender)
+    returned = process_leave_return_alert(1, 5, leave_id=101, timestamp=event_time, connection_factory=factory, sender=sender)
+
+    assert checkout == {"status": "skipped", "reason": "Student is not active"}
+    assert returned == {"status": "skipped", "reason": "Student is not active"}
+    assert sent == []
 

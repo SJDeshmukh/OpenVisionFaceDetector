@@ -34,7 +34,8 @@ def _create_database(path):
         """
         CREATE TABLE faces (
             id INTEGER PRIMARY KEY, vendor_id INTEGER, name TEXT, phone TEXT,
-            department TEXT, custom_data TEXT
+            department TEXT, custom_data TEXT, student_status TEXT DEFAULT 'active',
+            hostel_status TEXT DEFAULT 'resident', login_enabled INTEGER DEFAULT 1
         );
         CREATE TABLE leave_requests (
             id INTEGER PRIMARY KEY, vendor_id INTEGER, student_id INTEGER,
@@ -53,7 +54,7 @@ def _create_database(path):
         """
     )
     conn.execute(
-        "INSERT INTO faces VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO faces (id, vendor_id, name, phone, department, custom_data) VALUES (?, ?, ?, ?, ?, ?)",
         (10, 7, "Student One", "9000000001", "Science", "{}"),
     )
     conn.execute(
@@ -140,6 +141,26 @@ def test_leave_alert_is_skipped_when_tenant_feature_is_disabled(monkeypatch):
     result = whatsapp.dispatch_leave_event_notification(7, 101, "raised")
 
     assert result == {"status": "skipped", "reason": "WhatsApp alerts are not enabled"}
+
+
+def test_leave_whatsapp_is_skipped_for_graduated_student(tmp_path, monkeypatch):
+    db_path = tmp_path / "inactive-parent-leave-whatsapp.db"
+    _create_database(db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """UPDATE faces
+           SET student_status = 'graduated', hostel_status = 'left_hostel', login_enabled = 0
+           WHERE id = 10"""
+    )
+    conn.commit()
+    conn.close()
+    sent = []
+    _configure_enabled_dispatch(monkeypatch, db_path, sent)
+
+    result = whatsapp.dispatch_leave_event_notification(7, 101, "raised")
+
+    assert result == {"status": "skipped", "reason": "Student is not active"}
+    assert sent == []
 
 
 def _configure_enabled_dispatch(monkeypatch, db_path, sent):

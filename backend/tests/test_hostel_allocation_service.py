@@ -41,10 +41,14 @@ def hostel():
     conn.row_factory = sqlite3.Row
     conn.execute("""CREATE TABLE faces (
         id INTEGER PRIMARY KEY, vendor_id INTEGER NOT NULL, name TEXT,
-        display_id TEXT, phone TEXT, department TEXT, custom_data TEXT
+        display_id TEXT, phone TEXT, department TEXT, custom_data TEXT,
+        student_status TEXT DEFAULT 'active', hostel_status TEXT DEFAULT 'resident',
+        login_enabled INTEGER DEFAULT 1
     )""")
     conn.executemany(
-        "INSERT INTO faces VALUES (?,?,?,?,?,?,?)",
+        """INSERT INTO faces
+           (id, vendor_id, name, display_id, phone, department, custom_data)
+           VALUES (?,?,?,?,?,?,?)""",
         [
             (1, 10, "Ananya Patil", "STU-1", "1", "Science", '{"gender":"female","academic_year":"1"}'),
             (2, 10, "Rohan Shah", "STU-2", "2", "Science", '{"gender":"male","academic_year":"2"}'),
@@ -81,6 +85,23 @@ def test_eligibility_and_capacity_safeguards(hostel):
     allocate(conn, 10, 1, beds[1], "admin@example.com", ADMIN)
     with pytest.raises(HostelAllocationError, match="lower than current occupancy"):
         update_room(conn, 10, room, {"capacity": 1}, ADMIN)
+
+
+def test_inactive_students_are_hidden_and_cannot_be_allocated(hostel):
+    conn, _building, _floor, _room, beds = hostel
+    conn.execute(
+        """UPDATE faces
+           SET student_status='graduated', hostel_status='left_hostel', login_enabled=0
+           WHERE id=1"""
+    )
+    conn.commit()
+
+    state = get_state(conn, 10, ADMIN)
+
+    assert [resident["id"] for resident in state["residents"]] == [2]
+    with pytest.raises(HostelAllocationError, match="Only active students") as exc:
+        allocate(conn, 10, 1, beds[0], "admin@example.com", ADMIN)
+    assert exc.value.code == "STUDENT_NOT_ACTIVE"
 
 
 def test_unavailability_cannot_be_silently_replaced_by_reservation(hostel):
