@@ -453,6 +453,23 @@ def _parent_phone(c, vendor_id, person_id, custom):
         return None
 
 
+def _is_current_active_hostel_resident(c, vendor_id, person_id):
+    """Re-check lifecycle immediately before a parent delivery is claimed."""
+    c.execute("""
+        SELECT student_status, hostel_status, login_enabled
+        FROM faces
+        WHERE vendor_id = ? AND id = ?
+    """, (vendor_id, person_id))
+    row = c.fetchone()
+    if not row:
+        return False
+    return is_active_hostel_resident(
+        row[0] if not hasattr(row, "keys") else row["student_status"],
+        row[1] if not hasattr(row, "keys") else row["hostel_status"],
+        row[2] if not hasattr(row, "keys") else row["login_enabled"],
+    )
+
+
 def process_due_alerts(now_utc=None, connection_factory=None, sender=None):
     """Process all currently due alert stages and return operational counters."""
     if connection_factory is None:
@@ -581,6 +598,14 @@ def process_due_alerts(now_utc=None, connection_factory=None, sender=None):
 
                 if parent_due:
                     parent_phone = _valid_phone(_parent_phone(c, vendor_id, person["id"], person["custom"]))
+                    if not _is_current_active_hostel_resident(c, vendor_id, person["id"]):
+                        logger.info(
+                            "Parent hostel alert skipped after resident became inactive vendor=%s person=%s",
+                            vendor_id,
+                            person["id"],
+                        )
+                        stats["skipped"] += 1
+                        continue
                     if _claim_delivery(c, vendor_id, person["id"], alert_date, parent_alert_type, parent_phone):
                         if parent_phone:
                             result = sender(

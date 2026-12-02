@@ -123,6 +123,43 @@ def test_inactive_students_are_excluded_from_alerts_and_summary(tmp_path):
     assert "Former Hostel Resident" not in summary
 
 
+def test_parent_alert_is_cancelled_if_resident_becomes_inactive_before_delivery(tmp_path, monkeypatch):
+    factory = _database(tmp_path)
+    save_settings(1, {
+        "enabled": True,
+        "owner_phone": "9000000099",
+        "cutoff_time": "19:00",
+        "escalation_minutes": 60,
+        "timezone": "Asia/Kolkata",
+        "owner_summary_enabled": True,
+    }, connection_factory=factory)
+    sent = []
+
+    import services.hostel_alert_service as alerts
+    original_parent_phone = alerts._parent_phone
+
+    def deactivate_before_parent_delivery(cursor, vendor_id, person_id, custom):
+        if person_id == 1:
+            cursor.execute(
+                """UPDATE faces
+                   SET student_status = 'graduated', hostel_status = 'left_hostel', login_enabled = 0
+                   WHERE vendor_id = ? AND id = ?""",
+                (vendor_id, person_id),
+            )
+        return original_parent_phone(cursor, vendor_id, person_id, custom)
+
+    monkeypatch.setattr(alerts, "_parent_phone", deactivate_before_parent_delivery)
+    result = process_due_alerts(
+        datetime(2026, 9, 21, 14, 31, tzinfo=timezone.utc),
+        connection_factory=factory,
+        sender=lambda vendor_id, phone, message: sent.append((phone, message)) or {"success": True},
+    )
+
+    assert result["sent"] == 1
+    assert result["skipped"] == 1
+    assert [phone for phone, _message in sent] == ["9000000001"]
+
+
 def test_qr_connected_number_defaults_hostel_administrator_recipient(tmp_path):
     factory = _database(tmp_path)
     saved = save_settings(1, {

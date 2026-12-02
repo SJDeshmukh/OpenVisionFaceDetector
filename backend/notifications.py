@@ -4,6 +4,8 @@ import threading
 import logging
 import time
 
+from services.student_lifecycle_service import is_active_hostel_resident
+
 logger = logging.getLogger("notifications")
 
 # --- FCM v1 (firebase-admin SDK) ---
@@ -278,6 +280,28 @@ def notify_parent_async(
             c = conn.cursor()
             is_pg = getattr(conn, "_is_pg", False)
             ph = "%s" if is_pg else "?"
+
+            # A notification may wait in the broker while the resident is
+            # graduated, suspended, or moved out. Re-check at delivery time so
+            # stale queued work can never notify a former resident's parent.
+            c.execute(f"""
+                SELECT student_status, hostel_status, login_enabled
+                FROM faces
+                WHERE id = {ph} AND vendor_id = {ph}
+            """, (person_id, vendor_id))
+            lifecycle = c.fetchone()
+            if not lifecycle or not is_active_hostel_resident(
+                lifecycle[0], lifecycle[1], lifecycle[2]
+            ):
+                conn.close()
+                outcome["skipped"] = True
+                outcome["reason"] = "Student is not active"
+                logger.info(
+                    "Parent notification skipped for inactive resident vendor=%s person=%s",
+                    vendor_id,
+                    person_id,
+                )
+                return
 
             # Find parents linked to this student
             c.execute(f"""
