@@ -3,27 +3,22 @@ const qrcode = require('qrcode');
 const pino = require('pino');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { MessageRetryStore, RetryCounterCache } = require('./message_retry_store');
-const { applyLegacyMacOSPlatform } = require('./baileys_compat');
 
-const baileys = require('@whiskeysockets/baileys');
-const legacyPlatformPatched = applyLegacyMacOSPlatform(baileys);
-const makeWASocket = baileys.default || baileys;
-const { useMultiFileAuthState, DisconnectReason, makeCacheableSignalKeyStore, proto, Browsers } = baileys;
-
-if (legacyPlatformPatched) {
-  console.log('[Compatibility] Baileys registration platform set to MACOS to prevent QR handshake 405 errors');
-}
+let makeWASocket;
+let useMultiFileAuthState;
+let DisconnectReason;
+let makeCacheableSignalKeyStore;
+let proto;
+let Browsers;
 
 const app = express();
 app.use(express.json({ limit: '32kb' }));
 
 const PORT = parseInt(process.env.SERVER_PORT || '8080', 10);
-const API_KEYS = new Set([
-  process.env.AUTHENTICATION_API_KEY,
-  'tapinx_evolution_secret_key',
-  'YOUR_SECURE_GLOBAL_API_KEY_2026'
-].filter(Boolean));
+const SERVER_HOST = String(process.env.SERVER_HOST || '127.0.0.1').trim();
+const API_KEY = String(process.env.AUTHENTICATION_API_KEY || '').trim();
 
 const configuredSessionsDir = String(process.env.WHATSAPP_SESSIONS_DIR || '').trim();
 if (configuredSessionsDir && !path.isAbsolute(configuredSessionsDir)) {
@@ -46,16 +41,17 @@ function boundedInteger(value, fallback, minimum, maximum) {
 
 const RETRY_STORE_MAX_MESSAGES = boundedInteger(
   process.env.WHATSAPP_RETRY_STORE_MAX_MESSAGES,
-  250,
+  2000,
   1,
-  2000
+  10_000
 );
 const RETRY_STORE_TTL_MS = boundedInteger(
   process.env.WHATSAPP_RETRY_STORE_TTL_MS,
-  6 * 60 * 60 * 1000,
+  7 * 24 * 60 * 60 * 1000,
   60_000,
-  7 * 24 * 60 * 60 * 1000
+  30 * 24 * 60 * 60 * 1000
 );
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9_.:-]{8,128}$/;
 
 function isValidInstanceName(instanceName) {
   return typeof instanceName === 'string' && INSTANCE_NAME_PATTERN.test(instanceName);
@@ -110,16 +106,27 @@ function secureSessionPath(instanceName) {
 // Map avoids treating tenant-controlled instance names as object properties.
 const instances = new Map();
 
+function isLoopbackAddress(ip) {
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
+function validApiKey(candidate) {
+  if (!API_KEY || typeof candidate !== 'string') return false;
+  const provided = Buffer.from(candidate);
+  const expected = Buffer.from(API_KEY);
+  return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+}
+
 // Auth middleware
 app.use((req, res, next) => {
   if (req.path === '/' || req.path === '/health') return next();
-  const key = req.headers['apikey'] || req.query.apikey;
-  if (key && (API_KEYS.has(key) || key === process.env.AUTHENTICATION_API_KEY)) {
+  const key = req.headers['apikey'];
+  if (validApiKey(key)) {
     return next();
   }
   // Also allow requests originating from loopback / localhost
   const ip = req.socket.remoteAddress || '';
-  if (ip.includes('127.0.0.1') || ip.includes('::1') || ip.includes('::ffff:127.0.0.1')) {
+  if (isLoopbackAddress(ip)) {
     return next();
   }
   return res.status(401).json({ error: 'Unauthorized: invalid apikey' });
@@ -147,6 +154,7 @@ async function getOrCreateInstance(instanceName) {
     retryCounterCache: new RetryCounterCache(),
     connectPromise: null,
     reconnectTimer: null,
+    sendOperations: new Map(),
     generation: 0,
     stopped: false,
     credentialWriteQueue: Promise.resolve()
@@ -184,6 +192,11 @@ async function connectSocket(instanceName) {
         browser: Browsers?.macOS ? Browsers.macOS('Desktop') : ['Mac OS', 'Desktop', '10.15.7'],
         msgRetryCounterCache: inst.retryCounterCache,
         maxMsgRetryCount: 5,
+        enableAutoSessionRecreation: true,
+        enableRecentMessageCache: true,
+        syncFullHistory: false,
+        shouldSyncHistoryMessage: () => false,
+        markOnlineOnConnect: false,
         getMessage: async (key) => {
           const message = await inst.retryStore.getMessage(key);
           if (!message) {
@@ -215,6 +228,25 @@ async function connectSocket(instanceName) {
           await inst.credentialWriteQueue;
         } catch (saveError) {
           console.error(`[${instanceName}] Failed to persist WhatsApp credentials:`, saveError);
+        }
+      });
+
+      sock.ev.on('messages.update', async (updates) => {
+        if (generation !== inst.generation || inst.stopped) return;
+        for (const { key, update } of updates || []) {
+          if (typeof update?.status !== 'number') continue;
+          const status = messageStatusLabel(update.status);
+          const error = update.status === proto.WebMessageInfo.Status.ERROR
+            ? String(update.messageStubParameters?.[0] || 'WhatsApp rejected the message')
+            : '';
+          try {
+            const changed = await inst.retryStore.markStatus(key, update.status, status, error);
+            if (changed && update.status === proto.WebMessageInfo.Status.ERROR) {
+              console.error(`[${instanceName}] WhatsApp reported failed delivery for message ${key?.id || 'unknown'}: ${error}`);
+            }
+          } catch (statusError) {
+            console.error(`[${instanceName}] Failed to persist delivery status:`, statusError);
+          }
         }
       });
 
@@ -281,6 +313,17 @@ async function connectSocket(instanceName) {
   } finally {
     if (inst.connectPromise === connectOperation) inst.connectPromise = null;
   }
+}
+
+function messageStatusLabel(statusCode) {
+  const statuses = proto?.WebMessageInfo?.Status;
+  if (statusCode === statuses?.ERROR) return 'failed';
+  if (statusCode === statuses?.PENDING) return 'accepted';
+  if (statusCode === statuses?.SERVER_ACK) return 'server_acknowledged';
+  if (statusCode === statuses?.DELIVERY_ACK) return 'delivered';
+  if (statusCode === statuses?.READ) return 'read';
+  if (statusCode === statuses?.PLAYED) return 'played';
+  return 'unknown';
 }
 
 function scheduleReconnect(instanceName, generation) {
@@ -409,7 +452,7 @@ app.get('/instance/fetchInstances', async (req, res) => {
 // 5. Send Text Message
 app.post('/message/sendText/:instanceName', async (req, res) => {
   const { instanceName } = req.params;
-  const { number, text } = req.body;
+  const { number, text, requestId } = req.body;
 
   if (!isValidInstanceName(instanceName)) {
     return res.status(400).json({ error: 'Invalid instance name' });
@@ -421,10 +464,13 @@ app.post('/message/sendText/:instanceName', async (req, res) => {
   if (text.length > 4096) {
     return res.status(400).json({ error: 'text exceeds the 4096 character limit' });
   }
+  if (requestId && !REQUEST_ID_PATTERN.test(String(requestId))) {
+    return res.status(400).json({ error: 'requestId must be 8-128 safe characters' });
+  }
 
   const inst = instances.get(instanceName);
   if (!inst || inst.state !== 'open' || !inst.sock) {
-    return res.status(400).json({ error: 'Instance is not connected' });
+    return res.status(503).json({ success: false, error: 'Instance is not connected' });
   }
 
   const cleanNum = String(number).replace(/\D/g, '');
@@ -432,25 +478,69 @@ app.post('/message/sendText/:instanceName', async (req, res) => {
     return res.status(400).json({ error: 'Invalid WhatsApp phone number' });
   }
   const jid = `${cleanNum}@s.whatsapp.net`;
+  const normalizedRequestId = String(requestId || '').trim();
 
   try {
-    const result = await inst.sock.sendMessage(jid, { text });
-    if (result?.key?.id && result?.message) {
-      try {
-        await inst.retryStore.remember(result.key, result.message);
-      } catch (storeError) {
-        console.error(`[${instanceName}] Failed to persist message for retry:`, storeError);
+    const existing = normalizedRequestId
+      ? inst.retryStore.getByRequestId(normalizedRequestId)
+      : null;
+    if (existing) {
+      return res.json({
+        success: true,
+        status: 'SUCCESS',
+        duplicate: true,
+        messageId: existing.messageId,
+        requestId: existing.requestId,
+        deliveryStatus: existing.status,
+        statusCode: existing.statusCode,
+        error: existing.error,
+        savedAt: existing.savedAt,
+        updatedAt: existing.updatedAt
+      });
+    }
+
+    let operation = normalizedRequestId ? inst.sendOperations.get(normalizedRequestId) : null;
+    if (!operation) {
+      operation = (async () => {
+        const result = await inst.sock.sendMessage(jid, { text });
+        if (!result?.key?.id || !result?.message) {
+          throw new Error('WhatsApp did not return a message identifier');
+        }
+        await inst.retryStore.remember(result.key, result.message, {
+          requestId: normalizedRequestId
+        });
+        console.log(`[${instanceName}] WhatsApp accepted text message ${result.key.id}`);
+        return {
+          success: true,
+          status: 'SUCCESS',
+          messageId: result.key.id,
+          deliveryStatus: 'accepted'
+        };
+      })();
+      if (normalizedRequestId) inst.sendOperations.set(normalizedRequestId, operation);
+    }
+
+    try {
+      return res.json(await operation);
+    } finally {
+      if (normalizedRequestId && inst.sendOperations.get(normalizedRequestId) === operation) {
+        inst.sendOperations.delete(normalizedRequestId);
       }
     }
-    console.log(`[${instanceName}] Sent WhatsApp text to ${cleanNum}`);
-    res.json({
-      status: 'SUCCESS',
-      messageId: result?.key?.id || null
-    });
   } catch (err) {
     console.error(`[${instanceName}] Failed to send WhatsApp message:`, err);
-    res.status(500).json({ error: err.message });
+    res.status(502).json({ success: false, error: 'WhatsApp did not accept the message' });
   }
+});
+
+app.get('/message/status/:instanceName/:messageId', (req, res) => {
+  const { instanceName, messageId } = req.params;
+  if (!isValidInstanceName(instanceName) || !/^[A-Za-z0-9_-]{8,160}$/.test(messageId)) {
+    return res.status(400).json({ error: 'Invalid instance or message identifier' });
+  }
+  const status = instances.get(instanceName)?.retryStore.getStatus(messageId);
+  if (!status) return res.status(404).json({ error: 'Message status is unavailable' });
+  return res.json({ success: true, ...status });
 });
 
 // 6. Logout / Disconnect
@@ -484,35 +574,59 @@ app.delete('/instance/logout/:instanceName', async (req, res) => {
   res.json({ status: 'SUCCESS' });
 });
 
-// Auto-restore any existing sessions on boot
-fs.readdir(SESSIONS_DIR, (err, files) => {
-  if (!err && files) {
-    for (const file of files) {
-      if (!isValidInstanceName(file)) {
-        console.warn(`[Startup] Skipping invalid session directory name: ${file}`);
-        continue;
-      }
-      const p = path.join(SESSIONS_DIR, file);
-      try {
-        const sessionStat = fs.lstatSync(p);
-        if (sessionStat.isDirectory() && !sessionStat.isSymbolicLink()) {
-          console.log(`[Startup] Restoring session for instance: ${file}`);
-          getOrCreateInstance(file).catch((restoreError) => {
-            console.error(`[Startup] Failed to restore session ${file}:`, restoreError);
-          });
+function restoreExistingSessions() {
+  fs.readdir(SESSIONS_DIR, (err, files) => {
+    if (!err && files) {
+      for (const file of files) {
+        if (!isValidInstanceName(file)) {
+          console.warn(`[Startup] Skipping invalid session directory name: ${file}`);
+          continue;
         }
-      } catch (restoreError) {
-        console.error(`[Startup] Failed to inspect session ${file}:`, restoreError);
+        const p = path.join(SESSIONS_DIR, file);
+        try {
+          const sessionStat = fs.lstatSync(p);
+          if (sessionStat.isDirectory() && !sessionStat.isSymbolicLink()) {
+            console.log(`[Startup] Restoring session for instance: ${file}`);
+            getOrCreateInstance(file).catch((restoreError) => {
+              console.error(`[Startup] Failed to restore session ${file}:`, restoreError);
+            });
+          }
+        } catch (restoreError) {
+          console.error(`[Startup] Failed to inspect session ${file}:`, restoreError);
+        }
       }
     }
-  }
-});
+  });
+}
 
-app.listen(PORT, '0.0.0.0', () => {
+async function startGateway() {
+  const baileys = await import('@whiskeysockets/baileys');
+  makeWASocket = baileys.default;
+  ({
+    useMultiFileAuthState,
+    DisconnectReason,
+    makeCacheableSignalKeyStore,
+    proto,
+    Browsers
+  } = baileys);
+
+  const publiclyBound = !['127.0.0.1', '::1', 'localhost'].includes(SERVER_HOST);
+  if (publiclyBound && !API_KEY) {
+    throw new Error('AUTHENTICATION_API_KEY is required when SERVER_HOST is not loopback');
+  }
+
+  restoreExistingSessions();
+  app.listen(PORT, SERVER_HOST, () => {
   console.log(`=============================================`);
   console.log(`  TapInX WhatsApp Baileys Gateway Running   `);
-  console.log(`  Port: ${PORT}                             `);
+  console.log(`  Listen: ${SERVER_HOST}:${PORT}             `);
   console.log(`  No Docker, No DB, Native Node.js & PM2    `);
   console.log(`  Session storage: ${SESSIONS_DIR}          `);
   console.log(`=============================================`);
+  });
+}
+
+startGateway().catch((error) => {
+  console.error('[Startup] WhatsApp gateway failed:', error);
+  process.exitCode = 1;
 });

@@ -492,7 +492,8 @@ def process_due_alerts(now_utc=None, connection_factory=None, sender=None):
                 continue
             if FEATURE_NAME not in _features(setting.get("features")):
                 continue
-            if str(setting.get("whatsapp_status") or "").lower() != "connected":
+            from services.evolution_whatsapp_service import whatsapp_instance_is_connected
+            if not whatsapp_instance_is_connected(vendor_id, setting.get("whatsapp_status")):
                 logger.warning("Hostel alerts skipped for vendor %s: WhatsApp is disconnected", vendor_id)
                 stats["skipped"] += 1
                 continue
@@ -644,7 +645,8 @@ def process_leave_checkout_alert(vendor_id, person_id, timestamp=None, connectio
             return {"status": "skipped", "reason": "Vendor not active"}
         if FEATURE_NAME not in _features(setting.get("features")):
             return {"status": "skipped", "reason": "Feature not enabled"}
-        if str(setting.get("whatsapp_status") or "").lower() != "connected":
+        from services.evolution_whatsapp_service import whatsapp_instance_is_connected
+        if not whatsapp_instance_is_connected(vendor_id, setting.get("whatsapp_status")):
             return {"status": "skipped", "reason": "WhatsApp disconnected"}
 
         # 2. Check resident
@@ -740,13 +742,13 @@ def process_leave_checkout_alert(vendor_id, person_id, timestamp=None, connectio
 
 def trigger_leave_checkout_alert_async(vendor_id, person_id, timestamp=None):
     """Fire-and-forget background worker for leave checkout alert."""
-    import threading
     def worker():
         try:
             process_leave_checkout_alert(vendor_id, person_id, timestamp)
         except Exception as e:
             logger.error("Error in trigger_leave_checkout_alert_async: %s", e)
-    threading.Thread(target=worker, daemon=True).start()
+    from services.evolution_whatsapp_service import submit_whatsapp_job
+    submit_whatsapp_job(worker)
 
 
 def process_leave_return_alert(vendor_id, person_id, leave_id=None, timestamp=None, connection_factory=None, sender=None):
@@ -788,7 +790,8 @@ def process_leave_return_alert(vendor_id, person_id, leave_id=None, timestamp=No
             return {"status": "skipped", "reason": "Vendor not active"}
         if FEATURE_NAME not in _features(setting.get("features")):
             return {"status": "skipped", "reason": "Feature not enabled"}
-        if str(setting.get("whatsapp_status") or "").lower() != "connected":
+        from services.evolution_whatsapp_service import whatsapp_instance_is_connected
+        if not whatsapp_instance_is_connected(vendor_id, setting.get("whatsapp_status")):
             return {"status": "skipped", "reason": "WhatsApp disconnected"}
 
         # 2. Check resident
@@ -881,13 +884,13 @@ def process_leave_return_alert(vendor_id, person_id, leave_id=None, timestamp=No
 
 def trigger_leave_return_alert_async(vendor_id, person_id, leave_id=None, timestamp=None):
     """Fire-and-forget background worker for leave return alert."""
-    import threading
     def worker():
         try:
             process_leave_return_alert(vendor_id, person_id, leave_id=leave_id, timestamp=timestamp)
         except Exception as e:
             logger.error("Error in trigger_leave_return_alert_async: %s", e)
-    threading.Thread(target=worker, daemon=True).start()
+    from services.evolution_whatsapp_service import submit_whatsapp_job
+    submit_whatsapp_job(worker)
 
 
 def recent_deliveries(vendor_id, limit=100, connection_factory=None):

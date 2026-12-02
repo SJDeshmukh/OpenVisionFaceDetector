@@ -2,22 +2,43 @@ import os
 import re
 import json
 import logging
-import threading
+import time
+import uuid
 import requests
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from urllib.parse import urlencode, urlparse, urlunparse
 
 logger = logging.getLogger("evolution_whatsapp")
 
 EVOLUTION_API_URL = os.environ.get("EVOLUTION_API_URL", "http://localhost:8080").rstrip("/")
-EVOLUTION_API_KEY = os.environ.get("EVOLUTION_API_KEY", "tapinx_evolution_secret_key")
+EVOLUTION_API_KEY = os.environ.get("EVOLUTION_API_KEY", "").strip()
+
+try:
+    _configured_workers = int(os.environ.get("WHATSAPP_NOTIFICATION_WORKERS", "4"))
+except (TypeError, ValueError):
+    _configured_workers = 4
+WHATSAPP_NOTIFICATION_WORKERS = max(1, min(_configured_workers, 12))
+_NOTIFICATION_EXECUTOR = ThreadPoolExecutor(
+    max_workers=WHATSAPP_NOTIFICATION_WORKERS,
+    thread_name_prefix="whatsapp-notify",
+)
 
 
 def _headers():
-    return {
-        "apikey": EVOLUTION_API_KEY,
-        "Content-Type": "application/json"
-    }
+    headers = {"Content-Type": "application/json"}
+    if EVOLUTION_API_KEY:
+        headers["apikey"] = EVOLUTION_API_KEY
+    return headers
+
+
+def submit_whatsapp_job(worker):
+    """Use a bounded worker pool instead of spawning one thread per event."""
+    try:
+        return _NOTIFICATION_EXECUTOR.submit(worker)
+    except RuntimeError:
+        logger.exception("WhatsApp notification worker pool is unavailable")
+        return None
 
 
 def get_instance_name(vendor_id):
@@ -193,7 +214,12 @@ def sync_connection_state(vendor_id):
                     if f_res.status_code == 200:
                         inst_list = f_res.json()
                         inst_data = inst_list[0] if isinstance(inst_list, list) and len(inst_list) > 0 else (inst_list.get("instance", {}) if isinstance(inst_list, dict) else {})
-                        owner_jid = inst_data.get("owner") or inst_data.get("number") or ""
+                        owner_jid = (
+                            inst_data.get("ownerJid")
+                            or inst_data.get("owner")
+                            or inst_data.get("number")
+                            or ""
+                        )
                         if owner_jid:
                             detected_number = owner_jid.split("@")[0]
                             updates["phone_number"] = detected_number
@@ -228,8 +254,32 @@ def disconnect_instance(vendor_id):
     return {"success": True, "message": "WhatsApp instance disconnected"}
 
 
+def whatsapp_instance_is_connected(vendor_id, cached_status=None):
+    """Refresh a stale disconnected flag from the live local gateway."""
+    if str(cached_status or "").strip().lower() == "connected":
+        return True
+
+    instance_name = get_instance_name(vendor_id)
+    url = f"{EVOLUTION_API_URL}/instance/connectionState/{instance_name}"
+    try:
+        res = requests.get(url, headers=_headers(), timeout=(2, 3))
+        if res.status_code != 200:
+            return False
+        live_state = str(res.json().get("instance", {}).get("state") or "").lower()
+        if live_state != "open":
+            return False
+        update_settings(vendor_id, {
+            "status": "connected",
+            "last_connected_at": datetime.now(timezone.utc).replace(tzinfo=None),
+        })
+        logger.info("Refreshed stale WhatsApp connection state for vendor %s", vendor_id)
+        return True
+    except (requests.RequestException, ValueError, TypeError):
+        return False
+
+
 def send_whatsapp_text(vendor_id, to_phone, message_text):
-    """Dispatches a text message via Evolution API."""
+    """Dispatch a text message with bounded, idempotent transport retries."""
     clean_phone = clean_phone_number(to_phone)
     if not clean_phone:
         logger.warning(f"Cannot send WhatsApp: invalid phone {to_phone}")
@@ -239,15 +289,80 @@ def send_whatsapp_text(vendor_id, to_phone, message_text):
     url = f"{EVOLUTION_API_URL}/message/sendText/{instance_name}"
     payload = {
         "number": clean_phone,
-        "text": message_text
+        "text": message_text,
+        # Reusing this ID across HTTP retries lets the gateway return the
+        # original message instead of sending a duplicate when a response is
+        # lost after WhatsApp already accepted it.
+        "requestId": uuid.uuid4().hex,
     }
-    try:
-        res = requests.post(url, json=payload, headers=_headers(), timeout=10)
-        logger.info(f"Evolution API message dispatch to {clean_phone}: {res.status_code}")
-        return res.json()
-    except Exception as e:
-        logger.error(f"Error sending WhatsApp message: {e}")
-        return {"success": False, "error": str(e)}
+    masked_phone = f"***{clean_phone[-4:]}"
+    retry_delays = (0, 1, 3)
+
+    for attempt, delay_seconds in enumerate(retry_delays, start=1):
+        if delay_seconds:
+            time.sleep(delay_seconds)
+        try:
+            res = requests.post(
+                url,
+                json=payload,
+                headers=_headers(),
+                timeout=(3.05, 12),
+            )
+            try:
+                data = res.json()
+            except ValueError:
+                data = {}
+
+            accepted = (
+                200 <= res.status_code < 300
+                and isinstance(data, dict)
+                and data.get("success") is True
+                and bool(data.get("messageId"))
+            )
+            if accepted:
+                logger.info(
+                    "WhatsApp gateway accepted message %s to %s (HTTP %s, attempt %s)",
+                    data.get("messageId"), masked_phone, res.status_code, attempt,
+                )
+                return data
+
+            retryable = res.status_code == 429 or res.status_code >= 500
+            gateway_error = data.get("error") if isinstance(data, dict) else None
+            if retryable and attempt < len(retry_delays):
+                logger.warning(
+                    "WhatsApp dispatch to %s temporarily failed (HTTP %s, attempt %s); retrying",
+                    masked_phone, res.status_code, attempt,
+                )
+                continue
+
+            logger.error(
+                "WhatsApp gateway rejected dispatch to %s (HTTP %s): %s",
+                masked_phone, res.status_code, gateway_error or "invalid gateway response",
+            )
+            return {
+                "success": False,
+                "error": gateway_error or f"WhatsApp gateway returned HTTP {res.status_code}",
+                "http_status": res.status_code,
+                "requestId": payload["requestId"],
+            }
+        except requests.RequestException as exc:
+            if attempt < len(retry_delays):
+                logger.warning(
+                    "WhatsApp gateway request to %s failed on attempt %s; retrying: %s",
+                    masked_phone, attempt, exc.__class__.__name__,
+                )
+                continue
+            logger.error(
+                "WhatsApp gateway unavailable for %s after %s attempts: %s",
+                masked_phone, attempt, exc.__class__.__name__,
+            )
+            return {
+                "success": False,
+                "error": "WhatsApp gateway is unavailable",
+                "requestId": payload["requestId"],
+            }
+
+    return {"success": False, "error": "WhatsApp dispatch failed"}
 
 
 def _message_field(value, default="", max_length=180):
@@ -346,7 +461,7 @@ def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update
     settings = get_or_create_settings(vendor_id)
     if not settings or not settings.get("auto_leave_alerts"):
         return {"status": "skipped", "reason": "Automatic leave alerts are disabled"}
-    if settings.get("status") != "connected":
+    if not whatsapp_instance_is_connected(vendor_id, settings.get("status")):
         return {"status": "skipped", "reason": "WhatsApp is disconnected"}
 
     conn = get_db()
@@ -480,7 +595,11 @@ def notify_punch_event_async(vendor_id, person_id, punch_type, timestamp, is_lat
                 return
 
             settings = get_or_create_settings(vendor_id)
-            if not settings or not settings.get('auto_punch_alerts') or settings.get('status') != 'connected':
+            if (
+                not settings
+                or not settings.get('auto_punch_alerts')
+                or not whatsapp_instance_is_connected(vendor_id, settings.get('status'))
+            ):
                 return
 
             conn = get_db()
@@ -550,7 +669,7 @@ def notify_punch_event_async(vendor_id, person_id, punch_type, timestamp, is_lat
         except Exception as e:
             logger.error(f"Error in notify_punch_event_async worker: {e}", exc_info=True)
 
-    threading.Thread(target=worker, daemon=True).start()
+    submit_whatsapp_job(worker)
 
 
 def notify_leave_event_async(vendor_id, leave_request_id, status_update):
@@ -561,7 +680,7 @@ def notify_leave_event_async(vendor_id, leave_request_id, status_update):
         except Exception as e:
             logger.error(f"Error in notify_leave_event_async worker: {e}", exc_info=True)
 
-    threading.Thread(target=worker, daemon=True).start()
+    submit_whatsapp_job(worker)
 
 
 def notify_advance_event_async(vendor_id, advance_id, status_update):
@@ -573,7 +692,11 @@ def notify_advance_event_async(vendor_id, advance_id, status_update):
                 return
 
             settings = get_or_create_settings(vendor_id)
-            if not settings or not settings.get('auto_advance_alerts') or settings.get('status') != 'connected':
+            if (
+                not settings
+                or not settings.get('auto_advance_alerts')
+                or not whatsapp_instance_is_connected(vendor_id, settings.get('status'))
+            ):
                 return
 
             conn = get_db()
@@ -613,4 +736,4 @@ def notify_advance_event_async(vendor_id, advance_id, status_update):
         except Exception as e:
             logger.error(f"Error in notify_advance_event_async worker: {e}", exc_info=True)
 
-    threading.Thread(target=worker, daemon=True).start()
+    submit_whatsapp_job(worker)

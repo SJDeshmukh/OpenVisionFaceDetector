@@ -128,7 +128,8 @@ def send_test_message():
         "_Sent from TapInX WhatsApp Gateway._"
     )
     result = send_whatsapp_text(vendor_id, target_phone, msg)
-    return jsonify({"success": True, "result": result})
+    success = bool(result and result.get("success") is True and result.get("messageId"))
+    return jsonify({"success": success, "result": result}), (200 if success else 502)
 
 
 @whatsapp_bp.route("/api/admin/whatsapp/overview", methods=["GET"])

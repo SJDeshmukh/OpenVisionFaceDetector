@@ -33,7 +33,7 @@ test('persists and reloads an outgoing message for Baileys retry', async (t) => 
   assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
 });
 
-test('does not return a message to a different recipient JID', async (t) => {
+test('returns a message by stable ID when WhatsApp changes PN/LID addressing', async (t) => {
   const { store } = createStore(t);
   await store.remember(
     { id: 'message-2', remoteJid: '919000000002@s.whatsapp.net' },
@@ -42,9 +42,27 @@ test('does not return a message to a different recipient JID', async (t) => {
 
   const result = await store.getMessage({
     id: 'message-2',
-    remoteJid: '919999999999@s.whatsapp.net'
+    remoteJid: '1234567890@lid'
   });
-  assert.equal(result, undefined);
+  assert.deepEqual(result, { conversation: 'Private message' });
+});
+
+test('persists idempotency and delivery status metadata', async (t) => {
+  const { filePath, store } = createStore(t);
+  const key = { id: 'message-status', remoteJid: '919000000002@s.whatsapp.net' };
+  await store.remember(key, { conversation: 'Status test' }, { requestId: 'request-1' });
+  await store.markStatus(key, 3, 'delivered');
+
+  const reloaded = new MessageRetryStore({ filePath, ...codec });
+  assert.deepEqual(reloaded.getByRequestId('request-1'), {
+    messageId: 'message-status',
+    requestId: 'request-1',
+    status: 'delivered',
+    statusCode: 3,
+    error: null,
+    savedAt: reloaded.getStatus('message-status').savedAt,
+    updatedAt: reloaded.getStatus('message-status').updatedAt
+  });
 });
 
 test('keeps only the configured number of newest messages', async (t) => {

@@ -11,6 +11,15 @@ if str(BACKEND) not in sys.path:
 from services import evolution_whatsapp_service as whatsapp
 
 
+class _GatewayResponse:
+    def __init__(self, status_code, payload):
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+
 def _connection_factory(path):
     def connect():
         conn = sqlite3.connect(path)
@@ -203,3 +212,67 @@ def test_cancellation_decisions_alert_the_student(tmp_path, monkeypatch):
     assert "leave has been cancelled" in sent[0][2]
     assert "Leave Cancellation Rejected" in sent[1][2]
     assert "original leave remains active" in sent[1][2]
+
+
+def test_transport_retry_reuses_idempotency_key(monkeypatch):
+    calls = []
+    sleeps = []
+
+    def fake_post(_url, json, headers, timeout):
+        calls.append({"json": dict(json), "headers": headers, "timeout": timeout})
+        if len(calls) == 1:
+            raise whatsapp.requests.ConnectionError("response lost")
+        return _GatewayResponse(200, {
+            "success": True,
+            "status": "SUCCESS",
+            "messageId": "message-123",
+            "deliveryStatus": "accepted",
+        })
+
+    monkeypatch.setattr(whatsapp.requests, "post", fake_post)
+    monkeypatch.setattr(whatsapp.time, "sleep", sleeps.append)
+    monkeypatch.setattr(whatsapp.uuid, "uuid4", lambda: SimpleNamespace(hex="fixed-request-id"))
+
+    result = whatsapp.send_whatsapp_text(7, "9000000002", "Leave alert")
+
+    assert result["success"] is True
+    assert result["messageId"] == "message-123"
+    assert len(calls) == 2
+    assert calls[0]["json"]["requestId"] == calls[1]["json"]["requestId"] == "fixed-request-id"
+    assert sleeps == [1]
+
+
+def test_transport_does_not_report_gateway_rejection_as_sent(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        whatsapp.requests,
+        "post",
+        lambda *_args, **_kwargs: calls.append(1) or _GatewayResponse(
+            400, {"success": False, "error": "Invalid WhatsApp phone number"}
+        ),
+    )
+    monkeypatch.setattr(whatsapp.time, "sleep", lambda _seconds: None)
+
+    result = whatsapp.send_whatsapp_text(7, "9000000002", "Leave alert")
+
+    assert result["success"] is False
+    assert result["http_status"] == 400
+    assert len(calls) == 1
+
+
+def test_stale_disconnected_flag_is_refreshed_from_live_gateway(monkeypatch):
+    updates = []
+    monkeypatch.setattr(
+        whatsapp.requests,
+        "get",
+        lambda *_args, **_kwargs: _GatewayResponse(200, {"instance": {"state": "open"}}),
+    )
+    monkeypatch.setattr(
+        whatsapp,
+        "update_settings",
+        lambda vendor_id, values: updates.append((vendor_id, values)) or True,
+    )
+
+    assert whatsapp.whatsapp_instance_is_connected(7, "disconnected") is True
+    assert updates[0][0] == 7
+    assert updates[0][1]["status"] == "connected"
