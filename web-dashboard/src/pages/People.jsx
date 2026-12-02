@@ -106,6 +106,22 @@ const peopleCachePayload = (people) => people.map((person) => {
   return cached;
 });
 
+const lifecycleStatusFor = (person) => {
+  const studentStatus = String(person?.student_status || 'active').trim().toLowerCase();
+  const hostelStatus = String(person?.hostel_status || '').trim().toLowerCase();
+
+  // Academic lifecycle states take precedence. Graduating or leaving college
+  // also ends hostel residency, but those people still belong in their more
+  // specific archive tab rather than being counted as "Left Hostel".
+  if (['graduated', 'left_college', 'suspended'].includes(studentStatus)) {
+    return studentStatus;
+  }
+  if (studentStatus === 'left_hostel' || hostelStatus === 'left_hostel') {
+    return 'left_hostel';
+  }
+  return 'active';
+};
+
 const personImageSource = (person) => {
   if (person.image_url) return person.image_url;
   if (!person.face_image) return null;
@@ -434,35 +450,13 @@ const People = () => {
     if (!isHostel) return { all: users.length, active: users.length, graduated: 0, left_college: 0, left_hostel: 0, suspended: 0 };
     const counts = { all: users.length, active: 0, graduated: 0, left_college: 0, left_hostel: 0, suspended: 0 };
     users.forEach(u => {
-      const s = (u.student_status || 'active').toLowerCase();
-      const h = (u.hostel_status || '').toLowerCase();
-      if (h === 'left_hostel' || s === 'left_hostel') {
-        counts.left_hostel++;
-      }
-      if (counts[s] !== undefined && s !== 'left_hostel') {
-        counts[s]++;
-      } else if (s === 'active') {
-        counts.active++;
-      }
+      counts[lifecycleStatusFor(u)]++;
     });
     return counts;
   }, [users, isHostel]);
 
   const StatusBadge = ({ person }) => {
-    const status = (person?.student_status || 'active').toLowerCase();
-    const hostelStatus = (person?.hostel_status || '').toLowerCase();
-    
-    if (hostelStatus === 'left_hostel' && isHostel) {
-      return (
-        <div>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
-            <Home size={12} />
-            Left Hostel
-          </span>
-          {person.exit_date && <div className="text-[10px] text-slate-400 mt-0.5 font-medium">Eff: {person.exit_date}</div>}
-        </div>
-      );
-    }
+    const status = lifecycleStatusFor(person);
 
     switch (status) {
       case 'graduated':
@@ -608,20 +602,17 @@ const People = () => {
 
   const fetchUsers = async () => {
     try {
-      // Faculty uses /persons which filters to their assigned classes server-side
-      const isFaculty = user?.role === 'faculty';
-      const response = isFaculty
-        ? await axios.get(`${API_URL}/persons`, {
-            params: { person_type: 'student', include_images: false }
-          })
-        : await axios.get(`${API_URL}/sync/download`, {
-            params: {
-              limit: 200,
-              include_assets: false,
-              ...(schoolFlow ? { person_type: 'student' } : {})
-            }
-          });
-      const receivedFaces = isFaculty ? (response.data.persons || []) : (response.data.faces || []);
+      // Residents/People is the authoritative roster and must include archived
+      // lifecycle states. /sync/download intentionally contains active faces
+      // only and is reserved for recognition devices.
+      const response = await axios.get(`${API_URL}/persons`, {
+        params: {
+          include_images: false,
+          limit: 0,
+          ...(schoolFlow ? { person_type: 'student' } : {})
+        }
+      });
+      const receivedFaces = response.data.persons || [];
       const faces = schoolFlow
         ? receivedFaces.filter(face => (face.person_type || face.custom_data?.person_type || 'student') === 'student' && face.role !== 'faculty')
         : receivedFaces;
@@ -631,7 +622,7 @@ const People = () => {
       }));
       setUsers(normalizedFaces);
       setLoading(false);
-      if (!isFaculty) {
+      if (user?.role !== 'faculty') {
         // Face images and templates can make this synchronous browser write
         // several megabytes. Cache the list metadata used for the first paint;
         // the authoritative fetch fills recognition assets afterward.
@@ -1576,14 +1567,7 @@ const People = () => {
 
     // Filter by student lifecycle status (strictly for hostel vertical)
     if (isHostel && statusFilter !== 'all') {
-      result = result.filter(u => {
-        const s = (u.student_status || 'active').toLowerCase();
-        const h = (u.hostel_status || '').toLowerCase();
-        if (statusFilter === 'left_hostel') {
-          return h === 'left_hostel' || s === 'left_hostel';
-        }
-        return s === statusFilter;
-      });
+      result = result.filter(u => lifecycleStatusFor(u) === statusFilter);
     }
 
     // Filter by Department / Branch
