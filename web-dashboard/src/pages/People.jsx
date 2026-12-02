@@ -251,6 +251,7 @@ const People = () => {
     reason: ''
   });
   const [bulkStatusSubmitting, setBulkStatusSubmitting] = useState(false);
+  const [bulkDeleteSubmitting, setBulkDeleteSubmitting] = useState(false);
 
   // Column-level and Batch Filters
   const [selectedBatchFilter, setSelectedBatchFilter] = useState('all');
@@ -826,6 +827,64 @@ const People = () => {
         alert(msg);
       }
     }
+  };
+
+  const handleBulkDelete = async () => {
+    const personIds = Array.from(new Set(
+      selectedPersonIds
+        .map((id) => Number(id))
+        .filter((id) => Number.isSafeInteger(id) && id > 0)
+    ));
+    if (personIds.length === 0) return;
+
+    const confirmed = window.confirm(
+      `Permanently delete ${personIds.length} selected ${personIds.length === 1 ? personLabel.toLowerCase() : peopleLabel.toLowerCase()}? ` +
+      'Their face registration and linked operational records will be removed. This action cannot be undone.'
+    );
+    if (!confirmed) return;
+
+    setBulkDeleteSubmitting(true);
+    const deletedIds = [];
+    const failedIds = [];
+
+    // Delete sequentially because every deletion compacts the tenant's display
+    // IDs. Parallel requests could race while applying that compaction.
+    for (const personId of personIds) {
+      try {
+        const response = await axios.delete(`${API_URL}/sync/delete/id/${personId}`);
+        if (response.data?.status === 'success') {
+          deletedIds.push(personId);
+        } else {
+          failedIds.push(personId);
+        }
+      } catch (error) {
+        console.error(`Failed to delete person ${personId}:`, error);
+        failedIds.push(personId);
+      }
+    }
+
+    if (deletedIds.length > 0) {
+      const deletedSet = new Set(deletedIds.map(String));
+      updateUsersAndCache((current) => current.filter(
+        (person) => !deletedSet.has(String(person.id || person.person_id))
+      ));
+      addToast(
+        `${deletedIds.length} ${deletedIds.length === 1 ? personLabel.toLowerCase() : peopleLabel.toLowerCase()} deleted permanently.`,
+        'success'
+      );
+    }
+
+    setSelectedPersonIds(failedIds);
+    if (failedIds.length > 0) {
+      addToast(
+        `${failedIds.length} selected ${failedIds.length === 1 ? 'record could' : 'records could'} not be deleted. Please try again.`,
+        'error'
+      );
+    }
+
+    // Refresh once after the batch so server-assigned display IDs are applied.
+    await fetchUsers();
+    setBulkDeleteSubmitting(false);
   };
 
   const handleClearAll = async () => {
@@ -3727,7 +3786,8 @@ const People = () => {
             <button
               type="button"
               onClick={() => handleOpenBulkStatusModal('graduated')}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-indigo-900/50 cursor-pointer"
+              disabled={bulkDeleteSubmitting}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-indigo-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <GraduationCap size={15} />
               <span>Mark as Graduated</span>
@@ -3736,7 +3796,8 @@ const People = () => {
             <button
               type="button"
               onClick={() => handleOpenBulkStatusModal('left_college')}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-orange-900/50 cursor-pointer"
+              disabled={bulkDeleteSubmitting}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-orange-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <LogOut size={15} />
               <span>Mark Left College</span>
@@ -3746,7 +3807,8 @@ const People = () => {
               <button
                 type="button"
                 onClick={() => handleOpenBulkStatusModal('left_hostel')}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-amber-900/50 cursor-pointer"
+                disabled={bulkDeleteSubmitting}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-amber-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Home size={15} />
                 <span>Mark Left Hostel</span>
@@ -3756,7 +3818,8 @@ const People = () => {
             <button
               type="button"
               onClick={() => handleOpenBulkStatusModal('suspended')}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-rose-900/50 cursor-pointer"
+              disabled={bulkDeleteSubmitting}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-rose-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <AlertOctagon size={15} />
               <span>Suspend</span>
@@ -3765,10 +3828,21 @@ const People = () => {
             <button
               type="button"
               onClick={() => handleOpenBulkStatusModal('active')}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-emerald-900/50 cursor-pointer"
+              disabled={bulkDeleteSubmitting}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-emerald-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <CheckCircle2 size={15} />
               <span>Reactivate</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleBulkDelete}
+              disabled={bulkDeleteSubmitting}
+              className="flex items-center gap-1.5 ml-1 pl-3 pr-3 py-1.5 bg-red-700 hover:bg-red-600 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-red-950/50 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+            >
+              <Trash2 size={15} />
+              <span>{bulkDeleteSubmitting ? 'Deleting...' : 'Delete'}</span>
             </button>
           </div>
         </div>
