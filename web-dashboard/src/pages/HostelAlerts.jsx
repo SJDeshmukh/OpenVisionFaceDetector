@@ -16,6 +16,25 @@ const TEMPLATE_FIELDS = ['{student_name}', '{date}', '{cutoff_time}', '{current_
 const LEAVE_CHECKOUT_TEMPLATE_FIELDS = ['{student_name}', '{date}', '{exit_time}', '{leave_type}', '{reason}', '{expected_return}'];
 const LEAVE_RETURN_TEMPLATE_FIELDS = ['{student_name}', '{date}', '{arrival_time}', '{leave_type}'];
 
+const MESSAGE_EDITOR_ACCENTS = {
+  emerald: {
+    header: 'border-emerald-100 bg-emerald-50',
+    icon: 'text-emerald-600',
+  },
+  fuchsia: {
+    header: 'border-fuchsia-100 bg-fuchsia-50',
+    icon: 'text-fuchsia-600',
+  },
+  teal: {
+    header: 'border-teal-200 bg-teal-50',
+    icon: 'text-teal-700',
+  },
+  indigo: {
+    header: 'border-indigo-100 bg-indigo-50',
+    icon: 'text-indigo-600',
+  },
+};
+
 const defaults = {
   enabled: 0,
   owner_phone: '',
@@ -113,13 +132,14 @@ function Toast({ toast, onClose }) {
 
 function MessageEditor({ title, description, value, onChange, onReset, accent, fields = TEMPLATE_FIELDS }) {
   const appendField = (field) => onChange(`${value || ''}${value?.endsWith(' ') || !value ? '' : ' '}${field}`);
+  const accentStyles = MESSAGE_EDITOR_ACCENTS[accent] || MESSAGE_EDITOR_ACCENTS.indigo;
   return (
     <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition hover:shadow-md">
-      <div className={`border-b px-6 py-4 ${accent === 'emerald' ? 'bg-emerald-50/70 border-emerald-100' : accent === 'fuchsia' ? 'bg-fuchsia-50/70 border-fuchsia-100' : 'bg-indigo-50/70 border-indigo-100'}`}>
+      <div className={`border-b px-6 py-4 ${accentStyles.header}`}>
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <MessageCircle size={19} className={accent === 'emerald' ? 'text-emerald-600' : accent === 'fuchsia' ? 'text-fuchsia-600' : 'text-indigo-600'} />
+              <MessageCircle size={19} className={accentStyles.icon} />
               <h3 className="font-bold text-slate-900 text-base">{title}</h3>
             </div>
             <p className="mt-1 text-xs text-slate-600 leading-relaxed">{description}</p>
@@ -346,11 +366,11 @@ export default function HostelAlerts() {
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:p-6">
           <div className="mb-4 flex items-center gap-2"><Clock3 className="text-indigo-600" size={20} /><h2 className="font-bold text-slate-900">Today’s alert journey</h2></div>
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            <div className="min-w-[135px] flex-1 rounded-xl bg-indigo-50 p-3"><p className="text-[10px] font-bold uppercase tracking-wider text-indigo-500">Cutoff</p><p className="mt-1 font-bold text-indigo-950">{formatClock(settings.cutoff_time)}</p><p className="mt-1 text-[11px] text-indigo-700">Resident reminder</p></div>
+            <div className="min-w-[135px] flex-1 rounded-xl bg-indigo-50 p-3"><p className="text-[10px] font-bold uppercase tracking-wider text-indigo-500">Cutoff</p><p className="mt-1 font-bold text-indigo-700">{formatClock(settings.cutoff_time)}</p><p className="mt-1 text-[11px] text-indigo-700">Resident reminder</p></div>
             <ChevronRight className="shrink-0 text-slate-300" size={18} />
-            <div className="min-w-[135px] flex-1 rounded-xl bg-fuchsia-50 p-3"><p className="text-[10px] font-bold uppercase tracking-wider text-fuchsia-500">Grace period</p><p className="mt-1 font-bold text-fuchsia-950">{settings.escalation_minutes || 0} minutes</p><p className="mt-1 text-[11px] text-fuchsia-700">Wait for entry</p></div>
+            <div className="min-w-[135px] flex-1 rounded-xl bg-fuchsia-50 p-3"><p className="text-[10px] font-bold uppercase tracking-wider text-fuchsia-500">Grace period</p><p className="mt-1 font-bold text-fuchsia-700">{settings.escalation_minutes || 0} minutes</p><p className="mt-1 text-[11px] text-fuchsia-700">Wait for entry</p></div>
             <ChevronRight className="shrink-0 text-slate-300" size={18} />
-            <div className="min-w-[135px] flex-1 rounded-xl bg-amber-50 p-3"><p className="text-[10px] font-bold uppercase tracking-wider text-amber-600">Escalation</p><p className="mt-1 font-bold text-amber-950">{escalationTime}</p><p className="mt-1 text-[11px] text-amber-700">Notify parent</p></div>
+            <div className="min-w-[135px] flex-1 rounded-xl bg-amber-50 p-3"><p className="text-[10px] font-bold uppercase tracking-wider text-amber-600">Escalation</p><p className="mt-1 font-bold text-amber-700">{escalationTime}</p><p className="mt-1 text-[11px] text-amber-700">Notify parent</p></div>
           </div>
         </div>
       </section>
@@ -411,7 +431,7 @@ export default function HostelAlerts() {
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="font-bold text-slate-900">Leave & Night Out departure alerts to parents</h2>
-                <span className="rounded-full bg-fuchsia-100 px-2.5 py-0.5 text-xs font-semibold text-fuchsia-800">All residents</span>
+                <span className="rounded-full bg-fuchsia-100 px-2.5 py-0.5 text-xs font-semibold text-fuchsia-700">All residents</span>
               </div>
               <p className="mt-1 max-w-2xl text-sm leading-5 text-slate-500">
                 Instantly notify parents on WhatsApp when their ward checks out (exits) through the hostel gate during an approved leave or night out. Curfew alerts are automatically suppressed while residents are on approved leave.
@@ -444,7 +464,7 @@ export default function HostelAlerts() {
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="font-bold text-slate-900">Leave & Night Out arrival alerts to parents</h2>
-                <span className="rounded-full bg-teal-100 px-2.5 py-0.5 text-xs font-semibold text-teal-800">Arrival confirmation</span>
+                <span className="rounded-full bg-teal-100 px-2.5 py-0.5 text-xs font-semibold text-teal-700">Arrival confirmation</span>
               </div>
               <p className="mt-1 max-w-2xl text-sm leading-5 text-slate-500">
                 Instantly notify parents on WhatsApp when their ward returns and checks in back at the hostel gate from an approved leave or night out.
