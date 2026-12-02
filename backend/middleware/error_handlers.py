@@ -3,10 +3,20 @@ from flask import jsonify
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from db_factory import PostgresPoolTimeoutError, PostgresUnavailableError
+from services.transaction_safety_service import is_retryable_transaction_error
 
 logger = logging.getLogger(__name__)
 
 def register_error_handlers(app):
+    def transaction_busy_response():
+        response = jsonify({
+            "error": "This information is being updated by another request. Please try again in a moment.",
+            "code": "DATABASE_TRANSACTION_BUSY",
+            "retryable": True,
+        })
+        response.headers["Retry-After"] = "1"
+        return response, 503
+
     @app.errorhandler(PostgresUnavailableError)
     @app.errorhandler(PostgresPoolTimeoutError)
     def handle_postgres_unavailable(e):
@@ -32,6 +42,9 @@ def register_error_handlers(app):
 
     @app.errorhandler(SQLAlchemyError)
     def handle_database_error(e):
+        if is_retryable_transaction_error(e):
+            logger.warning("Retryable database transaction contention: %s", type(e).__name__)
+            return transaction_busy_response()
         logger.error(f"Database error: {str(e)}")
         return jsonify({
             "error": "Database error occurred",
@@ -63,6 +76,9 @@ def register_error_handlers(app):
 
     @app.errorhandler(Exception)
     def handle_generic_exception(e):
+        if is_retryable_transaction_error(e):
+            logger.warning("Retryable database transaction contention: %s", type(e).__name__)
+            return transaction_busy_response()
         logger.exception(f"Unhandled exception: {str(e)}")
         return jsonify({
             "error": "An internal server error occurred",

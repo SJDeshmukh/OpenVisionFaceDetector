@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { API_URL, BASE_URL } from '../config';
+import { confirmDialog } from '../lib/dialogService';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const DEFAULT_ACTIVITY_TYPES = ['Work', 'Meal', 'Break', 'Custom'];
@@ -410,7 +411,10 @@ const Timetable = () => {
   };
 
   const handlePublish = async () => {
-    if (!confirm("Are you sure you want to publish these changes? This will affect live operations.")) return;
+    if (!(await confirmDialog(
+      'These timetable changes will become visible in live operations.',
+      { title: 'Publish timetable changes?', confirmLabel: 'Publish' },
+    ))) return;
     try {
       // First save draft to ensure consistency
       const params = getVendorParams();

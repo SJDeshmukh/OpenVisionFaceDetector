@@ -26,6 +26,7 @@ import {
 import { API_URL } from '../config';
 import { useSocket } from '../context/SocketContext';
 import { getBusinessTerminology, isHostelVertical } from '../lib/businessTerminology';
+import { confirmDialog } from '../lib/dialogService';
 
 const Section = ({ title, icon: Icon, children, action }) => (
   <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden mb-6">
@@ -210,7 +211,10 @@ const Settings = () => {
   }, [showQrModal, qrPolling, user?.token]);
 
   const handleDisconnectWhatsapp = async () => {
-    if (!window.confirm("Are you sure you want to disconnect WhatsApp? Automated alerts will stop.")) return;
+    if (!(await confirmDialog(
+      'Automated WhatsApp alerts will stop until the account is linked again.',
+      { title: 'Disconnect WhatsApp?', confirmLabel: 'Disconnect', tone: 'danger' },
+    ))) return;
     try {
       const res = await axios.post(`${API_URL}/whatsapp/disconnect`, {}, {
         headers: getAuthHeaders()
@@ -402,7 +406,10 @@ const Settings = () => {
   };
 
   const handleDeleteUser = async (username) => {
-    if (!confirm(`Are you sure you want to delete user ${username}?`)) return;
+    if (!(await confirmDialog(
+      `This will permanently delete the account for ${username}.`,
+      { title: 'Delete user?', confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
     try {
       await axios.delete(`${API_URL}/users/${username}`, {
         headers: getAuthHeaders()

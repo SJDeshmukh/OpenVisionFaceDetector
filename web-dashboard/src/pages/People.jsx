@@ -32,6 +32,7 @@ import { useSocket } from '../context/SocketContext';
 import { API_URL, BASE_URL } from '../config';
 import { motion, AnimatePresence } from 'framer-motion';
 import { getBusinessTerminology, localizeBusinessLabel, usesStudentRecords, isHostelVertical, isClassroomVertical } from '../lib/businessTerminology';
+import { confirmDialog } from '../lib/dialogService';
 
 const Toast = ({ message, type, onClose }) => (
   <motion.div
@@ -820,39 +821,41 @@ const People = () => {
   };
 
   const handleDelete = async (id, name) => {
-    if (window.confirm(`Are you sure you want to delete ${name}?`)) {
-      const previousUsers = users;
-      updateUsersAndCache((current) => current
+    if (!(await confirmDialog(
+      `This will permanently delete ${name} and their linked records.`,
+      { title: `Delete ${personLabel.toLowerCase()}?`, confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
+    const previousUsers = users;
+    updateUsersAndCache((current) => current
         .filter((person) => String(person.id || person.person_id) !== String(id))
         .map((person, index) => ({ ...person, display_id: index + 1 })));
-      try {
-        const resp = await deletePersonWithRetry(id);
-        if (resp.data && resp.data.status === 'success') {
-          const displayIds = new Map(
-            (resp.data.renumbered || []).map((item) => [String(item.person_id), item.display_id])
-          );
-          updateUsersAndCache((current) => current.map((person, index) => {
-            const personId = String(person.id || person.person_id);
-            const serverId = displayIds.get(personId);
-            return {
-              ...person,
-              display_id: serverId !== undefined && serverId !== null && Number(serverId) > 0
-                ? serverId
-                : (index + 1)
-            };
-          }));
-          addToast(`${personLabel} deleted successfully.`, 'success');
-        } else {
-          updateUsersAndCache(previousUsers);
-          const msg = resp.data?.error || 'Failed to delete';
-          alert(msg);
-        }
-      } catch (error) {
+    try {
+      const resp = await deletePersonWithRetry(id);
+      if (resp.data && resp.data.status === 'success') {
+        const displayIds = new Map(
+          (resp.data.renumbered || []).map((item) => [String(item.person_id), item.display_id])
+        );
+        updateUsersAndCache((current) => current.map((person, index) => {
+          const personId = String(person.id || person.person_id);
+          const serverId = displayIds.get(personId);
+          return {
+            ...person,
+            display_id: serverId !== undefined && serverId !== null && Number(serverId) > 0
+              ? serverId
+              : (index + 1)
+          };
+        }));
+        addToast(`${personLabel} deleted successfully.`, 'success');
+      } else {
         updateUsersAndCache(previousUsers);
-        console.error("Error deleting user:", error);
-        const msg = error.response?.data?.error || "Failed to delete user";
+        const msg = resp.data?.error || 'Failed to delete';
         alert(msg);
       }
+    } catch (error) {
+      updateUsersAndCache(previousUsers);
+      console.error("Error deleting user:", error);
+      const msg = error.response?.data?.error || "Failed to delete user";
+      alert(msg);
     }
   };
 
@@ -864,9 +867,9 @@ const People = () => {
     ));
     if (personIds.length === 0) return;
 
-    const confirmed = window.confirm(
-      `Permanently delete ${personIds.length} selected ${personIds.length === 1 ? personLabel.toLowerCase() : peopleLabel.toLowerCase()}? ` +
-      'Their face registration and linked operational records will be removed. This action cannot be undone.'
+    const confirmed = await confirmDialog(
+      `This will permanently delete ${personIds.length} selected ${personIds.length === 1 ? personLabel.toLowerCase() : peopleLabel.toLowerCase()}, including face registrations and linked operational records.`,
+      { title: `Delete ${personIds.length} selected?`, confirmLabel: 'Delete permanently', tone: 'danger' },
     );
     if (!confirmed) return;
 
@@ -916,12 +919,16 @@ const People = () => {
 
   const handleClearAll = async () => {
     const isFacultyTab = activeTab === 'faculty';
-    const confirmMsg = isFacultyTab 
-      ? `This will delete ALL ${staffPluralLabel.toLowerCase()} login accounts. ${peopleLabel} and attendance records will NOT be affected. Are you sure?`
-      : `CRITICAL: This will delete ALL registered ${peopleLabel.toLowerCase()} and their facial data. The Superadmin field configuration will be preserved. This action cannot be undone. Are you sure?`;
+    const confirmMsg = isFacultyTab
+      ? `This will permanently delete all ${staffPluralLabel.toLowerCase()} login accounts. ${peopleLabel} and attendance records will not be affected.`
+      : `This will permanently delete all registered ${peopleLabel.toLowerCase()} and their facial data. Field configuration will be preserved.`;
 
-    if (window.confirm(confirmMsg)) {
-      try {
+    if (!(await confirmDialog(confirmMsg, {
+      title: isFacultyTab ? `Delete all ${staffPluralLabel.toLowerCase()} accounts?` : `Delete all ${peopleLabel.toLowerCase()}?`,
+      confirmLabel: 'Delete all',
+      tone: 'danger',
+    }))) return;
+    try {
         const url = isFacultyTab ? `${API_URL}/sync/delete-all?target=faculty` : `${API_URL}/sync/delete-all`;
         const resp = await axios.delete(url);
         
@@ -937,10 +944,9 @@ const People = () => {
         } else {
           addToast(resp.data?.error || "Failed to clear all", 'error');
         }
-      } catch (error) {
-        console.error("Error clearing all:", error);
-        addToast(error.response?.data?.error || "Failed to clear all data", 'error');
-      }
+    } catch (error) {
+      console.error("Error clearing all:", error);
+      addToast(error.response?.data?.error || "Failed to clear all data", 'error');
     }
   };
 
@@ -997,7 +1003,10 @@ const People = () => {
   };
 
   const handleDeleteFaculty = async (email) => {
-    if (!window.confirm(`Delete ${staffLabel.toLowerCase()} ${email}? This cannot be undone.`)) return;
+    if (!(await confirmDialog(
+      `This will permanently delete the ${staffLabel.toLowerCase()} account for ${email}.`,
+      { title: `Delete ${staffLabel.toLowerCase()}?`, confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
     try {
       await axios.delete(`${API_URL}/bulk-registration/faculty/${encodeURIComponent(email)}`);
       setFacultyLogins(prev => prev.filter(f => f.email !== email));

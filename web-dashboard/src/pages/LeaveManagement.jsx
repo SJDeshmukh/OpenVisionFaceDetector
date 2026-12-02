@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { getBusinessTerminology, usesStudentRecords, isHostelVertical } from '../lib/businessTerminology';
 import PageLoader from '../components/PageLoader';
+import { confirmDialog } from '../lib/dialogService';
 
 const LeaveManagement = () => {
   const { user, staffSession, loginAsStaff, logoutStaff } = useAuth();
@@ -338,7 +339,10 @@ const LeaveManagement = () => {
   };
 
   const handleDeleteParent = async (parentId, name) => {
-    if (!window.confirm(`Are you sure you want to delete the parent record and registered face for ${name || 'this student'}? This cannot be undone.`)) return;
+    if (!(await confirmDialog(
+      `This will permanently delete the parent account and registered face for ${name || 'this student'}.`,
+      { title: 'Delete parent record?', confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
     try {
       await axios.delete(`${API_URL}/leave/parent-faces/${parentId}`);
       fetchData();
@@ -440,7 +444,10 @@ const LeaveManagement = () => {
   };
 
   const handleGenerateLogins = async () => {
-    if (!window.confirm("This will generate login accounts for all students who don't have one yet. Continue?")) return;
+    if (!(await confirmDialog(
+      'Login accounts will be created for every student who does not have one yet.',
+      { title: 'Generate student accounts?', confirmLabel: 'Generate accounts' },
+    ))) return;
     setGenerating(true);
     try {
       const res = await axios.post(`${API_URL}/leave/admin/generate-logins`);
@@ -487,7 +494,10 @@ const LeaveManagement = () => {
 
   const saveWorkflow = async () => {
     if (!workflow?.stages?.length) return alert('Add at least one approval stage.');
-    if (!window.confirm('Save this workflow for new leave requests? Existing requests will keep their current path.')) return;
+    if (!(await confirmDialog(
+      'New leave requests will use this workflow. Existing requests will keep their current approval path.',
+      { title: 'Save leave workflow?', confirmLabel: 'Save workflow' },
+    ))) return;
     setSavingWorkflow(true);
     try {
       const res = await axios.put(`${API_URL}/leave/admin/workflow`, {

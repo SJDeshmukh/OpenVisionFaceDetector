@@ -9,6 +9,7 @@ import FleetMapTab from '../components/FleetMapTab';
 import PageLoader from '../components/PageLoader';
 import CountUpNumber from '../components/CountUpNumber';
 import { DEFAULT_STAFF_NAV_KEYS, staffNavItemsForFeatures, toggleStaffNavKey } from '../lib/staffNavigation';
+import { confirmDialog } from '../lib/dialogService';
 
 const REPORT_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const DEFAULT_REPORT_SCHEDULE = {
@@ -592,9 +593,10 @@ const SuperAdminDashboard = () => {
       alert('No active APK release to broadcast. Upload a release first.');
       return;
     }
-    if (!window.confirm(`Broadcast update for v${latestApkRelease.version_name} (Code: ${latestApkRelease.version_code}) to all connected kiosk devices?`)) {
-      return;
-    }
+    if (!(await confirmDialog(
+      `Version ${latestApkRelease.version_name} (code ${latestApkRelease.version_code}) will be sent to all connected kiosk devices.`,
+      { title: 'Broadcast app update?', confirmLabel: 'Broadcast' },
+    ))) return;
 
     setIsBroadcastingUpdate(true);
     setBroadcastStatus(null);
@@ -620,9 +622,10 @@ const SuperAdminDashboard = () => {
   };
 
   const handleDeleteRelease = async (releaseId, versionName) => {
-    if (!window.confirm(`Are you sure you want to permanently delete APK release v${versionName || releaseId} from the server? This will remove the APK file from disk.`)) {
-      return;
-    }
+    if (!(await confirmDialog(
+      `Version ${versionName || releaseId} and its APK file will be permanently removed from the server.`,
+      { title: 'Delete app release?', confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
     try {
       await axios.delete(`${API_URL}/admin/app-releases/${releaseId}`);
       fetchApkReleases();
@@ -842,7 +845,10 @@ const SuperAdminDashboard = () => {
   };
 
   const handleDeleteDept = async (vendorId, dept) => {
-    if (!window.confirm(`Delete department "${dept}"?`)) return;
+    if (!(await confirmDialog(
+      `The department “${dept}” will be permanently deleted.`,
+      { title: 'Delete department?', confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
     try {
       await axios.delete(`${API_URL}/leave/admin/departments`, {
         params: { vendor_id: vendorId, name: dept },
@@ -855,7 +861,10 @@ const SuperAdminDashboard = () => {
   };
 
   const handleDeleteStaff = async (vendorId, staffId) => {
-    if (!window.confirm("Delete this staff member?")) return;
+    if (!(await confirmDialog(
+      'This staff member will be permanently deleted.',
+      { title: 'Delete staff member?', confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
     try {
       await axios.delete(`${API_URL}/leave/admin/staff`, {
         params: { vendor_id: vendorId, id: staffId },
@@ -925,7 +934,10 @@ const SuperAdminDashboard = () => {
   };
 
   const logoutVendorDevice = async (vendorId, deviceId) => {
-    if (!window.confirm(`Logout device ${deviceId}? This will invalidate its mobile session.`)) return;
+    if (!(await confirmDialog(
+      `Device ${deviceId} will be signed out and its current mobile session will stop working.`,
+      { title: 'Sign out this device?', confirmLabel: 'Sign out', tone: 'danger' },
+    ))) return;
     try {
       await axios.post(`${API_URL}/admin/vendors/${vendorId}/devices/${encodeURIComponent(deviceId)}/logout`, {}, {
         headers: { Authorization: `Bearer ${user?.token}` }
@@ -938,7 +950,10 @@ const SuperAdminDashboard = () => {
   };
 
   const deleteVendorDevice = async (vendorId, deviceId) => {
-    if (!window.confirm(`Delete device ${deviceId}? This removes it from records and frees its place.`)) return;
+    if (!(await confirmDialog(
+      `Device ${deviceId} will be removed from the records and its assigned place will become available.`,
+      { title: 'Delete device?', confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
     try {
       await axios.delete(`${API_URL}/admin/vendors/${vendorId}/devices/${encodeURIComponent(deviceId)}`, {
         headers: { Authorization: `Bearer ${user?.token}` }
@@ -1022,7 +1037,10 @@ const SuperAdminDashboard = () => {
 
   const saveLeaveWorkflow = async (vendorId) => {
     if (!leaveWorkflow?.stages?.length) return alert('Add at least one approval stage.');
-    if (!window.confirm('Save this hierarchy for new leave requests? Existing requests retain their current hierarchy.')) return;
+    if (!(await confirmDialog(
+      'New leave requests will use this hierarchy. Existing requests will keep their current approval path.',
+      { title: 'Save leave hierarchy?', confirmLabel: 'Save hierarchy' },
+    ))) return;
     setSavingLeaveWorkflow(true);
     try {
       const res = await axios.put(`${API_URL}/leave/admin/workflow?vendor_id=${vendorId}`, {
@@ -1244,7 +1262,10 @@ const SuperAdminDashboard = () => {
 
   const deletePlaceSlot = async (vendorId, slotName) => {
     if (!slotName) return;
-    if (!window.confirm(`Delete place "${slotName}"? This will unassign any devices using it.`)) return;
+    if (!(await confirmDialog(
+      `The place “${slotName}” will be deleted and any device using it will be unassigned.`,
+      { title: 'Delete place?', confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
     try {
       const slotObj = (deviceSlots || []).find(s => s.slot_name === slotName);
       
@@ -1698,7 +1719,10 @@ const SuperAdminDashboard = () => {
 
   const handleRestoreDatabase = async (file) => {
     if (!file) return;
-    if (!window.confirm(`Are you sure you want to restore/merge data from "${file.name}"? This will add records to your current system.`)) return;
+    if (!(await confirmDialog(
+      `Records from “${file.name}” will be merged into the current system. Existing data will remain.`,
+      { title: 'Restore database backup?', confirmLabel: 'Restore data' },
+    ))) return;
 
     setLoading(true);
     const formData = new FormData();
@@ -1763,7 +1787,10 @@ const SuperAdminDashboard = () => {
 
   const handleSuspend = async (id, currentStatus) => {
     const action = currentStatus === 'suspended' ? 'activate' : 'suspend';
-    if (!window.confirm(`Are you sure you want to ${action} this vendor?`)) return;
+    if (!(await confirmDialog(
+      `This vendor account will be ${action === 'suspend' ? 'suspended and access will be paused' : 'activated again'}.`,
+      { title: `${action === 'suspend' ? 'Suspend' : 'Activate'} vendor?`, confirmLabel: action === 'suspend' ? 'Suspend' : 'Activate', tone: action === 'suspend' ? 'danger' : 'info' },
+    ))) return;
 
     try {
       await axios.post(`${API_URL}/admin/vendors/${id}/suspend`, { action }, {
@@ -2016,7 +2043,10 @@ const SuperAdminDashboard = () => {
   };
 
   const handleManualArchival = async () => {
-    if (!window.confirm("Trigger automated data archival now? This moves old records to the backup database.")) return;
+    if (!(await confirmDialog(
+      'Old records will be moved to the backup database now.',
+      { title: 'Run data archival?', confirmLabel: 'Run archival' },
+    ))) return;
     try {
       setLoading(true);
       await axios.post(`${API_URL}/admin/archival/run`, {}, { headers: { Authorization: `Bearer ${user?.token}` } });
@@ -2050,7 +2080,10 @@ const SuperAdminDashboard = () => {
   };
 
   const handleWipeVendorArchivedData = async (vendorId, companyName) => {
-    if (!window.confirm(`PERMANENTLY DELETE all archived (backup) data for ${companyName}? This cannot be undone.`)) return;
+    if (!(await confirmDialog(
+      `All archived backup data for ${companyName} will be permanently deleted.`,
+      { title: 'Delete archived data?', confirmLabel: 'Delete permanently', tone: 'danger' },
+    ))) return;
     try {
       setLoading(true);
       await axios.delete(`${API_URL}/admin/archival/vendors/${vendorId}`, {
@@ -4374,8 +4407,11 @@ const SuperAdminDashboard = () => {
                           <button
                             type="button"
                             disabled={!Number(newVendor.xchat_tokens_used || 0)}
-                            onClick={() => {
-                              if (window.confirm('Reset this vendor’s XChat token usage to zero when you save?')) {
+                            onClick={async () => {
+                              if (await confirmDialog(
+                                'The displayed XChat token usage will be reset to zero when you save this vendor.',
+                                { title: 'Reset token usage?', confirmLabel: 'Reset usage', tone: 'danger' },
+                              )) {
                                 setNewVendor({ ...newVendor, xchat_tokens_used: 0, xchat_reset_usage: true });
                               }
                             }}
@@ -5622,8 +5658,11 @@ const SuperAdminDashboard = () => {
             <div className="p-4 border-t border-slate-100 bg-slate-50/50 flex justify-between items-center">
               <button
                 type="button"
-                onClick={() => {
-                  if (window.confirm("Disable geofencing for this device?")) {
+                onClick={async () => {
+                  if (await confirmDialog(
+                    'This device will no longer be restricted to its configured location.',
+                    { title: 'Disable geofencing?', confirmLabel: 'Disable', tone: 'danger' },
+                  )) {
                     updateDeviceGeofence(geofenceModal.vendorId, geofenceModal.device.device_id, { radius_meters: null });
                   }
                 }}

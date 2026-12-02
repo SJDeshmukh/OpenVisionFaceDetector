@@ -2,6 +2,7 @@ import { useCallback, useState, useEffect } from 'react';
 import { Shield, CheckCircle, XCircle, Clock, Search, RefreshCw, Check } from 'lucide-react';
 import { API_URL } from '../config';
 import axios from 'axios';
+import { confirmDialog } from '../lib/dialogService';
 
 const FaceResetRequests = () => {
     const [requests, setRequests] = useState([]);
@@ -28,7 +29,11 @@ const FaceResetRequests = () => {
     }, [fetchRequests]);
 
     const handleAction = async (requestId, action) => {
-        if (!window.confirm(`Are you sure you want to ${action} this request?`)) return;
+        const actionLabel = action === 'approve' ? 'Approve' : 'Reject';
+        if (!(await confirmDialog(
+            `${actionLabel} this face reset request?`,
+            { title: `${actionLabel} request?`, confirmLabel: actionLabel, tone: action === 'approve' ? 'info' : 'danger' }
+        ))) return;
 
         setProcessingId(requestId);
         try {

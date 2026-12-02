@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
 import { Upload, Check, Users, Camera, Loader2, Wand2, Cpu, BookOpen, Plus, Trash2, ChevronDown } from 'lucide-react';
 import modelManager from '../lib/model-manager';
+import { confirmDialog } from '../lib/dialogService';
 
 const BulkImageAttendance = () => {
   const { user } = useAuth();
@@ -916,7 +917,10 @@ const BulkImageAttendance = () => {
           <button
             onClick={async () => {
               const id = batchLsKey ? localStorage.getItem(batchLsKey) : batchId;
-              if (!confirm('End session and clear all data for a fresh start?')) return;
+              if (!(await confirmDialog(
+                'This will end the current session and clear its captured data.',
+                { title: 'Start a fresh session?', confirmLabel: 'End session', tone: 'danger' },
+              ))) return;
               try {
                 if (id) await axios.post(`${API_URL}/class-batch/clear`, { batch_id: id });
               } catch (_) {}

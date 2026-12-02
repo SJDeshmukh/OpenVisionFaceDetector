@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import { useVoiceRecorder } from '../hooks/useVoiceRecorder';
 import XChatPresentation, { FormattedText } from './XChatPresentation';
 import BrandLogo from './BrandLogo';
+import { confirmDialog } from '../lib/dialogService';
 
 const allowedRoles = new Set(['vendor_admin', 'admin', 'owner']);
 
@@ -183,7 +184,10 @@ const XChat = () => {
   const removeConversation = async (event, id) => {
     event.stopPropagation();
     const conversation = conversations.find((item) => item.id === id);
-    if (!window.confirm(`Delete "${conversation?.title || 'this conversation'}"? This cannot be undone.`)) return;
+    if (!(await confirmDialog(
+      `This will permanently delete “${conversation?.title || 'this conversation'}”.`,
+      { title: 'Delete conversation?', confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
     setDeletingConversationId(id);
     setError('');
     try {

@@ -4,6 +4,7 @@ import { Search, Trash2 } from 'lucide-react';
 import { API_URL } from '../config';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
+import { confirmDialog } from '../lib/dialogService';
 
 const Users = () => {
   const { user } = useAuth();
@@ -58,7 +59,10 @@ const Users = () => {
   }, [fetchData, user, socket]);
 
   const deleteUser = async (person) => {
-    if (!person.id || !window.confirm(`Delete ${person.name || 'this user'}?`)) return;
+    if (!person.id || !(await confirmDialog(
+      `This will permanently delete ${person.name || 'this user'} and their stored records.`,
+      { title: 'Delete user?', confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
     const previousUsers = users;
     setUsers((current) => current
       .filter((entry) => String(entry.id) !== String(person.id))

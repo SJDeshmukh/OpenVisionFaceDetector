@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { Check, Clock3, IndianRupee, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { API_URL } from '../config';
+import { confirmDialog, promptDialog } from '../lib/dialogService';
 
 const currency = new Intl.NumberFormat('en-IN', {
   style: 'currency', currency: 'INR', maximumFractionDigits: 2,
@@ -49,9 +50,21 @@ const OwnerAdvances = () => {
     const employee = advance.name || advance.employee_name || 'this employee';
     let rejectionReason = '';
     if (action === 'approve') {
-      if (!window.confirm(`Approve ${currency.format(Number(advance.amount || 0))} for ${employee}?`)) return;
+      if (!(await confirmDialog(
+        `Approve ${currency.format(Number(advance.amount || 0))} for ${employee}?`,
+        { title: 'Approve advance?', confirmLabel: 'Approve' },
+      ))) return;
     } else {
-      rejectionReason = window.prompt(`Reason for rejecting ${employee}'s advance:`)?.trim() || '';
+      rejectionReason = (await promptDialog(
+        `Add a short reason so ${employee} can understand why this request was rejected.`,
+        {
+          title: 'Reason for rejection',
+          placeholder: 'Enter the reason',
+          confirmLabel: 'Reject advance',
+          required: true,
+          tone: 'danger',
+        },
+      ))?.trim() || '';
       if (!rejectionReason) return;
     }
 

@@ -156,3 +156,44 @@ def test_global_handler_returns_retryable_503(monkeypatch):
     assert unavailable_status == 503
     assert unavailable_response["code"] == "DATABASE_UNAVAILABLE"
     assert unavailable_response["retryable"] is True
+
+
+def test_global_handler_returns_retryable_503_for_transaction_contention(monkeypatch):
+    _install_common_stubs(monkeypatch)
+
+    transaction_safety = types.ModuleType("services.transaction_safety_service")
+    transaction_safety.is_retryable_transaction_error = (
+        lambda error: getattr(error, "pgcode", None) in {"40001", "40P01", "55P03"}
+    )
+    services = types.ModuleType("services")
+    services.transaction_safety_service = transaction_safety
+    monkeypatch.setitem(sys.modules, "services", services)
+    monkeypatch.setitem(sys.modules, "services.transaction_safety_service", transaction_safety)
+
+    error_handlers = _load_module(
+        "transaction_busy_error_handler_test",
+        BACKEND / "middleware" / "error_handlers.py",
+    )
+
+    class App:
+        handlers = {}
+
+        def errorhandler(self, error_type):
+            def register(function):
+                self.handlers[error_type] = function
+                return function
+
+            return register
+
+    class LockTimeoutError(RuntimeError):
+        pgcode = "55P03"
+
+    app = App()
+    error_handlers.register_error_handlers(app)
+    response, status = app.handlers[Exception](LockTimeoutError("internal database detail"))
+
+    assert status == 503
+    assert response["code"] == "DATABASE_TRANSACTION_BUSY"
+    assert response["retryable"] is True
+    assert "internal database detail" not in response["error"]
+    assert response.headers["Retry-After"] == "1"

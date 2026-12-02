@@ -33,6 +33,7 @@ import HostelAllocation from './pages/HostelAllocation';
 import PrivacyPolicy from './pages/PrivacyPolicy';
 import WeatherThemeManager from './components/WeatherThemeManager';
 import SessionTransitionLayer from './components/SessionTransitionLayer';
+import AppDialogHost from './components/AppDialogHost';
 
 import { usesStudentRecords } from './lib/businessTerminology';
 import { staffCanAccessNav } from './lib/staffNavigation';
@@ -142,6 +143,7 @@ function App() {
     <AuthProvider>
       <SocketProvider>
         <BrowserRouter>
+          <AppDialogHost />
           <WeatherThemeManager />
           <SessionTransitionLayer />
           <Routes>

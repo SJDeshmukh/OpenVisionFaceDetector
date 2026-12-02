@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { API_BASE_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
+import { confirmDialog } from '../lib/dialogService';
 
 const Wages = () => {
   const { user } = useAuth();
@@ -671,7 +672,10 @@ const Wages = () => {
   };
 
   const deleteAdvance = async (advanceId) => {
-    if (!window.confirm("Are you sure you want to delete this advance record?")) return;
+    if (!(await confirmDialog(
+      'This advance record will be permanently deleted.',
+      { title: 'Delete advance?', confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
     try {
       const res = await fetch(`${API_BASE_URL}/persons/advances/record/${advanceId}`, {
         method: 'DELETE',

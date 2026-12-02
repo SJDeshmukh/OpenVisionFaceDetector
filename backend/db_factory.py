@@ -98,6 +98,43 @@ _PG_POOL = None
 _PG_POOL_AVAILABLE = threading.Condition()
 
 
+def _bounded_timeout_ms(name, default, minimum, maximum):
+    """Read an internal timeout setting while keeping it within safe limits."""
+    try:
+        value = int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+def _postgres_timeout_settings():
+    return {
+        "statement_timeout": _bounded_timeout_ms("DB_STATEMENT_TIMEOUT_MS", 60000, 1000, 300000),
+        "lock_timeout": _bounded_timeout_ms("DB_LOCK_TIMEOUT_MS", 5000, 500, 30000),
+        "idle_in_transaction_session_timeout": _bounded_timeout_ms(
+            "DB_IDLE_TRANSACTION_TIMEOUT_MS", 30000, 5000, 300000
+        ),
+    }
+
+
+def _configure_postgres_session(conn):
+    """Apply bounded session safeguards and return the connection idle."""
+    conn.autocommit = False
+    cursor = conn.cursor()
+    try:
+        for setting, timeout_ms in _postgres_timeout_settings().items():
+            cursor.execute(
+                "SELECT set_config(%s, %s, false)",
+                (setting, f"{timeout_ms}ms"),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+
+
 class PostgresPoolTimeoutError(TimeoutError):
     """Raised when PostgreSQL is healthy but every pooled connection is busy."""
 
@@ -190,6 +227,12 @@ def init_db_sqlalchemy(app):
             "max_overflow": int(os.environ.get("DB_MAX_CONN", "50")) - int(os.environ.get("DB_MIN_CONN", "5")),
             "pool_recycle": 1800,
             "pool_pre_ping": True,
+            "connect_args": {
+                "options": " ".join(
+                    f"-c {setting}={timeout_ms}ms"
+                    for setting, timeout_ms in _postgres_timeout_settings().items()
+                )
+            },
         }
     else:
         # Fallback to SQLite
@@ -501,13 +544,19 @@ def get_db_connection(timeout=30):
                     raise Exception("PostgreSQL requested but psycopg2 is not installed.")
             
             try:
-                # If it's a new connection or we want to ensure settings
-                conn.autocommit = False
-                cur = conn.cursor()
-                cur.execute("SET statement_timeout TO 60000")
-                cur.close()
-            except Exception:
-                pass
+                _configure_postgres_session(conn)
+            except Exception as settings_error:
+                logger.error("Failed to apply PostgreSQL transaction safeguards: %s", settings_error)
+                try:
+                    if pool:
+                        pool.putconn(conn, close=True)
+                        with _PG_POOL_AVAILABLE:
+                            _PG_POOL_AVAILABLE.notify()
+                    else:
+                        conn.close()
+                except Exception as close_error:
+                    logger.warning("Failed to discard an unconfigured PostgreSQL connection: %s", close_error)
+                raise
             
             if _IS_FALLBACK_MODE:
                 logger.info("PostgreSQL recovered! Switching back to primary.")

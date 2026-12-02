@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
 import { Plus, Trash2, Save, BookOpen, X, Search, ChevronDown, GraduationCap } from 'lucide-react';
 import { getBusinessTerminology } from '../lib/businessTerminology';
+import { confirmDialog } from '../lib/dialogService';
 
 const Classes = () => {
   const { user } = useAuth();
@@ -94,7 +95,10 @@ const Classes = () => {
   };
 
   const activateSession = async (sessionId) => {
-    if (!confirm('Activate this session? The currently active session will be closed.')) return;
+    if (!(await confirmDialog(
+      'The currently active academic session will be closed.',
+      { title: 'Activate this session?', confirmLabel: 'Activate' },
+    ))) return;
     try {
       await axios.patch(`${API_URL}/academic/sessions/${sessionId}`, { status: 'ACTIVE' }, authConfig);
       await Promise.all([fetchAcademicConfig(), fetchItems()]);
@@ -128,7 +132,10 @@ const Classes = () => {
   };
 
   const executePromotions = async () => {
-    if (!promotion.students.length || !confirm(`Apply ${promotion.students.length} promotion decisions?`)) return;
+    if (!promotion.students.length || !(await confirmDialog(
+      `Apply promotion decisions for ${promotion.students.length} students?`,
+      { title: 'Apply promotions?', confirmLabel: 'Apply' },
+    ))) return;
     try {
       await axios.post(`${API_URL}/academic/promotions/execute`, {
         source_session_id: Number(promotion.source_session_id),
@@ -158,7 +165,10 @@ const Classes = () => {
   };
 
   const deleteMasterSubject = async (id) => {
-    if (!confirm('Remove this master subject?')) return;
+    if (!(await confirmDialog(
+      'This subject will be removed from the master subject list.',
+      { title: 'Remove subject?', confirmLabel: 'Remove', tone: 'danger' },
+    ))) return;
     try {
       await axios.delete(`${API_URL}/subject-master/${id}`, {
         headers: { Authorization: `Bearer ${user?.token}` }
@@ -212,7 +222,10 @@ const Classes = () => {
   };
 
   const del = async (id) => {
-    if (!confirm(`Delete this ${terminology.group.toLowerCase()}?`)) return;
+    if (!(await confirmDialog(
+      `This ${terminology.group.toLowerCase()} will be permanently deleted.`,
+      { title: `Delete ${terminology.group.toLowerCase()}?`, confirmLabel: 'Delete', tone: 'danger' },
+    ))) return;
     try {
       await axios.delete(`${API_URL}/classes/${id}`, {
         headers: { Authorization: `Bearer ${user?.token}` }

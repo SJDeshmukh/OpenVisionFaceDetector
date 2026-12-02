@@ -1,11 +1,10 @@
 """Authoritative allocation repair for vendor-visible person serial numbers."""
 
-
-RETRYABLE_TRANSACTION_SQLSTATES = {
-    "40001",  # serialization_failure
-    "40P01",  # deadlock_detected
-    "55P03",  # lock_not_available / lock timeout
-}
+from services.transaction_safety_service import (
+    RETRYABLE_TRANSACTION_SQLSTATES,
+    is_retryable_transaction_error,
+    transaction_sqlstate,
+)
 
 
 class VendorMutationBusyError(RuntimeError):
@@ -19,23 +18,6 @@ def _is_postgres_connection(conn):
         return True
     module_name = getattr(type(conn), "__module__", "")
     return module_name.startswith("psycopg")
-
-
-def transaction_sqlstate(error):
-    """Return a PostgreSQL SQLSTATE from a wrapped exception chain, if any."""
-    seen = set()
-    current = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        code = getattr(current, "pgcode", None) or getattr(current, "sqlstate", None)
-        if code:
-            return str(code)
-        current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
-    return None
-
-
-def is_retryable_transaction_error(error):
-    return transaction_sqlstate(error) in RETRYABLE_TRANSACTION_SQLSTATES
 
 
 def acquire_vendor_mutation_locks(conn, vendor_ids):
