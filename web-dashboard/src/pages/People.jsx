@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -283,7 +284,52 @@ const People = () => {
   const [selectedBatchFilter, setSelectedBatchFilter] = useState('all');
   const [columnFilters, setColumnFilters] = useState({});
   const [activeHeaderFilterCol, setActiveHeaderFilterCol] = useState(null);
+  const [headerFilterPosition, setHeaderFilterPosition] = useState(null);
+  const headerFilterAnchorRef = useRef(null);
   const [currentPage, setCurrentPage] = useState(1);
+
+  const updateHeaderFilterPosition = useCallback(() => {
+    const anchor = headerFilterAnchorRef.current;
+    if (!anchor?.isConnected) {
+      setHeaderFilterPosition(null);
+      return;
+    }
+
+    const rect = anchor.getBoundingClientRect();
+    const viewportPadding = 12;
+    const popupWidth = 224;
+    const popupHeight = 142;
+    const gap = 8;
+    const alignRight = anchor.dataset.filterAlign === 'right';
+    const preferredLeft = alignRight ? rect.right - popupWidth : rect.left;
+    const left = Math.min(
+      Math.max(viewportPadding, preferredLeft),
+      Math.max(viewportPadding, window.innerWidth - popupWidth - viewportPadding),
+    );
+    const hasRoomBelow = rect.bottom + gap + popupHeight <= window.innerHeight - viewportPadding;
+    const top = hasRoomBelow
+      ? rect.bottom + gap
+      : Math.max(viewportPadding, rect.top - gap - popupHeight);
+
+    setHeaderFilterPosition({ top, left });
+  }, []);
+
+  useEffect(() => {
+    if (!activeHeaderFilterCol) {
+      headerFilterAnchorRef.current = null;
+      setHeaderFilterPosition(null);
+      return undefined;
+    }
+
+    updateHeaderFilterPosition();
+    const handleViewportChange = () => updateHeaderFilterPosition();
+    window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('scroll', handleViewportChange, true);
+    return () => {
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('scroll', handleViewportChange, true);
+    };
+  }, [activeHeaderFilterCol, updateHeaderFilterPosition]);
 
   // Status Modal State
   const [isStatusModalOpen, setIsStatusModalOpen] = useState(false);
@@ -1797,7 +1843,13 @@ const People = () => {
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            setActiveHeaderFilterCol(isOpen ? null : fieldKey);
+            if (isOpen) {
+              setActiveHeaderFilterCol(null);
+              return;
+            }
+            headerFilterAnchorRef.current = e.currentTarget;
+            e.currentTarget.dataset.filterAlign = isRightAligned ? 'right' : 'left';
+            setActiveHeaderFilterCol(fieldKey);
           }}
           className={`p-1 rounded transition-colors ${
             isFiltered
@@ -1809,10 +1861,11 @@ const People = () => {
           <Filter size={11} className={isFiltered ? 'fill-blue-600 text-blue-600' : ''} />
         </button>
 
-        {isOpen && (
+        {isOpen && headerFilterPosition && createPortal(
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`absolute ${isRightAligned ? 'right-0 origin-top-right' : 'left-0 origin-top-left'} top-full mt-2 w-56 bg-white border border-slate-200 rounded-xl shadow-2xl z-40 p-2.5 text-xs text-slate-700 font-normal normal-case animate-in fade-in zoom-in-95 duration-100`}
+            style={{ top: headerFilterPosition.top, left: headerFilterPosition.left }}
+            className={`fixed w-56 bg-white border border-slate-200 rounded-xl shadow-2xl z-[10000] p-2.5 text-xs text-slate-700 font-normal normal-case animate-in fade-in zoom-in-95 duration-100 ${isRightAligned ? 'origin-top-right' : 'origin-top-left'}`}
           >
             <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-slate-100">
               <span className="font-semibold text-slate-800">Filter: {title}</span>
@@ -1862,7 +1915,8 @@ const People = () => {
             <p className="px-0.5 text-[10px] leading-4 text-slate-500">
               Press Enter to apply and close. Separate multiple words with spaces.
             </p>
-          </div>
+          </div>,
+          document.body,
         )}
       </div>
     );
