@@ -1,10 +1,11 @@
 import sqlite3
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from services.attendance_shift_service import (
     ShiftPolicy,
     calculate_shift_wage,
     choose_shift_policy,
+    current_attendance_date,
     scheduled_payable_hours,
 )
 from services.attendance_state_service import (
@@ -25,6 +26,21 @@ def test_early_morning_punch_belongs_to_previous_shift_day():
     assert policy.attendance_date(datetime(2026, 10, 29, 5, 59, 59)) == date(2026, 10, 28)
     assert policy.attendance_date(datetime(2026, 10, 29, 6, 0, 0)) == date(2026, 10, 29)
     assert scheduled_payable_hours(policy, 8) == 8
+
+
+def test_current_attendance_date_uses_shift_timezone_after_midnight():
+    policy = _work_shift()
+
+    # 22:30 UTC is 04:00 the next day in Asia/Kolkata, but it remains part of
+    # the shift that began on 2 December.
+    assert current_attendance_date(
+        policy, now=datetime(2026, 12, 2, 22, 30, tzinfo=timezone.utc)
+    ) == date(2026, 12, 2)
+
+    # The operational day changes exactly at the configured 06:00 boundary.
+    assert current_attendance_date(
+        policy, now=datetime(2026, 12, 3, 0, 30, tzinfo=timezone.utc)
+    ) == date(2026, 12, 3)
 
 
 def test_attendance_day_bounds_match_operational_date_membership():

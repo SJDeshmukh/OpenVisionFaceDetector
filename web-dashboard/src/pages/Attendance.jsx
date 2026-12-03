@@ -35,8 +35,9 @@ const previousDateString = (dateString) => {
 };
 
 const currentShiftOperationalDate = (schedules = [], now = new Date()) => {
+  let shiftTimezoneDate = '';
   for (const schedule of schedules) {
-    if (!schedule?.is_cross_midnight || !schedule?.end_time) continue;
+    if (!schedule?.is_cross_midnight || !schedule?.start_time) continue;
     try {
       const parts = new Intl.DateTimeFormat('en-CA', {
         timeZone: schedule.timezone || 'Asia/Kolkata',
@@ -45,21 +46,22 @@ const currentShiftOperationalDate = (schedules = [], now = new Date()) => {
       }).formatToParts(now);
       const value = (type) => Number(parts.find((part) => part.type === type)?.value);
       const dateString = `${value('year')}-${String(value('month')).padStart(2, '0')}-${String(value('day')).padStart(2, '0')}`;
-      const [endHour, endMinute] = String(schedule.end_time).split(':').map(Number);
+      if (!shiftTimezoneDate) shiftTimezoneDate = dateString;
+      const [startHour, startMinute] = String(schedule.start_time).split(':').map(Number);
       const currentMinutes = value('hour') * 60 + value('minute');
-      const endMinutes = endHour * 60 + endMinute;
-      if ([endHour, endMinute, currentMinutes].every(Number.isFinite) && currentMinutes <= endMinutes) {
+      const startMinutes = startHour * 60 + startMinute;
+      if ([startHour, startMinute, currentMinutes].every(Number.isFinite) && currentMinutes < startMinutes) {
         return previousDateString(dateString);
       }
     } catch {
       // An invalid tenant timezone falls back to the browser's local clock.
-      const [endHour, endMinute] = String(schedule.end_time).split(':').map(Number);
-      if (now.getHours() * 60 + now.getMinutes() <= endHour * 60 + endMinute) {
+      const [startHour, startMinute] = String(schedule.start_time).split(':').map(Number);
+      if (now.getHours() * 60 + now.getMinutes() < startHour * 60 + startMinute) {
         return localDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
       }
     }
   }
-  return localDateString(now);
+  return shiftTimezoneDate || localDateString(now);
 };
 
 const Attendance = () => {
@@ -107,6 +109,7 @@ const Attendance = () => {
     };
   });
   const [deviceOptions, setDeviceOptions] = useState([]);
+  const [filtersReady, setFiltersReady] = useState(false);
   const initialOperationalDateResolvedRef = useRef(false);
   const { user } = useAuth();
   const terminology = getBusinessTerminology(user?.vertical);
@@ -127,11 +130,12 @@ const Attendance = () => {
   }, []);
 
   useEffect(() => {
-    fetchLogs(); // Trigger fetch on mount and filter change
+    if (!filtersReady) return;
+    fetchLogs(); // Trigger fetch after shift-aware filters are ready.
     setCurrentPage(1);
     setExpandedRow(null);
     setSummarySelection({ key: '', status: 'all' });
-  }, [filters, personType]);
+  }, [filters, personType, filtersReady]);
 
   useEffect(() => {
     if (!socket || !user?.vendor_id) return;
@@ -164,19 +168,6 @@ const Attendance = () => {
     return () => clearTimeout(t);
   }, [filters, personType]);
 
-  useEffect(() => {
-    const schedules = Array.isArray(filterOptions.shift_schedules) ? filterOptions.shift_schedules : [];
-    if (initialOperationalDateResolvedRef.current || schedules.length === 0) return;
-    initialOperationalDateResolvedRef.current = true;
-    const current = filtersRef.current;
-    const calendarToday = getLocalDateString();
-    if (current.startDate !== calendarToday || current.endDate !== calendarToday) return;
-    const operationalDate = currentShiftOperationalDate(schedules);
-    if (operationalDate !== calendarToday) {
-      setFilters({ ...current, startDate: operationalDate, endDate: operationalDate });
-    }
-  }, [filterOptions.shift_schedules]);
-
   const fetchFilters = async (activeFilters) => {
     try {
       const params = new URLSearchParams();
@@ -190,6 +181,16 @@ const Attendance = () => {
       const nextOptions = res.data || {};
       setFilterOptions(nextOptions);
       const nextFilters = { ...filtersRef.current };
+      const schedules = Array.isArray(nextOptions.shift_schedules) ? nextOptions.shift_schedules : [];
+      if (!initialOperationalDateResolvedRef.current && schedules.length > 0) {
+        initialOperationalDateResolvedRef.current = true;
+        const calendarToday = getLocalDateString();
+        if (nextFilters.startDate === calendarToday && nextFilters.endDate === calendarToday) {
+          const operationalDate = currentShiftOperationalDate(schedules);
+          nextFilters.startDate = operationalDate;
+          nextFilters.endDate = operationalDate;
+        }
+      }
       Object.entries(nextOptions.dynamic_filters || {}).forEach(([key, cfg]) => {
         const allowed = new Set(((cfg && cfg.options) || []).map(String));
         if (nextFilters[key] && !allowed.has(String(nextFilters[key]))) nextFilters[key] = '';
@@ -199,6 +200,8 @@ const Attendance = () => {
       if (changed) setFilters(nextFilters);
     } catch (error) {
       console.error("Error fetching filters:", error);
+    } finally {
+      setFiltersReady(true);
     }
   };
 

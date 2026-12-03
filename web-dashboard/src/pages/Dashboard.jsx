@@ -72,6 +72,7 @@ const Dashboard = () => {
   const [recentActivity, setRecentActivity] = useState([]);
   const [chartData, setChartData] = useState([]);
   const [deptData, setDeptData] = useState([]);
+  const [shiftSummary, setShiftSummary] = useState([]);
   const [subscription, setSubscription] = useState(null);
   const [error, setError] = useState(null);
   const [activeDevices, setActiveDevices] = useState([]);
@@ -93,6 +94,7 @@ const Dashboard = () => {
         setChartData(parsed.chartData);
         setDeptData(parsed.deptData);
         setRecentActivity(parsed.recentActivity);
+        setShiftSummary(parsed.shiftSummary || []);
       } catch (e) {
         console.error("Error parsing dashboard cache:", e);
       }
@@ -129,6 +131,7 @@ const Dashboard = () => {
         setStats(newStats);
         setChartData(bar_data || []);
         setDeptData(dept_data || []);
+        setShiftSummary(summary.shift_summary || []);
         setRecentActivity(attendance.slice(0, 5));
 
         // Save to cache
@@ -136,6 +139,7 @@ const Dashboard = () => {
           stats: newStats,
           chartData: bar_data || [],
           deptData: dept_data || [],
+          shiftSummary: summary.shift_summary || [],
           recentActivity: attendance.slice(0, 5)
         }));
 
@@ -315,14 +319,14 @@ const Dashboard = () => {
                 color="bg-blue-600"
               />
               <KpiCard
-                title="Present Today"
+                title={schoolFlow ? "Present Today" : "Present This Shift"}
                 value={stats.present}
-                subtext={`${((stats.present / (stats.total || 1)) * 100).toFixed(0)}% attendance rate`}
+                subtext={`${((stats.present / (stats.total || 1)) * 100).toFixed(0)}% ${schoolFlow ? 'attendance rate' : 'across active shifts'}`}
                 icon={UserCheck}
                 color="bg-green-500"
               />
               <KpiCard
-                title="Absent Today"
+                title={schoolFlow ? "Absent Today" : "Absent This Shift"}
                 value={stats.absent}
                 subtext="Unaccounted for"
                 icon={UserX}
@@ -338,6 +342,57 @@ const Dashboard = () => {
                 />
               )}
             </div>
+          )}
+
+          {!schoolFlow && !isHostel && shiftSummary.length > 0 && (
+            <section className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-5">
+                <div>
+                  <h3 className="text-lg font-bold text-slate-800">Live attendance by shift</h3>
+                  <p className="text-sm text-slate-500">Overnight shifts stay on their starting date until the next shift begins.</p>
+                </div>
+                <span className="text-xs font-semibold text-slate-500 bg-slate-100 rounded-full px-3 py-1 self-start">
+                  {shiftSummary.length} {shiftSummary.length === 1 ? 'shift' : 'shifts'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {shiftSummary.map((shift, index) => (
+                  <div
+                    key={`${shift.id || shift.name}-${shift.start_time}-${index}`}
+                    className="rounded-xl border border-slate-200 bg-slate-50 p-4"
+                  >
+                    <div className="flex items-start justify-between gap-3 mb-4">
+                      <div>
+                        <p className="font-bold text-slate-800">{shift.name}</p>
+                        <p className="text-xs text-slate-500 mt-1">
+                          {shift.start_time} – {shift.end_time}{shift.is_cross_midnight ? ' next day' : ''}
+                        </p>
+                      </div>
+                      <span className="text-xs font-medium text-blue-700 bg-blue-100 rounded-full px-2.5 py-1">
+                        {shift.operational_date}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-lg bg-white border border-slate-200 px-2 py-3">
+                        <p className="text-xl font-bold text-slate-800">{shift.total}</p>
+                        <p className="text-[11px] text-slate-500">Assigned</p>
+                      </div>
+                      <div className="rounded-lg bg-emerald-50 border border-emerald-100 px-2 py-3">
+                        <p className="text-xl font-bold text-emerald-700">{shift.present}</p>
+                        <p className="text-[11px] text-emerald-700">Present</p>
+                      </div>
+                      <div className="rounded-lg bg-rose-50 border border-rose-100 px-2 py-3">
+                        <p className="text-xl font-bold text-rose-700">{shift.absent}</p>
+                        <p className="text-[11px] text-rose-700">Absent</p>
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-3">
+                      {shift.checked_out} checked out · {shift.late} late
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
           )}
 
           {/* Charts Section */}

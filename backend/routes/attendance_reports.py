@@ -21,6 +21,7 @@ from services.attendance_service import (
 from services.payroll_service import calculate_salary_breakdown
 from services.attendance_shift_service import (
     choose_shift_policy,
+    current_attendance_date,
     parse_shift_list,
     scheduled_payable_hours,
 )
@@ -343,16 +344,7 @@ def get_report_filters():
 def get_analytics(valid_data: PayrollReportRequest):
     vendor_id = g.vendor_id
     late_enabled = vendor_has_feature(vendor_id, "late_mark")
-    
-    start_date = valid_data.start_date or (datetime.now() - timedelta(days=6)).strftime('%Y-%m-%d')
-    end_date = valid_data.end_date or datetime.now().strftime('%Y-%m-%d')
-        
-    filter_cache_part = json.dumps(sorted(request.args.items()), separators=(",", ":"))
-    cache_key = f"vendor:{vendor_id}:analytics:{start_date}:{end_date}:{valid_data.person_type or 'default'}:{filter_cache_part}"
-    no_cache = request.headers.get("Cache-Control") in ("no-cache", "max-age=0") or request.args.get("nocache") == "1"
-    if not no_cache:
-        cached = cache_get(cache_key)
-        if cached: return jsonify(cached)
+
     conn = get_db_connection()
     conn.row_factory = sqlite3.Row
     c = conn.cursor()
@@ -368,6 +360,28 @@ def get_analytics(valid_data: PayrollReportRequest):
     if company_row:
         company_shifts = parse_shift_list(company_row['shifts'])
     analytics_working_hours = float(company_row['working_hours'] or 8.0) if company_row else 8.0
+
+    # Default dashboard ranges end on the active operational day, not at the
+    # calendar date boundary. If any configured overnight shift still belongs
+    # to yesterday, keep the seven-day trend on yesterday until that shift's
+    # next start boundary. Explicit report dates remain untouched.
+    configured_policies = [
+        choose_shift_policy([shift])
+        for shift in company_shifts
+        if shift.get("active", shift.get("is_active", True)) is not False
+    ] or [choose_shift_policy(company_shifts)]
+    operational_end = min(current_attendance_date(policy) for policy in configured_policies)
+    end_date = valid_data.end_date or operational_end.isoformat()
+    start_date = valid_data.start_date or (operational_end - timedelta(days=6)).isoformat()
+
+    filter_cache_part = json.dumps(sorted(request.args.items()), separators=(",", ":"))
+    cache_key = f"vendor:{vendor_id}:analytics:{start_date}:{end_date}:{valid_data.person_type or 'default'}:{filter_cache_part}"
+    no_cache = request.headers.get("Cache-Control") in ("no-cache", "max-age=0") or request.args.get("nocache") == "1"
+    if not no_cache:
+        cached = cache_get(cache_key)
+        if cached:
+            conn.close()
+            return jsonify(cached)
 
     # 2. Fetch all faces, then separate faculty from students.
     #    Faculty upload creates face records too, so we must exclude them from
@@ -468,6 +482,7 @@ def get_analytics(valid_data: PayrollReportRequest):
         
     # Analysis
     daily_stats = defaultdict(lambda: {"present": 0, "late": 0, "undertime": 0, "overtime": 0})
+    current_shift_stats = {}
     person_stats = {}
     
     total_days = (e_dt - s_dt).days + 1
@@ -481,12 +496,49 @@ def get_analytics(valid_data: PayrollReportRequest):
         shift_policy = choose_shift_policy(company_shifts, person_info.get('shift'))
         # Group records by assigned shift day, not calendar date.
         p_date_records = defaultdict(list)
+        p_all_date_records = defaultdict(list)
         for r in records:
             timestamp = parse_db_datetime(r['timestamp'])
             if timestamp:
                 attendance_day = shift_policy.attendance_date(timestamp).isoformat()
+                p_all_date_records[attendance_day].append(r)
                 if start_date <= attendance_day <= end_date:
                     p_date_records[attendance_day].append(r)
+
+        # Live dashboard figures follow each employee's assigned shift day.
+        # For a 06:00-05:59 shift, 03:00 still belongs to yesterday even though
+        # the calendar date has changed.
+        current_day = current_attendance_date(shift_policy).isoformat()
+        shift_key = "|".join((
+            str(shift_policy.shift_id or ""),
+            shift_policy.name.casefold(),
+            shift_policy.start_time,
+            shift_policy.end_time,
+            shift_policy.timezone,
+        ))
+        live_shift = current_shift_stats.setdefault(shift_key, {
+            "id": shift_policy.shift_id,
+            "name": shift_policy.name,
+            "start_time": shift_policy.start_time,
+            "end_time": shift_policy.end_time,
+            "timezone": shift_policy.timezone,
+            "is_cross_midnight": shift_policy.is_cross_midnight,
+            "operational_date": current_day,
+            "total": 0,
+            "present": 0,
+            "absent": 0,
+            "late": 0,
+            "checked_out": 0,
+        })
+        live_shift["total"] += 1
+        current_records = p_all_date_records.get(current_day, [])
+        if current_records:
+            live_shift["present"] += 1
+            if late_enabled and any(r.get('is_late') == 1 for r in current_records):
+                live_shift["late"] += 1
+            latest_status = str(current_records[-1].get("status") or "").strip().upper().replace(" ", "_")
+            if latest_status in {"CHECK_OUT", "OUT"}:
+                live_shift["checked_out"] += 1
             
         for d_str in all_dates:
             d_records = p_date_records.get(d_str, [])
@@ -517,11 +569,16 @@ def get_analytics(valid_data: PayrollReportRequest):
             "attendance_rate": round((p_present_days / total_days) * 100, 1) if total_days > 0 else 0
         }
     
+    shift_summary = []
+    for shift in current_shift_stats.values():
+        shift["absent"] = max(0, shift["total"] - shift["present"])
+        shift_summary.append(shift)
+    shift_summary.sort(key=lambda item: (item["start_time"], item["name"].casefold()))
+
     total_persons = len(persons)
-    today_str = datetime.now().strftime('%Y-%m-%d')
-    present_today = daily_stats[today_str]["present"]
-    late_today = daily_stats[today_str]["late"]
-    absent_today = max(0, len(persons) - present_today)
+    present_today = sum(item["present"] for item in shift_summary)
+    late_today = sum(item["late"] for item in shift_summary)
+    absent_today = max(0, total_persons - present_today)
     on_time_today = max(0, present_today - late_today)
 
     pie_data = [
@@ -588,6 +645,8 @@ def get_analytics(valid_data: PayrollReportRequest):
             "present_today": present_today,
             "absent_today": absent_today,   # based on students only
             "late_today": late_today,
+            "shift_summary": shift_summary,
+            "attendance_scope": "current_shift",
             "inside_today": present_today,
             "outside_today": absent_today,
             "overdue_leaves_count": overdue_leaves_count,

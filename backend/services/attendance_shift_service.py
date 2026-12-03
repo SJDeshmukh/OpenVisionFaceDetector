@@ -7,9 +7,10 @@ shift day so live punches, offline replay, reports, and payroll cannot disagree.
 """
 
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 import json
 from typing import Any, Iterable, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 DEFAULT_SHIFT_START = "06:00"
@@ -302,6 +303,32 @@ def load_person_shift_policy(cursor, vendor_id: int, person_id: int | None) -> S
 
 def attendance_date_for(value: datetime | date, shift_policy: ShiftPolicy | None = None) -> date:
     return (shift_policy or default_shift_policy()).attendance_date(value)
+
+
+def current_attendance_date(
+    shift_policy: ShiftPolicy | None = None,
+    *,
+    now: datetime | None = None,
+) -> date:
+    """Return today's operational date in the configured shift timezone.
+
+    Server clocks are commonly UTC while attendance timestamps are interpreted
+    in the tenant's local shift clock. Converting an aware instant before
+    applying the shift boundary prevents 00:00 from incorrectly starting a new
+    attendance day for overnight shifts.
+
+    A naive ``now`` is treated as an already-local wall clock. This keeps the
+    helper predictable for callers that explicitly supply local timestamps and
+    for unit tests.
+    """
+    policy = shift_policy or default_shift_policy()
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is not None:
+        try:
+            current = current.astimezone(ZoneInfo(policy.timezone)).replace(tzinfo=None)
+        except (ZoneInfoNotFoundError, ValueError, TypeError):
+            current = current.astimezone(timezone.utc).replace(tzinfo=None)
+    return policy.attendance_date(current)
 
 
 def scheduled_payable_hours(shift_policy: ShiftPolicy, company_working_hours: float = 8.0) -> float:
