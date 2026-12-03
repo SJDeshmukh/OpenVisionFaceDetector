@@ -51,6 +51,54 @@ const KpiCard = ({ title, value, subtext, icon: Icon, color }) => (
   </div>
 );
 
+const shiftKey = (shift) => shift?.key || [
+  shift?.id || '',
+  String(shift?.name || '').toLowerCase(),
+  shift?.start_time || '',
+  shift?.end_time || '',
+  shift?.timezone || '',
+].join('|');
+
+const clockMinutesForShift = (shift, now) => {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: shift?.timezone || 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(now);
+    const value = (type) => Number(parts.find((part) => part.type === type)?.value);
+    const hour = value('hour');
+    const minute = value('minute');
+    return Number.isFinite(hour) && Number.isFinite(minute) ? hour * 60 + minute : null;
+  } catch {
+    return now.getHours() * 60 + now.getMinutes();
+  }
+};
+
+const timeToMinutes = (value) => {
+  const [hour, minute] = String(value || '').split(':').map(Number);
+  return Number.isFinite(hour) && Number.isFinite(minute) ? hour * 60 + minute : null;
+};
+
+const isShiftActiveAt = (shift, now) => {
+  const current = clockMinutesForShift(shift, now);
+  const start = timeToMinutes(shift?.start_time);
+  const end = timeToMinutes(shift?.end_time);
+  if (current === null || start === null || end === null) return false;
+  return shift?.is_cross_midnight
+    ? current >= start || current <= end
+    : current >= start && current <= end;
+};
+
+const shiftDurationMinutes = (shift) => {
+  const start = timeToMinutes(shift?.start_time);
+  const end = timeToMinutes(shift?.end_time);
+  if (start === null || end === null) return Number.MAX_SAFE_INTEGER;
+  const duration = end - start;
+  return duration > 0 ? duration : duration + 24 * 60;
+};
+
 const Dashboard = () => {
   const navigate = useNavigate();
   const { user, logout } = useAuth();
@@ -73,9 +121,31 @@ const Dashboard = () => {
   const [chartData, setChartData] = useState([]);
   const [deptData, setDeptData] = useState([]);
   const [shiftSummary, setShiftSummary] = useState([]);
+  const [shiftSelection, setShiftSelection] = useState('auto');
+  const [dashboardNow, setDashboardNow] = useState(() => new Date());
   const [subscription, setSubscription] = useState(null);
   const [error, setError] = useState(null);
   const [activeDevices, setActiveDevices] = useState([]);
+
+  const autoShift = shiftSummary
+    .filter((shift) => isShiftActiveAt(shift, dashboardNow))
+    .sort((left, right) => shiftDurationMinutes(left) - shiftDurationMinutes(right))[0] || null;
+  const selectedShift = schoolFlow || isHostel || shiftSelection === 'all'
+    ? null
+    : shiftSelection === 'auto'
+      ? autoShift
+      : shiftSummary.find((shift) => shiftKey(shift) === shiftSelection) || autoShift;
+  const workforceStats = selectedShift ? {
+    ...stats,
+    total: selectedShift.total,
+    present: selectedShift.present,
+    absent: selectedShift.absent,
+    late: selectedShift.late,
+  } : stats;
+  const workforceChartData = selectedShift && Array.isArray(selectedShift.bar_data)
+    ? selectedShift.bar_data
+    : chartData;
+  const workforceScope = selectedShift?.name || 'All shifts';
 
   const isOnline = (lastActiveAt) => {
     if (!lastActiveAt) return false;
@@ -83,6 +153,11 @@ const Dashboard = () => {
     const now = new Date();
     return (now - last) < 5 * 60 * 1000;
   };
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setDashboardNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     // Load initial data from localStorage for instant loading
@@ -312,22 +387,22 @@ const Dashboard = () => {
           ) : (
             <div className={`grid grid-cols-1 md:grid-cols-2 ${lateMarkEnabled ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-6`}>
               <KpiCard
-                title={`Total ${peopleLabel}`}
-                value={stats.total}
-                subtext="Registered in system"
+                title={schoolFlow ? `Total ${peopleLabel}` : `${peopleLabel} in ${workforceScope}`}
+                value={schoolFlow ? stats.total : workforceStats.total}
+                subtext={schoolFlow || !selectedShift ? "Registered in system" : "Assigned to this shift"}
                 icon={Users}
                 color="bg-blue-600"
               />
               <KpiCard
-                title={schoolFlow ? "Present Today" : "Present This Shift"}
-                value={stats.present}
-                subtext={`${((stats.present / (stats.total || 1)) * 100).toFixed(0)}% ${schoolFlow ? 'attendance rate' : 'across active shifts'}`}
+                title={schoolFlow ? "Present Today" : selectedShift ? `Present — ${selectedShift.name}` : "Present Across Shifts"}
+                value={schoolFlow ? stats.present : workforceStats.present}
+                subtext={`${(((schoolFlow ? stats.present : workforceStats.present) / ((schoolFlow ? stats.total : workforceStats.total) || 1)) * 100).toFixed(0)}% attendance rate`}
                 icon={UserCheck}
                 color="bg-green-500"
               />
               <KpiCard
-                title={schoolFlow ? "Absent Today" : "Absent This Shift"}
-                value={stats.absent}
+                title={schoolFlow ? "Absent Today" : selectedShift ? `Absent — ${selectedShift.name}` : "Absent Across Shifts"}
+                value={schoolFlow ? stats.absent : workforceStats.absent}
                 subtext="Unaccounted for"
                 icon={UserX}
                 color="bg-red-500"
@@ -335,8 +410,8 @@ const Dashboard = () => {
               {lateMarkEnabled && (
                 <KpiCard
                   title="Late Arrivals"
-                  value={stats.late}
-                  subtext="Exceeded grace period"
+                  value={schoolFlow ? stats.late : workforceStats.late}
+                  subtext={schoolFlow ? "Exceeded grace period" : workforceScope}
                   icon={Clock}
                   color="bg-amber-500"
                 />
@@ -351,15 +426,36 @@ const Dashboard = () => {
                   <h3 className="text-lg font-bold text-slate-800">Live attendance by shift</h3>
                   <p className="text-sm text-slate-500">Overnight shifts stay on their starting date until the next shift begins.</p>
                 </div>
-                <span className="text-xs font-semibold text-slate-500 bg-slate-100 rounded-full px-3 py-1 self-start">
-                  {shiftSummary.length} {shiftSummary.length === 1 ? 'shift' : 'shifts'}
-                </span>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 self-start sm:self-auto">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+                    <span>Dashboard view</span>
+                    <select
+                      value={shiftSelection}
+                      onChange={(event) => setShiftSelection(event.target.value)}
+                      className="min-w-52 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    >
+                      <option value="auto">
+                        Current Shift (Auto){autoShift ? ` — ${autoShift.name}` : ' — none active'}
+                      </option>
+                      <option value="all">All Shifts</option>
+                      {shiftSummary.map((shift) => (
+                        <option key={shiftKey(shift)} value={shiftKey(shift)}>{shift.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <span className="text-xs font-semibold text-slate-500 bg-slate-100 rounded-full px-3 py-1">
+                    {shiftSummary.length} {shiftSummary.length === 1 ? 'shift' : 'shifts'}
+                  </span>
+                </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                 {shiftSummary.map((shift, index) => (
-                  <div
+                  <button
+                    type="button"
                     key={`${shift.id || shift.name}-${shift.start_time}-${index}`}
-                    className="rounded-xl border border-slate-200 bg-slate-50 p-4"
+                    onClick={() => setShiftSelection(shiftKey(shift))}
+                    aria-pressed={selectedShift ? shiftKey(selectedShift) === shiftKey(shift) : false}
+                    className={`rounded-xl border p-4 text-left transition-all ${selectedShift && shiftKey(selectedShift) === shiftKey(shift) ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-100' : 'border-slate-200 bg-slate-50 hover:border-blue-300 hover:bg-blue-50/50'}`}
                   >
                     <div className="flex items-start justify-between gap-3 mb-4">
                       <div>
@@ -389,7 +485,7 @@ const Dashboard = () => {
                     <p className="text-xs text-slate-500 mt-3">
                       {shift.checked_out} checked out · {shift.late} late
                     </p>
-                  </div>
+                  </button>
                 ))}
               </div>
             </section>
@@ -398,10 +494,14 @@ const Dashboard = () => {
           {/* Charts Section */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
-              <h3 className="text-lg font-bold text-slate-800 mb-6">{isHostel ? "Hostel Occupancy & Movement Trend (Last 7 Days)" : "Attendance Trend (Last 7 Days)"}</h3>
+              <h3 className="text-lg font-bold text-slate-800 mb-6">
+                {isHostel
+                  ? "Hostel Occupancy & Movement Trend (Last 7 Days)"
+                  : `Attendance Trend (Last 7 Days)${!schoolFlow ? ` — ${workforceScope}` : ''}`}
+              </h3>
               <div className="w-full">
                 <ResponsiveContainer width="100%" height={320}>
-                  <AreaChart data={chartData} margin={{ top: 10, right: 30, left: 0, bottom: 0 }}>
+                  <AreaChart data={!schoolFlow && !isHostel ? workforceChartData : chartData} margin={{ top: 10, right: 30, left: 0, bottom: 0 }}>
                     <defs>
                       <linearGradient id="colorPresent" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor="#2563eb" stopOpacity={0.1} />

@@ -482,6 +482,9 @@ def get_analytics(valid_data: PayrollReportRequest):
         
     # Analysis
     daily_stats = defaultdict(lambda: {"present": 0, "late": 0, "undertime": 0, "overtime": 0})
+    shift_daily_stats = defaultdict(
+        lambda: defaultdict(lambda: {"present": 0, "late": 0})
+    )
     current_shift_stats = {}
     person_stats = {}
     
@@ -517,6 +520,7 @@ def get_analytics(valid_data: PayrollReportRequest):
             shift_policy.timezone,
         ))
         live_shift = current_shift_stats.setdefault(shift_key, {
+            "key": shift_key,
             "id": shift_policy.shift_id,
             "name": shift_policy.name,
             "start_time": shift_policy.start_time,
@@ -558,6 +562,9 @@ def get_analytics(valid_data: PayrollReportRequest):
             # Update daily global stats
             daily_stats[d_str]["present"] += 1
             if is_late_day: daily_stats[d_str]["late"] += 1
+            shift_daily_stats[shift_key][d_str]["present"] += 1
+            if is_late_day:
+                shift_daily_stats[shift_key][d_str]["late"] += 1
             
         person_stats[pid] = {
             "name": person_info['name'],
@@ -599,6 +606,28 @@ def get_analytics(valid_data: PayrollReportRequest):
         bar_data.append({
             "name": d_name, "date": d_str, "present": p, "absent": a, "late": l, "total": len(persons)
         })
+
+    # Each shift carries the same compact seven-day series used by the main
+    # chart. The dashboard can switch views instantly without issuing another
+    # tenant query or accepting a client-provided SQL filter.
+    for shift in shift_summary:
+        per_day = shift_daily_stats[shift["key"]]
+        shift["bar_data"] = []
+        for d_str in all_dates:
+            present = per_day[d_str]["present"]
+            late = per_day[d_str]["late"]
+            try:
+                day_name = datetime.strptime(d_str, '%Y-%m-%d').strftime('%a')
+            except (ValueError, TypeError):
+                day_name = d_str
+            shift["bar_data"].append({
+                "name": day_name,
+                "date": d_str,
+                "present": present,
+                "absent": max(0, shift["total"] - present),
+                "late": late,
+                "total": shift["total"],
+            })
 
     overdue_leaves_count = 0
     pending_leaves_count = 0
