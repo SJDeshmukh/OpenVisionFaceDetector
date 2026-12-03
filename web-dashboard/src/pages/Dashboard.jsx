@@ -126,6 +126,7 @@ const Dashboard = () => {
   const [subscription, setSubscription] = useState(null);
   const [error, setError] = useState(null);
   const [activeDevices, setActiveDevices] = useState([]);
+  const hasMultipleShifts = shiftSummary.length > 1;
 
   const autoShift = shiftSummary
     .filter((shift) => isShiftActiveAt(shift, dashboardNow))
@@ -387,21 +388,21 @@ const Dashboard = () => {
           ) : (
             <div className={`grid grid-cols-1 md:grid-cols-2 ${lateMarkEnabled ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-6`}>
               <KpiCard
-                title={schoolFlow ? `Total ${peopleLabel}` : `${peopleLabel} in ${workforceScope}`}
+                title={schoolFlow || !hasMultipleShifts ? `Total ${peopleLabel}` : `${peopleLabel} in ${workforceScope}`}
                 value={schoolFlow ? stats.total : workforceStats.total}
-                subtext={schoolFlow || !selectedShift ? "Registered in system" : "Assigned to this shift"}
+                subtext={schoolFlow || !hasMultipleShifts || !selectedShift ? "Registered in system" : "Assigned to this shift"}
                 icon={Users}
                 color="bg-blue-600"
               />
               <KpiCard
-                title={schoolFlow ? "Present Today" : selectedShift ? `Present — ${selectedShift.name}` : "Present Across Shifts"}
+                title={schoolFlow ? "Present Today" : !hasMultipleShifts ? "Present This Shift" : selectedShift ? `Present — ${selectedShift.name}` : "Present Across Shifts"}
                 value={schoolFlow ? stats.present : workforceStats.present}
                 subtext={`${(((schoolFlow ? stats.present : workforceStats.present) / ((schoolFlow ? stats.total : workforceStats.total) || 1)) * 100).toFixed(0)}% attendance rate`}
                 icon={UserCheck}
                 color="bg-green-500"
               />
               <KpiCard
-                title={schoolFlow ? "Absent Today" : selectedShift ? `Absent — ${selectedShift.name}` : "Absent Across Shifts"}
+                title={schoolFlow ? "Absent Today" : !hasMultipleShifts ? "Absent This Shift" : selectedShift ? `Absent — ${selectedShift.name}` : "Absent Across Shifts"}
                 value={schoolFlow ? stats.absent : workforceStats.absent}
                 subtext="Unaccounted for"
                 icon={UserX}
@@ -411,7 +412,7 @@ const Dashboard = () => {
                 <KpiCard
                   title="Late Arrivals"
                   value={schoolFlow ? stats.late : workforceStats.late}
-                  subtext={schoolFlow ? "Exceeded grace period" : workforceScope}
+                  subtext={schoolFlow || !hasMultipleShifts ? "Exceeded grace period" : workforceScope}
                   icon={Clock}
                   color="bg-amber-500"
                 />
@@ -426,36 +427,39 @@ const Dashboard = () => {
                   <h3 className="text-lg font-bold text-slate-800">Live attendance by shift</h3>
                   <p className="text-sm text-slate-500">Overnight shifts stay on their starting date until the next shift begins.</p>
                 </div>
-                <div className="flex flex-col sm:flex-row sm:items-center gap-2 self-start sm:self-auto">
-                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
-                    <span>Dashboard view</span>
-                    <select
-                      value={shiftSelection}
-                      onChange={(event) => setShiftSelection(event.target.value)}
-                      className="min-w-52 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                    >
-                      <option value="auto">
-                        Current Shift (Auto){autoShift ? ` — ${autoShift.name}` : ' — none active'}
-                      </option>
-                      <option value="all">All Shifts</option>
-                      {shiftSummary.map((shift) => (
-                        <option key={shiftKey(shift)} value={shiftKey(shift)}>{shift.name}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <span className="text-xs font-semibold text-slate-500 bg-slate-100 rounded-full px-3 py-1">
-                    {shiftSummary.length} {shiftSummary.length === 1 ? 'shift' : 'shifts'}
-                  </span>
-                </div>
+                {hasMultipleShifts && (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 self-start sm:self-auto">
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+                      <span>Dashboard view</span>
+                      <select
+                        value={shiftSelection}
+                        onChange={(event) => setShiftSelection(event.target.value)}
+                        className="min-w-52 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                      >
+                        <option value="auto">
+                          Current Shift (Auto){autoShift ? ` — ${autoShift.name}` : ' — none active'}
+                        </option>
+                        <option value="all">All Shifts</option>
+                        {shiftSummary.map((shift) => (
+                          <option key={shiftKey(shift)} value={shiftKey(shift)}>{shift.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <span className="text-xs font-semibold text-slate-500 bg-slate-100 rounded-full px-3 py-1">
+                      {shiftSummary.length} shifts
+                    </span>
+                  </div>
+                )}
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                 {shiftSummary.map((shift, index) => (
                   <button
                     type="button"
+                    disabled={!hasMultipleShifts}
                     key={`${shift.id || shift.name}-${shift.start_time}-${index}`}
                     onClick={() => setShiftSelection(shiftKey(shift))}
-                    aria-pressed={selectedShift ? shiftKey(selectedShift) === shiftKey(shift) : false}
-                    className={`rounded-xl border p-4 text-left transition-all ${selectedShift && shiftKey(selectedShift) === shiftKey(shift) ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-100' : 'border-slate-200 bg-slate-50 hover:border-blue-300 hover:bg-blue-50/50'}`}
+                    aria-pressed={hasMultipleShifts && selectedShift ? shiftKey(selectedShift) === shiftKey(shift) : false}
+                    className={`rounded-xl border p-4 text-left transition-all ${hasMultipleShifts && selectedShift && shiftKey(selectedShift) === shiftKey(shift) ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-100' : hasMultipleShifts ? 'border-slate-200 bg-slate-50 hover:border-blue-300 hover:bg-blue-50/50' : 'border-slate-200 bg-slate-50 cursor-default'}`}
                   >
                     <div className="flex items-start justify-between gap-3 mb-4">
                       <div>
@@ -497,7 +501,7 @@ const Dashboard = () => {
               <h3 className="text-lg font-bold text-slate-800 mb-6">
                 {isHostel
                   ? "Hostel Occupancy & Movement Trend (Last 7 Days)"
-                  : `Attendance Trend (Last 7 Days)${!schoolFlow ? ` — ${workforceScope}` : ''}`}
+                  : `Attendance Trend (Last 7 Days)${!schoolFlow && hasMultipleShifts ? ` — ${workforceScope}` : ''}`}
               </h3>
               <div className="w-full">
                 <ResponsiveContainer width="100%" height={320}>
