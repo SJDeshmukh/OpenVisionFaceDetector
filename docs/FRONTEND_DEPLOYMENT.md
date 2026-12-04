@@ -7,6 +7,7 @@ Terraform or create replacement AWS infrastructure.
 ## Production targets
 
 - Website: `https://tapinx.in`
+- API/WebSocket origin: `https://api.tapinx.in` (CloudFront origin only)
 - S3 bucket: `tapinx-web-portal-532025488693-us-east-1-an`
 - CloudFront distribution: `E28VCKLNUS67BA`
 - AWS region for the bucket: `us-east-1`
@@ -15,6 +16,20 @@ The production build deliberately leaves `VITE_API_URL` empty. The application
 then uses `window.location.origin`, so API calls use `https://tapinx.in/api` and
 Socket.IO uses `https://tapinx.in/socket.io/` through the existing CloudFront
 behaviors.
+
+The EC2 Nginx listener must keep a valid certificate for `api.tapinx.in` even
+though browsers use the public `tapinx.in`/`www.tapinx.in` URL. If CloudFront
+returns 504 for every API route while `http://api.tapinx.in/api/health` remains
+healthy, restore the secure origin without rerunning the full installer:
+
+```bash
+git pull origin aws_deploy
+bash setup_aws.sh repair-api-tls
+```
+
+The repair command verifies DNS ownership, installs or reinstalls the existing
+Let's Encrypt certificate, checks the origin health endpoint over HTTPS, and
+then checks the same endpoint through CloudFront.
 
 ## Automated deployment
 

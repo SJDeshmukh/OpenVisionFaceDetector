@@ -6,14 +6,14 @@ load_dotenv() # Load environmental variables from .env early
 os.environ["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
 
 port = os.environ.get("PORT", "5001")
-bind = f"0.0.0.0:{port}"
+bind = os.environ.get("GUNICORN_BIND", f"0.0.0.0:{port}")
 workers = 1
 worker_class = "gthread"
 # Keep the t3.micro default bounded. Face inference is serialized in its own
 # native runtime lock; hundreds of Python request threads only multiply memory
 # pressure. Larger installations can raise this explicitly after load testing.
 threads = min(64, max(4, int(os.environ.get("GUNICORN_THREADS", "16"))))
-timeout = 120
+timeout = min(600, max(30, int(os.environ.get("GUNICORN_TIMEOUT", "120"))))
 keepalive = 5
 loglevel = "info"
 accesslog = "-"

@@ -7,6 +7,7 @@
 #   bash setup_aws.sh start    Start and health-check an installed backend deployment
 #   bash setup_aws.sh restart  Restart and health-check all application services
 #   bash setup_aws.sh stop     Stop OpenVision application services only
+#   bash setup_aws.sh repair-api-tls  Repair the CloudFront-to-EC2 HTTPS origin
 #   bash setup_aws.sh boot-check      Idempotently start and verify an installed deployment
 #   bash setup_aws.sh configure-mail  Securely configure Gmail SMTP and restart app services
 #   bash setup_aws.sh configure-ai    Choose/configure the XChat AI provider and restart the API
@@ -20,6 +21,7 @@
 #
 # Bare-metal environment overrides:
 #   DEPLOY_DOMAIN=tapinx.in    Public DNS name (default: tapinx.in)
+#   API_ORIGIN_DOMAIN=api.tapinx.in  CloudFront API origin (default: api.<DEPLOY_DOMAIN>)
 #   ENABLE_SSL=auto|yes|no     Provision Let's Encrypt when DNS resolves here
 #   MIGRATE_SQLITE=0|1         Import a legacy SQLite database (default: 0)
 
@@ -30,6 +32,12 @@ cd "$SCRIPT_DIR"
 
 ACTION="${1:-setup}"
 DEPLOY_DOMAIN="${DEPLOY_DOMAIN:-tapinx.in}"
+if [[ "$DEPLOY_DOMAIN" == api.* ]]; then
+    DEFAULT_API_ORIGIN_DOMAIN="$DEPLOY_DOMAIN"
+else
+    DEFAULT_API_ORIGIN_DOMAIN="api.${DEPLOY_DOMAIN#www.}"
+fi
+API_ORIGIN_DOMAIN="${API_ORIGIN_DOMAIN:-$DEFAULT_API_ORIGIN_DOMAIN}"
 ENABLE_SSL="${ENABLE_SSL:-auto}"
 MIGRATE_SQLITE="${MIGRATE_SQLITE:-0}"
 ENABLE_AMQP="${ENABLE_AMQP:-0}"
@@ -68,6 +76,10 @@ LIFECYCLE_ACTION="$ACTION"
     printf 'ERROR: DEPLOY_DOMAIN contains invalid characters.\n' >&2
     exit 1
 }
+[[ "$API_ORIGIN_DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || {
+    printf 'ERROR: API_ORIGIN_DOMAIN contains invalid characters.\n' >&2
+    exit 1
+}
 [[ "$ENABLE_SSL" =~ ^(auto|yes|no)$ ]] || {
     printf 'ERROR: ENABLE_SSL must be auto, yes, or no.\n' >&2
     exit 1
@@ -99,7 +111,13 @@ recover_systemd_services() {
     if [ "${RECOVER_SYSTEMD_SERVICES:-0}" = "1" ]; then
         printf 'Restoring OpenVision services after the failed deployment...\n' >&2
         sudo systemctl start postgresql pgbouncer 2>/dev/null || true
-        sudo systemctl start "$WHATSAPP_SERVICE" openvision-backend openvision-celery openvision-celery-io openvision-celery-beat 2>/dev/null || true
+        # Restore the portal independently from optional outbound gateways. A
+        # WhatsApp failure must never leave every API route returning 504.
+        sudo systemctl reset-failed openvision-backend openvision-celery openvision-celery-io openvision-celery-beat 2>/dev/null || true
+        sudo systemctl start openvision-backend 2>/dev/null || true
+        sudo systemctl start openvision-celery openvision-celery-io openvision-celery-beat 2>/dev/null || true
+        sudo systemctl reset-failed "$WHATSAPP_SERVICE" 2>/dev/null || true
+        sudo systemctl start "$WHATSAPP_SERVICE" 2>/dev/null || true
     fi
 }
 
@@ -714,6 +732,84 @@ wait_for_url() {
     return 1
 }
 
+install_bare_nginx_config() {
+    log "Installing backend Nginx configuration for ${API_ORIGIN_DOMAIN}"
+    sudo tee /etc/nginx/sites-available/face_detection >/dev/null <<NGINX
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${DEPLOY_DOMAIN} www.${DEPLOY_DOMAIN} ${API_ORIGIN_DOMAIN};
+    client_max_body_size 50M;
+
+    # The production frontend is owned by S3/CloudFront. This root is only a
+    # compatibility fallback for installations that still point at EC2.
+    root /var/www/face_detection;
+    index index.html;
+
+    location / {
+        try_files \$uri \$uri/ /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:5001;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+
+    location /socket.io/ {
+        proxy_pass http://127.0.0.1:5001/socket.io/;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 600s;
+    }
+}
+NGINX
+    sudo ln -sfn /etc/nginx/sites-available/face_detection /etc/nginx/sites-enabled/face_detection
+    sudo rm -f /etc/nginx/sites-enabled/default
+    sudo nginx -t
+    sudo systemctl enable --now nginx
+    sudo systemctl reload nginx
+}
+
+provision_api_origin_tls() {
+    local public_ip="${1:-}"
+    local origin_ip=""
+    local certificate_mode="--keep-until-expiring"
+    command -v certbot >/dev/null 2>&1 || die "Certbot is required to provision the API-origin certificate"
+    [ -n "$public_ip" ] || public_ip="$(curl -fsS --max-time 10 https://api.ipify.org || true)"
+    origin_ip="$(getent ahostsv4 "$API_ORIGIN_DOMAIN" 2>/dev/null | awk 'NR==1{print $1}' || true)"
+    [ -n "$origin_ip" ] || die "${API_ORIGIN_DOMAIN} does not resolve to an IPv4 address"
+    [ -n "$public_ip" ] || die "Unable to determine this server's public IPv4 address"
+    [ "$origin_ip" = "$public_ip" ] \
+        || die "${API_ORIGIN_DOMAIN} resolves to ${origin_ip}, not this server (${public_ip})"
+
+    # A setup rerun rewrites the generated Nginx block. Reinstalling an
+    # existing certificate restores its 443 listener without forcing an early
+    # renewal or consuming Let's Encrypt rate limits.
+    if sudo test -s "/etc/letsencrypt/live/${API_ORIGIN_DOMAIN}/fullchain.pem"; then
+        certificate_mode="--reinstall"
+    fi
+
+    log "Provisioning Let's Encrypt for CloudFront API origin ${API_ORIGIN_DOMAIN}"
+    sudo certbot --nginx -d "$API_ORIGIN_DOMAIN" --non-interactive --agree-tos \
+        --register-unsafely-without-email --redirect "$certificate_mode" \
+        || die "TLS provisioning failed for ${API_ORIGIN_DOMAIN}; CloudFront API requests would return 504"
+    wait_for_url "https://${API_ORIGIN_DOMAIN}/api/health" 20 \
+        || die "The API-origin certificate was installed, but its HTTPS health endpoint is unavailable"
+}
+
 require_active_systemd_service() {
     local service_name="$1"
     run_root systemctl is-active --quiet "$service_name" \
@@ -1301,7 +1397,25 @@ if [ "$ACTION" = "check" ]; then
             printf 'Docker Compose configuration: skipped (root .env not created yet)\n'
         fi
     fi
-    printf 'Bare-metal deployment will target domain: %s\n' "$DEPLOY_DOMAIN"
+    printf 'Bare-metal frontend domain: %s\n' "$DEPLOY_DOMAIN"
+    printf 'Bare-metal API origin domain: %s\n' "$API_ORIGIN_DOMAIN"
+    exit 0
+fi
+
+if [ "$ACTION" = "repair-api-tls" ]; then
+    require_source_tree
+    [ "$EUID" -ne 0 ] || die "Run this command as the normal deployment user, not with sudo"
+    [ "$(detected_deployment_mode)" = "bare" ] \
+        || die "repair-api-tls is only needed for the bare-metal EC2 deployment"
+    command -v nginx >/dev/null 2>&1 || die "Nginx is not installed"
+    command -v certbot >/dev/null 2>&1 || die "Certbot is not installed"
+    install_bare_nginx_config
+    provision_api_origin_tls
+    PUBLIC_WEB_DOMAIN="$DEPLOY_DOMAIN"
+    [[ "$PUBLIC_WEB_DOMAIN" == www.* ]] || PUBLIC_WEB_DOMAIN="www.${PUBLIC_WEB_DOMAIN}"
+    wait_for_url "https://${PUBLIC_WEB_DOMAIN}/api/health" 30 \
+        || die "The API origin is healthy, but CloudFront still cannot reach it; verify the distribution origin is ${API_ORIGIN_DOMAIN}"
+    printf 'API-origin TLS repaired. %s and its WebSocket origin are reachable through CloudFront.\n' "$PUBLIC_WEB_DOMAIN"
     exit 0
 fi
 
@@ -1376,14 +1490,16 @@ if [ "$ACTION" = "boot-check" ]; then
         fi
         run_root systemctl cat "$WHATSAPP_SERVICE" >/dev/null \
             || die "WhatsApp service is not installed; rerun setup_aws.sh once"
-        run_root systemctl "$SERVICE_ACTION" "$WHATSAPP_SERVICE"
-        wait_for_url "http://127.0.0.1:8080/health" 60 || die "WhatsApp gateway failed its post-boot health check"
+        # Bring the API back before checking optional outbound integrations so
+        # a broken WhatsApp session cannot take the whole portal offline.
         run_root systemctl "$SERVICE_ACTION" openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
-        require_active_systemd_service "$WHATSAPP_SERVICE"
         require_active_systemd_service openvision-backend
         require_active_systemd_service openvision-celery
         require_active_systemd_service openvision-celery-io
         require_active_systemd_service openvision-celery-beat
+        run_root systemctl "$SERVICE_ACTION" "$WHATSAPP_SERVICE"
+        wait_for_url "http://127.0.0.1:8080/health" 60 || die "WhatsApp gateway failed its post-boot health check"
+        require_active_systemd_service "$WHATSAPP_SERVICE"
     else
         die "Deployment mode is unknown; run setup_aws.sh once to install OpenVision"
     fi
@@ -1456,7 +1572,7 @@ if [ "$ACTION" = "configure-ai" ]; then
     exit 0
 fi
 
-[ "$ACTION" = "setup" ] || die "Unknown command '$ACTION'. Use setup, check, start, restart, stop, boot-check, configure-mail, configure-ai, omniroute-status, omniroute-password, or omniroute-key."
+[ "$ACTION" = "setup" ] || die "Unknown command '$ACTION'. Use setup, check, start, restart, stop, boot-check, repair-api-tls, configure-mail, configure-ai, omniroute-status, omniroute-password, or omniroute-key."
 require_source_tree
 [ "$EUID" -ne 0 ] || die "Run this script as the normal deployment user, not with sudo. It requests sudo only where needed."
 
@@ -1726,6 +1842,9 @@ if [ "$ENABLE_AMQP" = "1" ]; then
 fi
 env_set BACKEND_URL "http://${DEPLOY_DOMAIN}"
 env_set FRONTEND_URL "http://${DEPLOY_DOMAIN}"
+env_set GUNICORN_BIND "127.0.0.1:5001"
+[ -n "$(env_get GUNICORN_THREADS)" ] || env_set GUNICORN_THREADS "16"
+[ -n "$(env_get GUNICORN_TIMEOUT)" ] || env_set GUNICORN_TIMEOUT "120"
 if [[ "$DEPLOY_DOMAIN" == www.* ]]; then
     SOCKET_DOMAIN_ALIAS="${DEPLOY_DOMAIN#www.}"
 else
@@ -1795,61 +1914,15 @@ PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -U openvision_app -d face_detection 
     "SELECT CASE WHEN to_regclass('public.vendors') IS NOT NULL THEN 1 ELSE 0 END" | grep -q 1 \
     || die "PostgreSQL schema validation failed: vendors table is missing"
 
-log "Installing backend-only Nginx configuration for ${DEPLOY_DOMAIN}"
-sudo tee /etc/nginx/sites-available/face_detection >/dev/null <<NGINX
-server {
-    listen 80;
-    listen [::]:80;
-    server_name ${DEPLOY_DOMAIN} www.${DEPLOY_DOMAIN};
-    client_max_body_size 50M;
-
-    # Temporary compatibility fallback while production DNS still targets EC2.
-    # This directory is never built or updated by this startup script; new
-    # frontend releases remain owned exclusively by GitHub Actions/S3/CloudFront.
-    root /var/www/face_detection;
-    index index.html;
-
-    location / {
-        try_files \$uri \$uri/ /index.html;
-    }
-
-    location /api/ {
-        proxy_pass http://127.0.0.1:5001;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_read_timeout 600s;
-        proxy_send_timeout 600s;
-    }
-
-    location /socket.io/ {
-        proxy_pass http://127.0.0.1:5001/socket.io/;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_read_timeout 600s;
-    }
-}
-NGINX
-sudo ln -sfn /etc/nginx/sites-available/face_detection /etc/nginx/sites-enabled/face_detection
-sudo rm -f /etc/nginx/sites-enabled/default
-sudo nginx -t
-sudo systemctl enable --now nginx
-sudo systemctl reload nginx
+install_bare_nginx_config
 
 log "Installing application-scoped systemd services"
 sudo tee /etc/systemd/system/openvision-backend.service >/dev/null <<UNIT
 [Unit]
 Description=OpenVision API
-After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service ${WHATSAPP_SERVICE}
+After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service
 Requires=pgbouncer.service
-Wants=network-online.target ${WHATSAPP_SERVICE}
+Wants=network-online.target
 
 [Service]
 Type=simple
@@ -1859,10 +1932,9 @@ WorkingDirectory=${SCRIPT_DIR}/backend
 Environment="PATH=${SCRIPT_DIR}/backend/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="PYTHONPATH=${SCRIPT_DIR}/backend:${SCRIPT_DIR}"
 EnvironmentFile=${ENV_FILE}
-# Flask-SocketIO's native threading transport keeps one Gunicorn thread for
-# each connected WebSocket/long-poll client. Keep enough capacity for the
-# connected kiosks plus interactive API requests on the single low-RAM worker.
-ExecStart=${SCRIPT_DIR}/backend/.venv/bin/gunicorn --worker-class gthread --workers 1 --threads 192 --bind 127.0.0.1:5001 app:app --timeout 600
+# Keep request concurrency bounded on small instances. The checked-in config
+# permits explicit environment overrides without creating hundreds of threads.
+ExecStart=${SCRIPT_DIR}/backend/.venv/bin/gunicorn --config ${SCRIPT_DIR}/backend/gunicorn_config.py app:app
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
@@ -1877,9 +1949,9 @@ UNIT
 sudo tee /etc/systemd/system/openvision-celery.service >/dev/null <<UNIT
 [Unit]
 Description=OpenVision Celery Worker
-After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service ${WHATSAPP_SERVICE}
+After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service
 Requires=pgbouncer.service
-Wants=network-online.target ${WHATSAPP_SERVICE}
+Wants=network-online.target
 
 [Service]
 Type=simple
@@ -1910,9 +1982,9 @@ UNIT
 sudo tee /etc/systemd/system/openvision-celery-io.service >/dev/null <<UNIT
 [Unit]
 Description=OpenVision Celery I/O Worker
-After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service ${WHATSAPP_SERVICE}
+After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service
 Requires=pgbouncer.service
-Wants=network-online.target ${WHATSAPP_SERVICE}
+Wants=network-online.target
 
 [Service]
 Type=simple
@@ -1942,9 +2014,9 @@ UNIT
 sudo tee /etc/systemd/system/openvision-celery-beat.service >/dev/null <<UNIT
 [Unit]
 Description=OpenVision Celery Beat Scheduler
-After=network-online.target pgbouncer.service redis-server.service rabbitmq-server.service ${WHATSAPP_SERVICE} openvision-celery.service openvision-celery-io.service
+After=network-online.target pgbouncer.service redis-server.service rabbitmq-server.service openvision-celery.service openvision-celery-io.service
 Requires=pgbouncer.service
-Wants=network-online.target ${WHATSAPP_SERVICE}
+Wants=network-online.target
 
 [Service]
 Type=simple
@@ -1969,17 +2041,17 @@ UNIT
 sudo systemctl daemon-reload
 sudo systemctl enable pgbouncer "$WHATSAPP_SERVICE" openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
 sudo systemctl is-active --quiet pgbouncer
+sudo systemctl restart openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+sudo systemctl is-active --quiet openvision-backend
+sudo systemctl is-active --quiet openvision-celery
+sudo systemctl is-active --quiet openvision-celery-io
+sudo systemctl is-active --quiet openvision-celery-beat
 sudo systemctl restart "$WHATSAPP_SERVICE"
 wait_for_url "http://127.0.0.1:8080/health" 60 || {
     sudo journalctl -u "$WHATSAPP_SERVICE" -n 100 --no-pager || true
     die "WhatsApp gateway did not become healthy"
 }
-sudo systemctl restart openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
 sudo systemctl is-active --quiet "$WHATSAPP_SERVICE"
-sudo systemctl is-active --quiet openvision-backend
-sudo systemctl is-active --quiet openvision-celery
-sudo systemctl is-active --quiet openvision-celery-io
-sudo systemctl is-active --quiet openvision-celery-beat
 
 printf 'bare\n' > "$MODE_FILE"
 chmod 600 "$MODE_FILE"
@@ -2005,27 +2077,18 @@ fi
 
 SSL_ENABLED=0
 if [ "$ENABLE_SSL" != "no" ]; then
-    DOMAIN_IP="$(getent ahostsv4 "$DEPLOY_DOMAIN" 2>/dev/null | awk 'NR==1{print $1}' || true)"
-    if [ "$ENABLE_SSL" = "yes" ] || { [ "$ENABLE_SSL" = "auto" ] && [ -n "$DOMAIN_IP" ] && [ "$DOMAIN_IP" = "$PUBLIC_IP" ]; }; then
-        log "Provisioning Let's Encrypt for ${DEPLOY_DOMAIN}"
-        CERTBOT_DOMAINS=(-d "$DEPLOY_DOMAIN")
-        WWW_IP="$(getent ahostsv4 "www.${DEPLOY_DOMAIN}" 2>/dev/null | awk 'NR==1{print $1}' || true)"
-        [ -n "$WWW_IP" ] && [ "$WWW_IP" = "$PUBLIC_IP" ] && CERTBOT_DOMAINS+=(-d "www.${DEPLOY_DOMAIN}")
-        if sudo certbot --nginx "${CERTBOT_DOMAINS[@]}" --non-interactive --agree-tos \
-            --register-unsafely-without-email --redirect; then
-            SSL_ENABLED=1
-            env_set BACKEND_URL "https://${DEPLOY_DOMAIN}"
-            env_set FRONTEND_URL "https://${DEPLOY_DOMAIN}"
-            env_set SOCKET_ALLOWED_ORIGINS "https://${DEPLOY_DOMAIN},https://${SOCKET_DOMAIN_ALIAS}"
-            sudo systemctl restart openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
-            wait_for_url "https://${DEPLOY_DOMAIN}/api/health" 20 \
-                || die "HTTPS certificate was installed, but the public health endpoint is unavailable"
-        else
-            printf 'WARNING: SSL provisioning failed; HTTP deployment remains available. Check DNS and rerun Certbot.\n' >&2
-        fi
+    API_ORIGIN_IP="$(getent ahostsv4 "$API_ORIGIN_DOMAIN" 2>/dev/null | awk 'NR==1{print $1}' || true)"
+    if [ "$ENABLE_SSL" = "yes" ] || { [ "$ENABLE_SSL" = "auto" ] && [ -n "$API_ORIGIN_IP" ] && [ "$API_ORIGIN_IP" = "$PUBLIC_IP" ]; }; then
+        provision_api_origin_tls "$PUBLIC_IP"
+        SSL_ENABLED=1
+        env_set BACKEND_URL "https://${DEPLOY_DOMAIN}"
+        env_set FRONTEND_URL "https://${DEPLOY_DOMAIN}"
+        env_set SOCKET_ALLOWED_ORIGINS "https://${DEPLOY_DOMAIN},https://${SOCKET_DOMAIN_ALIAS}"
+        sudo systemctl restart openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
     else
-        printf 'SSL skipped: %s resolves to %s, but this server public IP is %s.\n' \
-            "$DEPLOY_DOMAIN" "${DOMAIN_IP:-nothing}" "$PUBLIC_IP"
+        printf 'SSL skipped: API origin %s resolves to %s, but this server public IP is %s.\n' \
+            "$API_ORIGIN_DOMAIN" "${API_ORIGIN_IP:-nothing}" "$PUBLIC_IP"
+        printf 'WARNING: CloudFront API and WebSocket requests require HTTPS on the configured origin.\n' >&2
     fi
 fi
 
@@ -2035,9 +2098,9 @@ printf '\n%s\n' "===============================================================
 printf '%s\n' "OPENVISION BARE-METAL DEPLOYMENT COMPLETED"
 printf '%s\n' "=============================================================================="
 if [ "$SSL_ENABLED" -eq 1 ]; then
-    printf 'API:       https://%s/api\n' "$DEPLOY_DOMAIN"
+    printf 'API origin: https://%s/api\n' "$API_ORIGIN_DOMAIN"
 else
-    printf 'API:       http://%s/api\n' "$DEPLOY_DOMAIN"
+    printf 'API origin: http://%s/api (CloudFront HTTPS origin unavailable)\n' "$API_ORIGIN_DOMAIN"
 fi
 printf 'Frontend:  deployed independently by GitHub Actions to S3/CloudFront\n'
 printf 'Local health: http://127.0.0.1:5001/api/health\n'
