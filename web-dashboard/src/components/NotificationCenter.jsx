@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
+import { useSocket } from '../context/SocketContext';
 
 const iconForCategory = (category) => {
   switch (category) {
@@ -34,6 +35,7 @@ const relativeTime = (raw) => {
 
 const NotificationCenter = () => {
   const { user, staffSession } = useAuth();
+  const { socket } = useSocket() || {};
   const navigate = useNavigate();
   const rootRef = useRef(null);
   const [open, setOpen] = useState(false);
@@ -72,6 +74,13 @@ const NotificationCenter = () => {
       window.removeEventListener('focus', refreshOnFocus);
     };
   }, [identityKey, loadNotifications]);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const refresh = () => loadNotifications({ quiet: true });
+    socket.on('notification_updated', refresh);
+    return () => socket.off('notification_updated', refresh);
+  }, [socket, loadNotifications]);
 
   useEffect(() => {
     if (!open) return undefined;

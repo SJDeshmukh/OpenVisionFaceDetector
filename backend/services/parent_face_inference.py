@@ -60,6 +60,7 @@ class FrameAnalysis:
     moire_score: float
     yaw_ratio: float
     face_area_ratio: float
+    quality: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,7 @@ class CaptureAnalysis:
     live_score: float
     moire_score: float
     challenge_passed: bool
+    quality: dict | None = None
 
 
 def encode_fid1(embedding: np.ndarray) -> str:
@@ -407,8 +409,37 @@ class ParentFaceInference:
             eye_distance = max(abs(float(landmarks[2] - landmarks[0])), 1.0)
             yaw_ratio = (float(landmarks[4]) - float(landmarks[0] + landmarks[2]) / 2.0) / eye_distance
             area_ratio = (face_width * face_height) / float(width * height)
+            gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+            brightness = float(np.mean(gray) / 255.0)
+            sharpness_variance = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            # A score of 50 is the minimum accepted boundary; values closer to
+            # the capture ideal rise toward 100. This keeps the UI score and
+            # the server's sufficient/insufficient decision consistent.
+            lighting_score = max(0.0, min(1.0, 1.0 - abs(brightness - 0.52) / 0.72))
+            sharpness_score = max(0.0, min(1.0, sharpness_variance / 48.0))
+            face_size_score = max(0.0, min(1.0, area_ratio / 0.07))
+            pose_score = max(0.0, min(1.0, 1.0 - abs(yaw_ratio) / 0.70))
+            overall_score = (
+                lighting_score * 0.25
+                + sharpness_score * 0.30
+                + face_size_score * 0.25
+                + pose_score * 0.20
+            )
+            quality = {
+                "overall": round(overall_score, 4),
+                "lighting": round(lighting_score, 4),
+                "sharpness": round(sharpness_score, 4),
+                "face_size": round(face_size_score, 4),
+                "pose": round(pose_score, 4),
+                "sufficient": bool(
+                    0.16 <= brightness <= 0.88
+                    and sharpness_variance >= 24.0
+                    and area_ratio >= 0.035
+                    and abs(yaw_ratio) <= 0.35
+                ),
+            }
             embedding = self._embedding(self.align(rgb, landmarks))
-            return FrameAnalysis(embedding, live_score, moire_score, yaw_ratio, area_ratio)
+            return FrameAnalysis(embedding, live_score, moire_score, yaw_ratio, area_ratio, quality)
 
     def analyze_capture(self, frames: Iterable[str | bytes], challenge_action: str) -> CaptureAnalysis:
         values = list(frames)
@@ -449,11 +480,18 @@ class ParentFaceInference:
         if norm < 1e-8:
             raise ParentFaceError("Unable to create a stable face template")
         embedding = (embedding / norm).astype(np.float32)
+        quality_keys = ("lighting", "sharpness", "face_size", "pose", "overall")
+        quality = {
+            key: round(min(float((item.quality or {}).get(key, 0.0)) for item in analyses), 4)
+            for key in quality_keys
+        }
+        quality["sufficient"] = all(bool((item.quality or {}).get("sufficient")) for item in analyses)
         return CaptureAnalysis(
             embedding=embedding,
             live_score=min(item.live_score for item in analyses),
             moire_score=max(item.moire_score for item in analyses),
             challenge_passed=True,
+            quality=quality,
         )
 
 

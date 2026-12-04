@@ -218,6 +218,104 @@ def _challenge_hash(challenge_id):
     return hashlib.sha256(str(challenge_id).encode("utf-8")).hexdigest()
 
 
+def _registration_request_hash(request_id):
+    return hashlib.sha256(str(request_id).encode("utf-8")).hexdigest()
+
+
+def _completed_registration_response(cursor, *, request_id, vendor_id, parent_id, challenge_id):
+    if not request_id:
+        return None
+    cursor.execute(
+        """SELECT status, response_json, challenge_hash
+             FROM parent_face_registration_requests
+            WHERE request_hash = ? AND vendor_id = ? AND parent_id = ?""",
+        (_registration_request_hash(request_id), vendor_id, parent_id),
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise ParentFaceError("Registration request is invalid or expired")
+    item = get_row_dict(row)
+    if not isinstance(item, dict):
+        item = {"status": row[0], "response_json": row[1], "challenge_hash": row[2]}
+    if item.get("challenge_hash") != _challenge_hash(challenge_id):
+        raise ParentFaceError("Registration request does not match this secure capture")
+    if item.get("status") != "completed":
+        return None
+    try:
+        response = json.loads(item.get("response_json") or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        response = {}
+    response["idempotent_replay"] = True
+    return response
+
+
+def _record_parent_face_mismatch(conn, cursor, *, vendor_id, parent, leave_request_id, similarity):
+    """Persist a tenant-scoped strike and revoke the parent session at three strikes."""
+    cursor.execute(
+        "SELECT COALESCE(session_version, 1) FROM parent_users WHERE id = ? AND vendor_id = ?",
+        (parent["id"], vendor_id),
+    )
+    session_row = cursor.fetchone()
+    database_session_version = int((session_row[0] if session_row else 1) or 1)
+    try:
+        session_version = int((_parent_token_payload() or {}).get("sv"))
+    except (TypeError, ValueError):
+        session_version = database_session_version
+    client_ip = str(get_client_ip() or "unknown")[:64]
+    user_agent = str(request.headers.get("User-Agent") or "Unknown device")[:255]
+    cursor.execute(
+        """INSERT INTO parent_security_events
+               (vendor_id, parent_id, leave_request_id, event_type, session_version,
+                client_ip, user_agent, similarity, details)
+             VALUES (?, ?, ?, 'face_mismatch', ?, ?, ?, ?, ?)""",
+        (
+            vendor_id, parent["id"], leave_request_id, session_version,
+            client_ip, user_agent, float(similarity),
+            json.dumps({"threshold": PARENT_FACE_MATCH_THRESHOLD}, separators=(",", ":")),
+        ),
+    )
+    cursor.execute(
+        """SELECT COUNT(*) FROM parent_security_events
+            WHERE vendor_id = ? AND parent_id = ? AND session_version = ?
+              AND event_type = 'face_mismatch'""",
+        (vendor_id, parent["id"], session_version),
+    )
+    count_row = cursor.fetchone()
+    attempts_used = int((count_row[0] if count_row else 1) or 1)
+    locked = attempts_used >= 3
+    if locked:
+        cursor.execute(
+            """UPDATE parent_users
+                  SET session_version = COALESCE(session_version, 1) + 1,
+                      device_id = NULL, fcm_token = NULL
+                WHERE id = ? AND vendor_id = ? AND COALESCE(session_version, 1) = ?""",
+            (parent["id"], vendor_id, session_version),
+        )
+        if getattr(cursor, "rowcount", 0) == 1:
+            cursor.execute(
+                """INSERT INTO parent_security_events
+                       (vendor_id, parent_id, leave_request_id, event_type, session_version,
+                        client_ip, user_agent, similarity, details)
+                     VALUES (?, ?, ?, 'session_locked', ?, ?, ?, ?, ?)""",
+                (
+                    vendor_id, parent["id"], leave_request_id, session_version,
+                    client_ip, user_agent, float(similarity),
+                    json.dumps({"reason": "three_face_mismatches"}, separators=(",", ":")),
+                ),
+            )
+    conn.commit()
+    try:
+        from app import socketio
+        socketio.emit(
+            "notification_updated",
+            {"category": "security", "vendor_id": vendor_id},
+            room=f"vendor_{vendor_id}",
+        )
+    except Exception:
+        logger.debug("Parent security socket notification skipped", exc_info=True)
+    return attempts_used, max(0, 3 - attempts_used), locked
+
+
 def _valid_parent_face_challenge(
     cursor, *, challenge_id, vendor_id, parent_id, purpose, leave_request_id=None
 ):
@@ -261,7 +359,8 @@ def _valid_parent_face_challenge(
 
 
 def _consume_parent_face_challenge(
-    conn, cursor, *, challenge_id, vendor_id, parent_id, purpose, leave_request_id=None
+    conn, cursor, *, challenge_id, vendor_id, parent_id, purpose, leave_request_id=None,
+    commit=True,
 ):
     now = datetime.now(timezone.utc)
     item = _valid_parent_face_challenge(
@@ -281,7 +380,8 @@ def _consume_parent_face_challenge(
     if getattr(cursor, "rowcount", 0) != 1:
         conn.rollback()
         raise ParentFaceError("Face challenge was already used")
-    conn.commit()
+    if commit:
+        conn.commit()
     return str(item.get("action") or "")
 
 
@@ -295,6 +395,25 @@ def _capture_frames(data, primary_key):
     if not values:
         raise ParentFaceError("Live camera frames are required")
     return values
+
+
+def _registration_quality_error(quality):
+    quality = quality if isinstance(quality, dict) else {}
+    if quality.get("sufficient"):
+        return None
+    scores = {
+        "lighting": float(quality.get("lighting") or 0.0),
+        "sharpness": float(quality.get("sharpness") or 0.0),
+        "face_size": float(quality.get("face_size") or 0.0),
+        "pose": float(quality.get("pose") or 0.0),
+    }
+    weakest = min(scores, key=scores.get)
+    return {
+        "lighting": "Improve the lighting on your face and avoid strong backlight",
+        "sharpness": "Hold the phone steady and clean the camera lens",
+        "face_size": "Move a little closer while keeping your whole face inside the oval",
+        "pose": "Look straight at the camera with your face level",
+    }[weakest]
 
 
 def _parent_face_json():
@@ -338,10 +457,15 @@ def _verify_parent_capture(
             parent_id=parent["id"],
             purpose=purpose,
             leave_request_id=leave_request_id,
+            commit=purpose != "enrollment",
         )
         action = str(item.get("action") or "")
         conn.commit()
         capture = get_parent_face_inference().analyze_capture(frames, action)
+        if purpose == "enrollment":
+            quality_error = _registration_quality_error(capture.quality)
+            if quality_error:
+                raise ParentFaceError(quality_error)
         _consume_parent_face_challenge(
             conn,
             cursor,
@@ -356,7 +480,7 @@ def _verify_parent_capture(
     # templates, liveness flags and similarity scores are deliberately ignored.
     frame = get_parent_face_inference().analyze_frame(frames[0])
     from services.parent_face_inference import CaptureAnalysis
-    return CaptureAnalysis(frame.embedding, frame.live_score, frame.moire_score, True)
+    return CaptureAnalysis(frame.embedding, frame.live_score, frame.moire_score, True, frame.quality)
 
 
 @leave_bp.route("/parent/face-challenge", methods=["POST"])
@@ -411,6 +535,7 @@ def create_parent_face_challenge():
                 return jsonify({"error": "Leave request is awaiting another approval stage"}), 409
 
         challenge_id = secrets.token_urlsafe(32)
+        registration_request_id = secrets.token_urlsafe(24) if purpose == "enrollment" else None
         required_frames = 7 if purpose == "enrollment" else 3
         action = "straight_face" if purpose == "enrollment" else "straight_face_3"
         now = datetime.now(timezone.utc)
@@ -418,6 +543,10 @@ def create_parent_face_challenge():
         cursor.execute(
             "DELETE FROM parent_face_challenges WHERE expires_at < ?",
             ((now - timedelta(days=1)).isoformat(),),
+        )
+        cursor.execute(
+            "DELETE FROM parent_face_registration_requests WHERE created_at < ?",
+            ((now - timedelta(days=7)).isoformat(),),
         )
         cursor.execute(
             """INSERT INTO parent_face_challenges
@@ -428,6 +557,16 @@ def create_parent_face_challenge():
                 leave_request_id, action, expires_at.isoformat(),
             ),
         )
+        if registration_request_id:
+            cursor.execute(
+                """INSERT INTO parent_face_registration_requests
+                       (request_hash, vendor_id, parent_id, challenge_hash, status, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, 'pending', ?, ?)""",
+                (
+                    _registration_request_hash(registration_request_id), vendor_id, parent["id"],
+                    _challenge_hash(challenge_id), now.isoformat(), now.isoformat(),
+                ),
+            )
         conn.commit()
         return jsonify({
             "challenge_id": challenge_id,
@@ -435,6 +574,7 @@ def create_parent_face_challenge():
             "instruction": "Look straight and keep your whole face inside the oval",
             "required_frames": required_frames,
             "expires_at": expires_at.isoformat(),
+            "registration_request_id": registration_request_id,
         })
     finally:
         conn.close()
@@ -499,9 +639,19 @@ def check_parent_face_frame():
     except RuntimeError:
         logger.exception("Parent face frame validation is unavailable")
         return jsonify({"error": "Face verification is temporarily unavailable"}), 503
+    if purpose == "enrollment":
+        quality_error = _registration_quality_error(analysis.quality)
+        if quality_error:
+            return jsonify({
+                "error": quality_error,
+                "code": "INVALID_FRAME",
+                "quality": analysis.quality or {},
+            }), 422
     return jsonify({
         "valid": True,
         "live_score": round(float(analysis.live_score), 4),
+        "moire_score": round(float(analysis.moire_score), 4),
+        "quality": analysis.quality or {},
     })
 
 
@@ -1833,6 +1983,8 @@ def parent_register_face():
     except ParentFaceError as exc:
         return jsonify({"error": str(exc)}), 400
     student_number = str(data.get("student_number") or "").strip()
+    challenge_id = str(data.get("challenge_id") or "").strip()
+    registration_request_id = str(data.get("registration_request_id") or "").strip()
     face_image = data.get("face_image")
     captured_frames = data.get("captured_frames")
     if not face_image and isinstance(captured_frames, list) and captured_frames:
@@ -1840,6 +1992,8 @@ def parent_register_face():
     
     if not student_number or not face_image:
         return jsonify({"error": "student_number and live camera frames are required"}), 400
+    if _parent_token_platform() == "web" and (not challenge_id or not registration_request_id):
+        return jsonify({"error": "A secure registration request ID is required"}), 400
 
     conn = get_db_connection()
     c = conn.cursor()
@@ -1851,6 +2005,21 @@ def parent_register_face():
     if student_number.strip().lower() != str(parent["student_number"]).strip().lower():
         conn.close()
         return jsonify({"error": "This parent account is not linked to that student"}), 403
+
+    try:
+        completed_response = _completed_registration_response(
+            c,
+            request_id=registration_request_id,
+            vendor_id=vendor_id,
+            parent_id=parent["id"],
+            challenge_id=challenge_id,
+        )
+    except ParentFaceError as exc:
+        conn.close()
+        return jsonify({"error": str(exc)}), 409
+    if completed_response is not None:
+        conn.close()
+        return jsonify(completed_response)
 
     # If this parent already has a registered face, flag it immediately instead
     # of silently overwriting. Re-registration must go through the face-reset flow.
@@ -1900,21 +2069,46 @@ def parent_register_face():
             return jsonify({"error": dup_err}), 409
 
         if is_pg:
-            c.execute("UPDATE parent_users SET face_image = %s, face_template = %s, face_server_template = %s, face_server_model_version = %s WHERE id = %s AND vendor_id = %s",
+            c.execute("UPDATE parent_users SET face_image = %s, face_template = %s, face_server_template = %s, face_server_model_version = %s WHERE id = %s AND vendor_id = %s AND COALESCE(face_image, '') = '' AND COALESCE(face_template, '') = '' AND COALESCE(face_server_template, '') = ''",
                       (face_image, server_template, server_template, PARENT_FACE_PIPELINE_VERSION, parent["id"], vendor_id))
         else:
-            c.execute("UPDATE parent_users SET face_image = ?, face_template = ?, face_server_template = ?, face_server_model_version = ? WHERE id = ? AND vendor_id = ?",
+            c.execute("UPDATE parent_users SET face_image = ?, face_template = ?, face_server_template = ?, face_server_model_version = ? WHERE id = ? AND vendor_id = ? AND COALESCE(face_image, '') = '' AND COALESCE(face_template, '') = '' AND COALESCE(face_server_template, '') = ''",
                       (face_image, server_template, server_template, PARENT_FACE_PIPELINE_VERSION, parent["id"], vendor_id))
         if c.rowcount == 0:
-            conn.close()
-            return jsonify({"status": "error", "error": "Parent record not found for this student."}), 404
-        conn.commit()
-        conn.close()
-        return jsonify({
+            conn.rollback()
+            return jsonify({
+                "status": "already_registered",
+                "error": "Another secure registration has already completed for this parent account.",
+            }), 409
+        response_payload = {
             "status": "success",
             "server_verification_ready": True,
             "live_score": round(float(capture.live_score), 4),
-        })
+            "quality": capture.quality or {},
+            "registration_request_id": registration_request_id or None,
+        }
+        if registration_request_id:
+            c.execute(
+                """UPDATE parent_face_registration_requests
+                      SET status = 'completed', response_json = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE request_hash = ? AND vendor_id = ? AND parent_id = ?
+                      AND challenge_hash = ? AND status = 'pending'""",
+                (
+                    json.dumps(response_payload, separators=(",", ":")),
+                    _registration_request_hash(registration_request_id), vendor_id, parent["id"],
+                    _challenge_hash(challenge_id),
+                ),
+            )
+            if c.rowcount != 1:
+                conn.rollback()
+                return jsonify({"error": "Registration request was already processed"}), 409
+        conn.commit()
+        try:
+            from services.parent_security_notification_service import notify_parent_security_event_async
+            notify_parent_security_event_async(vendor_id, parent["id"], "registration_succeeded")
+        except Exception:
+            logger.warning("Unable to queue parent registration notification", exc_info=True)
+        return jsonify(response_payload)
     except Exception:
         conn.rollback()
         logger.exception("Unable to register parent face")
@@ -2033,7 +2227,28 @@ def parent_approve_request():
             return jsonify({"error": "Face verification is temporarily unavailable"}), 503
 
         if not verified:
-            return jsonify({"error": "Face verification failed", "similarity": similarity}), 401
+            attempts_used, attempts_remaining, locked = _record_parent_face_mismatch(
+                conn,
+                c,
+                vendor_id=vendor_id,
+                parent=parent,
+                leave_request_id=request_id,
+                similarity=similarity,
+            )
+            if locked:
+                return jsonify({
+                    "error": "Face verification failed three times. This parent session has been signed out for security.",
+                    "code": "UNAUTHORIZED",
+                    "reason_code": "PARENT_FACE_SESSION_LOCKED",
+                    "attempts_used": attempts_used,
+                    "attempts_remaining": 0,
+                }), 401
+            return jsonify({
+                "error": f"Face did not match the registered parent. {attempts_remaining} attempt{'s' if attempts_remaining != 1 else ''} remaining.",
+                "code": "FACE_MISMATCH",
+                "attempts_used": attempts_used,
+                "attempts_remaining": attempts_remaining,
+            }), 401
 
         capture_digest = hashlib.sha256(_decode_parent_capture(captured_face)).hexdigest()
 

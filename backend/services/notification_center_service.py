@@ -245,7 +245,7 @@ def _advance_items(cursor, principal):
 def _face_reset_items(cursor, principal):
     if principal.get("role") not in {"admin", "vendor_admin"}:
         return []
-    if "parent_login" not in principal.get("features", set()):
+    if not {"parent_login", "leave_management"}.intersection(principal.get("features", set())):
         return []
     cursor.execute(
         """
@@ -270,6 +270,73 @@ def _face_reset_items(cursor, principal):
         )
         for row in (_row_dict(raw) for raw in cursor.fetchall())
     ]
+
+
+def _parent_security_event_items(cursor, principal):
+    role = str(principal.get("role") or "").strip().lower()
+    if role not in {"admin", "vendor_admin", "owner", "rector"}:
+        return []
+    if not {"parent_login", "leave_management"}.intersection(principal.get("features", set())):
+        return []
+    try:
+        cursor.execute(
+            """SELECT pse.id, pse.event_type, pse.leave_request_id, pse.client_ip,
+                      pse.similarity, pse.created_at, pu.username AS parent_username,
+                      pu.student_number, f.name AS student_name,
+                      (SELECT COUNT(*) FROM parent_security_events strikes
+                        WHERE strikes.vendor_id = pse.vendor_id
+                          AND strikes.parent_id = pse.parent_id
+                          AND strikes.session_version = pse.session_version
+                          AND strikes.event_type = 'face_mismatch'
+                          AND strikes.created_at <= pse.created_at) AS attempt_number
+                 FROM parent_security_events pse
+                 JOIN parent_users pu ON pu.id = pse.parent_id AND pu.vendor_id = pse.vendor_id
+                 LEFT JOIN faces f ON f.id = pu.selected_person_id AND f.vendor_id = pse.vendor_id
+                WHERE pse.vendor_id = ?
+                  AND pse.event_type IN ('face_mismatch', 'session_locked')
+                  AND (
+                        pse.event_type = 'session_locked'
+                        OR NOT EXISTS (
+                            SELECT 1 FROM parent_security_events locked
+                             WHERE locked.vendor_id = pse.vendor_id
+                               AND locked.parent_id = pse.parent_id
+                               AND locked.session_version = pse.session_version
+                               AND locked.event_type = 'session_locked'
+                        )
+                  )
+                ORDER BY pse.created_at DESC, pse.id DESC
+                LIMIT 30""",
+            (principal.get("vendor_id"),),
+        )
+    except Exception:
+        # Older local/test databases can briefly exist before startup migrations.
+        return []
+
+    items = []
+    for raw in cursor.fetchall():
+        row = _row_dict(raw)
+        locked = row.get("event_type") == "session_locked"
+        student = row.get("student_name") or row.get("student_number") or "Student"
+        parent = row.get("parent_username") or "parent account"
+        attempt = min(int(row.get("attempt_number") or 0), 3)
+        ip = row.get("client_ip") or "unknown IP"
+        title = "Parent session locked after face mismatches" if locked else "Suspicious parent face mismatch"
+        message = (
+            f"{student} · {parent} · IP {ip} · "
+            + ("session signed out" if locked else f"attempt {attempt} of 3")
+        )
+        items.append(
+            _item(
+                f"parent-security:{row['id']}:{row.get('event_type')}",
+                "security",
+                title,
+                message,
+                row.get("created_at"),
+                "/leave-management?tab=pending",
+                "high",
+            )
+        )
+    return items
 
 
 def _hostel_alert_items(cursor, principal):
@@ -350,6 +417,7 @@ def build_notification_center(conn, principal, limit=40):
                     items.extend(_leave_action_items(cursor, principal))
             items.extend(_advance_items(cursor, principal))
             items.extend(_face_reset_items(cursor, principal))
+            items.extend(_parent_security_event_items(cursor, principal))
             items.extend(_hostel_alert_items(cursor, principal))
 
         cursor.execute(

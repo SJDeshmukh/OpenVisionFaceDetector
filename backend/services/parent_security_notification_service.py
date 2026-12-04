@@ -1,0 +1,112 @@
+"""Best-effort parent notifications for biometric security lifecycle events."""
+
+from __future__ import annotations
+
+import logging
+import re
+
+
+logger = logging.getLogger(__name__)
+
+
+_EVENT_COPY = {
+    "reset_requested": (
+        "Parent face reset requested",
+        "We received your request to replace the registered parent face. The current face remains active until the rector reviews it.",
+    ),
+    "reset_approved": (
+        "Parent face reset approved",
+        "The rector approved your face reset. Sign in to the TapInX Parent Portal and register the replacement face before reviewing leave requests.",
+    ),
+    "reset_rejected": (
+        "Parent face reset not approved",
+        "The rector did not approve your face reset request. Your existing registered face remains active.",
+    ),
+    "registration_succeeded": (
+        "Parent face registered successfully",
+        "Your parent face was registered successfully and is now ready for secure leave approvals.",
+    ),
+}
+
+
+def _safe_message_field(value, fallback):
+    cleaned = re.sub(r"[\x00-\x1f\x7f*_~`]", " ", str(value or fallback))
+    return re.sub(r"\s+", " ", cleaned).strip()[:120] or fallback
+
+
+def _deliver_parent_security_event(vendor_id, parent_id, event_type):
+    copy = _EVENT_COPY.get(event_type)
+    if not copy:
+        return
+
+    from utils import get_db_connection, vendor_has_feature
+
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT pu.contact_email, pu.contact_phone, pu.student_number,
+                      f.name AS student_name, v.company_name
+                 FROM parent_users pu
+                 LEFT JOIN faces f ON f.id = pu.selected_person_id AND f.vendor_id = pu.vendor_id
+                 LEFT JOIN vendors v ON v.id = pu.vendor_id
+                WHERE pu.id = ? AND pu.vendor_id = ?""",
+            (parent_id, vendor_id),
+        )
+        row = cursor.fetchone()
+        if not row:
+            return
+        item = dict(row) if hasattr(row, "keys") else {
+            "contact_email": row[0], "contact_phone": row[1], "student_number": row[2],
+            "student_name": row[3], "company_name": row[4],
+        }
+    finally:
+        conn.close()
+
+    subject, message = copy
+    student = _safe_message_field(item.get("student_name") or item.get("student_number"), "your student")
+    organization = _safe_message_field(item.get("company_name"), "TapInX")
+    body = f"{message}\n\nLinked student: {student}\n\nRegards,\n{organization}"
+
+    email = str(item.get("contact_email") or "").strip()
+    if email and "@" in email:
+        try:
+            from services.email_service import send_email
+
+            send_email(
+                subject=f"TapInX · {subject}",
+                text_body=body,
+                recipient=email,
+                vendor_id=vendor_id,
+                email_type="parent_face_reset",
+            )
+        except Exception:
+            logger.warning("Unable to send parent security email", exc_info=True)
+
+    phone = str(item.get("contact_phone") or "").strip()
+    if phone and vendor_has_feature(vendor_id, "whatsapp_alerts"):
+        try:
+            from services.evolution_whatsapp_service import (
+                get_or_create_settings,
+                send_whatsapp_text,
+                whatsapp_instance_is_connected,
+            )
+
+            settings = get_or_create_settings(vendor_id)
+            if settings and whatsapp_instance_is_connected(vendor_id, settings.get("status")):
+                whatsapp_body = (
+                    f"🔐 *{subject}*\n\n{message}\n\n"
+                    f"*Linked student:* {student}\n\n_TapInX Parent Security_"
+                )
+                send_whatsapp_text(vendor_id, phone, whatsapp_body)
+        except Exception:
+            logger.warning("Unable to send parent security WhatsApp alert", exc_info=True)
+
+
+def notify_parent_security_event_async(vendor_id, parent_id, event_type):
+    """Queue notification I/O outside the request transaction."""
+    from services.evolution_whatsapp_service import submit_whatsapp_job
+
+    return submit_whatsapp_job(
+        lambda: _deliver_parent_security_event(int(vendor_id), int(parent_id), str(event_type))
+    )

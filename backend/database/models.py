@@ -491,6 +491,33 @@ class ParentFaceChallenge(Base):
     used_at = Column(DateTime)
     created_at = Column(DateTime, default=datetime.utcnow)
 
+
+class ParentFaceRegistrationRequest(Base):
+    __tablename__ = 'parent_face_registration_requests'
+    request_hash = Column(String(64), primary_key=True)
+    vendor_id = Column(Integer, ForeignKey('vendors.id'), nullable=False, index=True)
+    parent_id = Column(Integer, ForeignKey('parent_users.id'), nullable=False, index=True)
+    challenge_hash = Column(String(64), nullable=False)
+    status = Column(String(32), nullable=False, default='pending')
+    response_json = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ParentSecurityEvent(Base):
+    __tablename__ = 'parent_security_events'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    vendor_id = Column(Integer, ForeignKey('vendors.id'), nullable=False, index=True)
+    parent_id = Column(Integer, ForeignKey('parent_users.id'), nullable=False, index=True)
+    leave_request_id = Column(Integer)
+    event_type = Column(String(40), nullable=False)
+    session_version = Column(Integer, nullable=False)
+    client_ip = Column(String(64))
+    user_agent = Column(String(255))
+    similarity = Column(Float)
+    details = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
 class LeaveRequest(Base):
     __tablename__ = 'leave_requests'
     id = Column(Integer, primary_key=True, autoincrement=True)

@@ -15,6 +15,10 @@ const wait = (duration) => new Promise(resolve => window.setTimeout(resolve, dur
 const ENROLLMENT_CAPTURE_FRAME_COUNT = 7;
 const DECISION_CAPTURE_FRAME_COUNT = 3;
 const RETRYABLE_UPLOAD_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+const PROCESSING_STAGES = ['capturing', 'uploading', 'liveness', 'antispoof', 'registered'];
+const QUALITY_LABELS = {
+  lighting: 'Lighting', sharpness: 'Sharpness', face_size: 'Face size', pose: 'Pose',
+};
 
 const isRetryableUploadError = error => (
   !error?.response || RETRYABLE_UPLOAD_STATUSES.has(Number(error.response.status))
@@ -30,6 +34,10 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
   const [pendingUpload, setPendingUpload] = useState(null);
   const [verificationState, setVerificationState] = useState('idle');
   const [cameraPrompt, setCameraPrompt] = useState('Center your face inside the oval');
+  const [processingStage, setProcessingStage] = useState('idle');
+  const [uploadPercent, setUploadPercent] = useState(0);
+  const [captureQuality, setCaptureQuality] = useState(null);
+  const [connectionQuality, setConnectionQuality] = useState('Checking connection…');
   const defaultFrameCount = purpose === 'enrollment'
     ? ENROLLMENT_CAPTURE_FRAME_COUNT
     : DECISION_CAPTURE_FRAME_COUNT;
@@ -49,9 +57,31 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
     setVerificationState('verified');
     setCameraPrompt('Verified securely');
     setStatus('All frames verified securely');
+    setUploadPercent(100);
+    setProcessingStage('registered');
     if (purpose === 'enrollment') await onComplete();
     await wait(1500);
     onCancel();
+  };
+
+  const trackUploadProgress = (event) => {
+    const total = Number(event.total || 0);
+    const loaded = Number(event.loaded || 0);
+    const progress = total > 0 ? Math.round((loaded / total) * 100) : Math.round(Number(event.progress || 0) * 100);
+    const bounded = Math.max(0, Math.min(progress || 0, 100));
+    setUploadPercent(bounded);
+    setProcessingStage(bounded >= 100 ? 'liveness' : 'uploading');
+    setStatus(bounded >= 100 ? 'Upload complete · running server liveness checks…' : `Uploading verified frames · ${bounded}%`);
+  };
+
+  const mergeQuality = (current, next) => {
+    if (!next || typeof next !== 'object') return current;
+    if (!current) return next;
+    const merged = {};
+    Object.keys(QUALITY_LABELS).forEach(key => { merged[key] = Math.min(Number(current[key] || 0), Number(next[key] || 0)); });
+    merged.overall = Math.min(Number(current.overall || 0), Number(next.overall || 0));
+    merged.sufficient = Boolean(current.sufficient && next.sufficient);
+    return merged;
   };
 
   const uploadEnrollment = async (upload, { automaticRetry = true } = {}) => {
@@ -62,7 +92,10 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
         return await axios.post(`${API_URL}/leave/parent/register-face`, {
           student_number: studentNumber,
           challenge_id: upload.challengeId,
+          registration_request_id: upload.registrationRequestId,
           captured_frames: upload.frames,
+        }, {
+          onUploadProgress: trackUploadProgress,
         });
       } catch (uploadError) {
         lastError = uploadError;
@@ -89,6 +122,8 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
     setBusy(true);
     setError('');
     setVerificationState('verifying');
+    setProcessingStage('uploading');
+    setUploadPercent(0);
     setCameraPrompt('Uploading your saved verified frames…');
     setStatus('Retrying secure upload—no new capture is needed');
     try {
@@ -105,7 +140,11 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
         return;
       }
 
-      await uploadEnrollment(pendingUpload, { automaticRetry: false });
+      const response = await uploadEnrollment(pendingUpload, { automaticRetry: false });
+      setCaptureQuality(current => mergeQuality(current, response.data?.quality));
+      setProcessingStage('antispoof');
+      setCameraPrompt('Liveness passed · completing anti-spoofing checks…');
+      await wait(300);
       await finishVerifiedCapture();
     } catch (uploadError) {
       if (await enrollmentWasSaved()) {
@@ -172,6 +211,29 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
     };
   }, []);
 
+  useEffect(() => {
+    const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    const update = () => {
+      if (!connection) {
+        setConnectionQuality(navigator.onLine ? 'Online' : 'Offline');
+        return;
+      }
+      const type = String(connection.effectiveType || 'online').toUpperCase();
+      const speed = Number(connection.downlink);
+      const latency = Number(connection.rtt);
+      setConnectionQuality(`${type}${Number.isFinite(speed) ? ` · ${speed.toFixed(1)} Mbps` : ''}${Number.isFinite(latency) ? ` · ${latency} ms` : ''}`);
+    };
+    update();
+    connection?.addEventListener?.('change', update);
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      connection?.removeEventListener?.('change', update);
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  }, []);
+
   const frame = () => {
     const video = videoRef.current;
     if (!video || video.readyState < 2 || !video.videoWidth) throw new Error('Camera is not ready');
@@ -214,6 +276,9 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
     setPendingUpload(null);
     setCapturedFrames([]);
     setVerificationState('capturing');
+    setProcessingStage('capturing');
+    setUploadPercent(0);
+    setCaptureQuality(null);
     try {
       const { data: challenge } = await axios.post(`${API_URL}/leave/parent/face-challenge`, {
         purpose,
@@ -235,14 +300,18 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
         const candidate = frame();
         setStatus(`Checking liveness for frame ${frames.length + 1}/${frameCount}…`);
         try {
-          await axios.post(`${API_URL}/leave/parent/face-frame-check`, {
+          const frameResponse = await axios.post(`${API_URL}/leave/parent/face-frame-check`, {
             purpose,
             request_id: requestId || undefined,
             challenge_id: challenge.challenge_id,
             frame: candidate,
           });
+          setCaptureQuality(current => current?.sufficient === false
+            ? frameResponse.data?.quality
+            : mergeQuality(current, frameResponse.data?.quality));
         } catch (frameError) {
           if (frameError.response?.data?.code !== 'INVALID_FRAME') throw frameError;
+          setCaptureQuality(current => frameError.response?.data?.quality || current);
           const frameMessage = frameError.response?.data?.error || 'Keep your face inside the oval';
           setError(frameMessage);
           setCameraPrompt(frameMessage);
@@ -261,20 +330,28 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
         throw new Error(`Could not collect ${frameCount} valid frames. Keep your face inside the oval and try again.`);
       }
       setVerificationState('verifying');
-      setCameraPrompt('Verifying your live capture…');
-      setStatus('Finalizing liveness and anti-spoofing verification…');
+      setProcessingStage('uploading');
+      setUploadPercent(0);
+      setCameraPrompt('Uploading your verified capture…');
+      setStatus('Preparing secure upload…');
 
       if (purpose === 'enrollment') {
         completedEnrollment = {
           challengeId: challenge.challenge_id,
+          registrationRequestId: challenge.registration_request_id,
           expiresAt: challenge.expires_at,
           frames,
         };
         setPendingUpload(completedEnrollment);
-        await uploadEnrollment(completedEnrollment);
+        const response = await uploadEnrollment(completedEnrollment);
+        setCaptureQuality(current => mergeQuality(current, response.data?.quality));
       } else {
-        await onComplete({ challengeId: challenge.challenge_id, frames });
+        await onComplete({ challengeId: challenge.challenge_id, frames, onUploadProgress: trackUploadProgress });
       }
+      setProcessingStage('antispoof');
+      setCameraPrompt('Liveness passed · completing anti-spoofing checks…');
+      setStatus('Live person confirmed. Final anti-spoofing check passed.');
+      await wait(300);
       await finishVerifiedCapture();
     } catch (captureError) {
       if (completedEnrollment && await enrollmentWasSaved()) {
@@ -301,6 +378,22 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
           <button onClick={onCancel} disabled={busy} className="rounded-lg p-2 text-white/50 hover:bg-white/10 hover:text-white"><X size={18} /></button>
         </div>
         <div className="p-5">
+          <div className="mb-4 grid grid-cols-5 gap-1.5" aria-label="Face verification progress">
+            {PROCESSING_STAGES.map((stage, index) => {
+              const activeIndex = PROCESSING_STAGES.indexOf(processingStage);
+              const complete = activeIndex > index || processingStage === 'registered';
+              const active = stage === processingStage && processingStage !== 'registered';
+              const label = stage === 'antispoof' ? 'Anti-spoofing' : stage === 'registered' ? (purpose === 'enrollment' ? 'Face registered' : 'Identity verified') : stage.charAt(0).toUpperCase() + stage.slice(1);
+              return (
+                <div key={stage} className="min-w-0 text-center">
+                  <div className={`mx-auto flex h-6 w-6 items-center justify-center rounded-full border text-[10px] font-bold ${complete ? 'border-emerald-400 bg-emerald-400 text-emerald-950' : active ? 'border-violet-300 bg-violet-500 text-white' : 'border-white/15 bg-white/5 text-white/35'}`}>
+                    {complete ? <Check size={13} strokeWidth={3} /> : index + 1}
+                  </div>
+                  <p className={`mt-1 text-[9px] leading-tight ${active || complete ? 'text-white/80' : 'text-white/30'}`}>{label}</p>
+                </div>
+              );
+            })}
+          </div>
           <div className="relative aspect-[4/3] overflow-hidden rounded-2xl bg-black">
             <video ref={videoRef} autoPlay playsInline muted className="h-full w-full object-cover [transform:scaleX(-1)]" />
             <div className="pointer-events-none absolute inset-[12%_22%] rounded-[45%] border-2 border-violet-300/80 shadow-[0_0_0_999px_rgba(0,0,0,0.28)]" />
@@ -309,6 +402,13 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
             </div>
           </div>
           <p className="mt-4 min-h-6 text-center text-sm font-medium text-white/75">{status}</p>
+          {(processingStage === 'uploading' || processingStage === 'liveness' || processingStage === 'antispoof') && (
+            <div className="mt-3 rounded-xl border border-white/10 bg-white/5 p-3">
+              <div className="flex items-center justify-between text-[11px] text-white/55"><span>Secure upload</span><span>{uploadPercent}%</span></div>
+              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-violet-400 transition-all duration-300" style={{ width: `${uploadPercent}%` }} /></div>
+              <p className="mt-2 text-[10px] text-white/40">Connection: {connectionQuality}</p>
+            </div>
+          )}
           {capturedFrames.length > 0 && (
             <div className="mt-4">
               <div className="mb-2 flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-white/40">
@@ -352,6 +452,20 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
                 <p className="mt-3 flex items-center justify-center gap-2 text-center text-xs font-semibold text-amber-300">
                   <RefreshCw size={15} /> Frames are kept only in this window until the secure upload completes
                 </p>
+              )}
+              {captureQuality && (
+                <div className="mt-3 rounded-xl border border-white/10 bg-white/5 p-3">
+                  <div className="flex items-center justify-between">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-white/45">Registration quality</p>
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${captureQuality.sufficient ? 'bg-emerald-400/15 text-emerald-300' : 'bg-amber-400/15 text-amber-200'}`}>{captureQuality.sufficient ? 'Sufficient' : 'Needs improvement'}</span>
+                  </div>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    {Object.entries(QUALITY_LABELS).map(([key, label]) => {
+                      const score = Math.round(Number(captureQuality[key] || 0) * 100);
+                      return <div key={key} className="rounded-lg bg-black/20 px-2.5 py-2"><div className="flex justify-between text-[10px]"><span className="text-white/55">{label}</span><span className={score >= 50 ? 'text-emerald-300' : 'text-amber-200'}>{score}%</span></div><div className="mt-1 h-1 overflow-hidden rounded-full bg-white/10"><div className={score >= 50 ? 'h-full bg-emerald-400' : 'h-full bg-amber-400'} style={{ width: `${score}%` }} /></div></div>;
+                    })}
+                  </div>
+                </div>
               )}
             </div>
           )}
@@ -524,6 +638,8 @@ const ParentPortal = () => {
       challenge_id: result.challengeId,
       captured_frames: result.frames,
       captured_face: result.frames[0],
+    }, {
+      onUploadProgress: result.onUploadProgress,
     });
     await load();
   };

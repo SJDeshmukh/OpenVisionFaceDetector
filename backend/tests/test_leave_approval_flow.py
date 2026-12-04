@@ -80,7 +80,8 @@ def _create_db(db_path):
             device_id TEXT,
             face_image TEXT,
             face_server_template TEXT,
-            face_server_model_version TEXT
+            face_server_model_version TEXT,
+            session_version INTEGER DEFAULT 1
         );
         CREATE TABLE leave_staff (
             id INTEGER PRIMARY KEY,
@@ -152,6 +153,17 @@ def _create_db(db_path):
             actor_name TEXT, decided_at TEXT, decision_metadata TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(request_id, sequence)
         );
+        CREATE TABLE parent_face_registration_requests (
+            request_hash TEXT PRIMARY KEY, vendor_id INTEGER, parent_id INTEGER,
+            challenge_hash TEXT, status TEXT, response_json TEXT,
+            created_at TEXT, updated_at TEXT
+        );
+        CREATE TABLE parent_security_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, parent_id INTEGER,
+            leave_request_id INTEGER, event_type TEXT, session_version INTEGER,
+            client_ip TEXT, user_agent TEXT, similarity REAL, details TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
         """
     )
     conn.execute(
@@ -172,7 +184,10 @@ def _create_db(db_path):
         }])),
     )
     conn.execute(
-        "INSERT INTO parent_users VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        """INSERT INTO parent_users
+           (id, vendor_id, username, student_number, selected_person_id, face_template,
+            device_id, face_image, face_server_template, face_server_model_version)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (20, 1, "parent_1_STU-1", "STU-1", 10, "registered-template", "device-1", "audit-image", "server-template", "android-onnx-parent-face-v1"),
     )
     conn.executemany(
@@ -190,6 +205,66 @@ def _create_db(db_path):
     )
     conn.commit()
     conn.close()
+
+
+def test_registration_request_replay_returns_original_success(tmp_path):
+    db_path = tmp_path / "registration-idempotency.db"
+    _create_db(db_path)
+    conn = _connection_factory(db_path)()
+    request_id = "registration-request-1"
+    challenge_id = "challenge-1"
+    expected = {"status": "success", "registration_request_id": request_id}
+    conn.execute(
+        """INSERT INTO parent_face_registration_requests
+           (request_hash, vendor_id, parent_id, challenge_hash, status, response_json)
+           VALUES (?, ?, ?, ?, 'completed', ?)""",
+        (
+            leave_routes._registration_request_hash(request_id), 1, 20,
+            leave_routes._challenge_hash(challenge_id), json.dumps(expected),
+        ),
+    )
+    conn.commit()
+
+    replay = leave_routes._completed_registration_response(
+        conn.cursor(), request_id=request_id, vendor_id=1, parent_id=20,
+        challenge_id=challenge_id,
+    )
+    conn.close()
+
+    assert replay == {**expected, "idempotent_replay": True}
+
+
+def test_third_parent_face_mismatch_revokes_session_and_records_security_alert(tmp_path, monkeypatch):
+    db_path = tmp_path / "parent-face-strikes.db"
+    _create_db(db_path)
+    conn = _connection_factory(db_path)()
+    monkeypatch.setattr(leave_routes, "_parent_token_payload", lambda: {"sv": 1})
+    app = Flask(__name__)
+    outcomes = []
+    with app.test_request_context(
+        "/parent/approve",
+        headers={"User-Agent": "Test Browser", "X-Forwarded-For": "203.0.113.25"},
+    ):
+        for _ in range(3):
+            outcomes.append(leave_routes._record_parent_face_mismatch(
+                conn, conn.cursor(), vendor_id=1, parent={"id": 20},
+                leave_request_id=100, similarity=0.2,
+            ))
+
+    session_version = conn.execute(
+        "SELECT session_version FROM parent_users WHERE id = 20"
+    ).fetchone()[0]
+    events = conn.execute(
+        "SELECT event_type, client_ip FROM parent_security_events ORDER BY id"
+    ).fetchall()
+    conn.close()
+
+    assert outcomes == [(1, 2, False), (2, 1, False), (3, 0, True)]
+    assert session_version == 2
+    assert [row[0] for row in events] == [
+        "face_mismatch", "face_mismatch", "face_mismatch", "session_locked",
+    ]
+    assert all(row[1] == "203.0.113.25" for row in events)
 
 
 def _json(result):

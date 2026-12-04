@@ -285,6 +285,11 @@ def request_face_reset():
         conn.commit()
         if request_id:
             _send_rector_reset_email_async(vendor_id, request_id)
+        try:
+            from services.parent_security_notification_service import notify_parent_security_event_async
+            notify_parent_security_event_async(vendor_id, parent_id, "reset_requested")
+        except Exception:
+            logger.warning("Unable to queue parent reset acknowledgement", exc_info=True)
         return jsonify({
             "status": "success",
             "request_id": request_id,
@@ -389,6 +394,12 @@ def handle_face_reset():
             conn.rollback()
             return jsonify({"error": "This request has already been processed"}), 409
         conn.commit()
+
+        try:
+            from services.parent_security_notification_service import notify_parent_security_event_async
+            notify_parent_security_event_async(vendor_id, parent_id, f"reset_{action}")
+        except Exception:
+            logger.warning("Unable to queue parent reset decision notification", exc_info=True)
 
         if action == "approved":
             try:

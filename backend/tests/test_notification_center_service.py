@@ -37,7 +37,16 @@ def _connection():
             id INTEGER PRIMARY KEY, vendor_id INTEGER, parent_id INTEGER,
             reason TEXT, status TEXT, created_at DATETIME
         );
-        CREATE TABLE parent_users (id INTEGER PRIMARY KEY, vendor_id INTEGER, username TEXT);
+        CREATE TABLE parent_users (
+            id INTEGER PRIMARY KEY, vendor_id INTEGER, username TEXT,
+            student_number TEXT, selected_person_id INTEGER
+        );
+        CREATE TABLE parent_security_events (
+            id INTEGER PRIMARY KEY, vendor_id INTEGER, parent_id INTEGER,
+            leave_request_id INTEGER, event_type TEXT, session_version INTEGER,
+            client_ip TEXT, user_agent TEXT, similarity REAL, details TEXT,
+            created_at DATETIME
+        );
         CREATE TABLE hostel_alert_deliveries (
             id INTEGER PRIMARY KEY, vendor_id INTEGER, person_id INTEGER,
             alert_type TEXT, status TEXT, attempts INTEGER, error TEXT, created_at DATETIME
@@ -146,3 +155,28 @@ def test_hod_only_receives_current_stage_for_matching_department():
 
     assert [item["key"] for item in items] == ["leave-action:30:hod"]
     assert "CSE Student" in items[0]["message"]
+
+
+def test_rector_receives_tenant_scoped_parent_face_mismatch_alert():
+    conn = _connection()
+    conn.execute("INSERT INTO faces VALUES (1, 7, 'Asha', 'CSE', NULL)")
+    conn.execute("INSERT INTO parent_users VALUES (5, 7, 'parent@example.com', 'ST-1', 1)")
+    conn.execute(
+        """INSERT INTO parent_security_events
+           VALUES (10, 7, 5, 44, 'face_mismatch', 1, '203.0.113.9',
+                   'Test Browser', 0.21, '{}', '2026-11-18 10:00:00')"""
+    )
+    principal = {
+        "vendor_id": 7,
+        "scope_vendor_id": 7,
+        "principal_key": "leave_staff:2",
+        "role": "rector",
+        "features": {"parent_login", "leave_management"},
+    }
+
+    items = build_notification_center(conn, principal)
+
+    security = [item for item in items if item["key"].startswith("parent-security:")]
+    assert len(security) == 1
+    assert security[0]["title"] == "Suspicious parent face mismatch"
+    assert "203.0.113.9" in security[0]["message"]

@@ -333,6 +333,7 @@ class PostgresCursorWrapper:
                      # This table is keyed by challenge_hash and deliberately
                      # has no synthetic integer id column.
                      'parent_face_challenges',
+                     'parent_face_registration_requests',
                  ]:
                      sql_pg += " RETURNING id"
                      auto_returning_added = True
@@ -712,6 +713,8 @@ def _init_pg_schema_on_conn(conn):
         "CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT)",
         "CREATE TABLE IF NOT EXISTS parent_users (id SERIAL PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), username TEXT UNIQUE, password TEXT, contact_email TEXT, contact_phone TEXT, student_number TEXT, selected_person_id INTEGER, device_id TEXT, fcm_token TEXT, session_version INTEGER DEFAULT 1, face_image TEXT, face_template TEXT, face_server_template TEXT, face_server_model_version TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS parent_face_challenges (challenge_hash TEXT PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), parent_id INTEGER NOT NULL REFERENCES parent_users(id), purpose TEXT NOT NULL, leave_request_id INTEGER, action TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS parent_face_registration_requests (request_hash TEXT PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), parent_id INTEGER NOT NULL REFERENCES parent_users(id), challenge_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', response_json TEXT, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS parent_security_events (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), parent_id INTEGER NOT NULL REFERENCES parent_users(id), leave_request_id INTEGER, event_type TEXT NOT NULL, session_version INTEGER NOT NULL, client_ip TEXT, user_agent TEXT, similarity REAL, details TEXT, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_requests (id SERIAL PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), student_id INTEGER REFERENCES faces(id), leave_type TEXT, reason TEXT, start_date DATE, end_date DATE, start_time TEXT, end_time TEXT, parent_status TEXT DEFAULT 'pending', rector_status TEXT DEFAULT 'pending', hod_status TEXT DEFAULT 'pending', final_status TEXT DEFAULT 'pending', is_cancellation INTEGER DEFAULT 0, cancellation_reason TEXT, cancellation_status TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS student_parents (id SERIAL PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), person_id INTEGER REFERENCES faces(id), parent_id INTEGER REFERENCES parent_users(id), created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(person_id, parent_id))",
         "CREATE TABLE IF NOT EXISTS parent_tokens (token TEXT PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), student_number TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
@@ -789,6 +792,8 @@ def _init_pg_schema_on_conn(conn):
         "CREATE INDEX IF NOT EXISTS idx_parent_users_vendor_phone ON parent_users(vendor_id, contact_phone)",
         "CREATE INDEX IF NOT EXISTS idx_parent_users_vendor_student_number ON parent_users(vendor_id, student_number)",
         "CREATE INDEX IF NOT EXISTS idx_parent_face_challenges_lookup ON parent_face_challenges(vendor_id, parent_id, expires_at)",
+        "CREATE INDEX IF NOT EXISTS idx_parent_registration_requests_lookup ON parent_face_registration_requests(vendor_id, parent_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_parent_security_events_lookup ON parent_security_events(vendor_id, parent_id, session_version, created_at)",
         "CREATE INDEX IF NOT EXISTS idx_parent_tokens_vendor_student_number ON parent_tokens(vendor_id, student_number)",
         "CREATE INDEX IF NOT EXISTS idx_leave_requests_vendor_student ON leave_requests(vendor_id, student_id)",
         "CREATE INDEX IF NOT EXISTS idx_person_embeddings_vendor_person ON person_embeddings(vendor_id, person_id)",
@@ -1303,6 +1308,8 @@ def init_sqlite_schema(conn):
         "CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT)",
         "CREATE TABLE IF NOT EXISTS parent_users (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, username TEXT UNIQUE, password TEXT, contact_email TEXT, contact_phone TEXT, student_number TEXT, selected_person_id INTEGER, device_id TEXT, fcm_token TEXT, session_version INTEGER DEFAULT 1, face_image TEXT, face_template TEXT, face_server_template TEXT, face_server_model_version TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS parent_face_challenges (challenge_hash TEXT PRIMARY KEY, vendor_id INTEGER NOT NULL, parent_id INTEGER NOT NULL, purpose TEXT NOT NULL, leave_request_id INTEGER, action TEXT NOT NULL, expires_at DATETIME NOT NULL, used_at DATETIME, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS parent_face_registration_requests (request_hash TEXT PRIMARY KEY, vendor_id INTEGER NOT NULL, parent_id INTEGER NOT NULL, challenge_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', response_json TEXT, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS parent_security_events (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, parent_id INTEGER NOT NULL, leave_request_id INTEGER, event_type TEXT NOT NULL, session_version INTEGER NOT NULL, client_ip TEXT, user_agent TEXT, similarity REAL, details TEXT, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, student_id INTEGER, leave_type TEXT, reason TEXT, start_date DATE, end_date DATE, start_time TEXT, end_time TEXT, parent_status TEXT DEFAULT 'pending', rector_status TEXT DEFAULT 'pending', hod_status TEXT DEFAULT 'pending', final_status TEXT DEFAULT 'pending', is_cancellation INTEGER DEFAULT 0, cancellation_reason TEXT, cancellation_status TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS student_parents (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, person_id INTEGER, parent_id INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(person_id, parent_id))",
         "CREATE TABLE IF NOT EXISTS parent_tokens (token TEXT PRIMARY KEY, vendor_id INTEGER, student_number TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
@@ -1379,6 +1386,8 @@ def init_sqlite_schema(conn):
         "CREATE INDEX IF NOT EXISTS idx_parent_users_vendor_phone ON parent_users(vendor_id, contact_phone)",
         "CREATE INDEX IF NOT EXISTS idx_parent_users_vendor_student_number ON parent_users(vendor_id, student_number)",
         "CREATE INDEX IF NOT EXISTS idx_parent_face_challenges_lookup ON parent_face_challenges(vendor_id, parent_id, expires_at)",
+        "CREATE INDEX IF NOT EXISTS idx_parent_registration_requests_lookup ON parent_face_registration_requests(vendor_id, parent_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_parent_security_events_lookup ON parent_security_events(vendor_id, parent_id, session_version, created_at)",
         "CREATE INDEX IF NOT EXISTS idx_parent_tokens_vendor_student_number ON parent_tokens(vendor_id, student_number)",
         "CREATE INDEX IF NOT EXISTS idx_leave_requests_vendor_student ON leave_requests(vendor_id, student_id)",
         "CREATE INDEX IF NOT EXISTS idx_person_embeddings_vendor_person ON person_embeddings(vendor_id, person_id)",
