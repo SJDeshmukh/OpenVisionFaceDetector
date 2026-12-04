@@ -452,33 +452,66 @@ install_whatsapp_runtime() {
 }
 
 disable_legacy_whatsapp_pm2() {
-    local legacy_names="" legacy_name=""
+    local legacy_names="" legacy_name="" known_name="" wait_attempt=0 removed=0
     command -v pm2 >/dev/null 2>&1 || return 0
+
+    # Older documented installs used these PM2 names. Remove them explicitly
+    # before path inspection because PM2 versions differ in how they serialize
+    # relative script paths in `jlist`.
+    for known_name in whatsapp-gateway whatsapp; do
+        if pm2 describe "$known_name" >/dev/null 2>&1; then
+            log "Removing legacy PM2 process ${known_name}"
+            pm2 delete "$known_name"
+            removed=1
+        fi
+    done
 
     legacy_names="$(
         WHATSAPP_SERVER_PATH="$WHATSAPP_DIR/server.js" pm2 jlist 2>/dev/null \
             | node -e '
+                const path = require("path");
                 let input = "";
                 process.stdin.on("data", chunk => { input += chunk; });
                 process.stdin.on("end", () => {
                   let processes = [];
                   try { processes = JSON.parse(input); } catch (_) { return; }
-                  const target = process.env.WHATSAPP_SERVER_PATH;
+                  const target = path.resolve(process.env.WHATSAPP_SERVER_PATH);
+                  const targetDirectory = path.dirname(target);
                   for (const item of processes) {
-                    if (item?.pm2_env?.pm_exec_path === target && item?.name) {
+                    const environment = item?.pm2_env || {};
+                    const workingDirectory = String(environment.pm_cwd || "");
+                    const executable = String(environment.pm_exec_path || "");
+                    const resolvedExecutable = executable
+                      ? path.resolve(workingDirectory || "/", executable)
+                      : "";
+                    const matchesGateway = resolvedExecutable === target
+                      || (workingDirectory
+                        && path.resolve(workingDirectory) === targetDirectory
+                        && path.basename(executable) === "server.js")
+                      || resolvedExecutable.endsWith("/whatsapp-service/server.js");
+                    if (matchesGateway && item?.name) {
                       process.stdout.write(`${item.name}\n`);
                     }
                   }
                 });
             ' 2>/dev/null || true
     )"
-    [ -n "$legacy_names" ] || return 0
-
-    log "Removing the legacy PM2 WhatsApp process to prevent a port race"
-    while IFS= read -r legacy_name; do
-        [ -n "$legacy_name" ] && pm2 delete "$legacy_name"
-    done <<< "$legacy_names"
-    pm2 save --force >/dev/null
+    if [ -n "$legacy_names" ]; then
+        log "Removing PM2 processes launched from the WhatsApp gateway directory"
+        while IFS= read -r legacy_name; do
+            if [ -n "$legacy_name" ] && pm2 describe "$legacy_name" >/dev/null 2>&1; then
+                pm2 delete "$legacy_name"
+                removed=1
+            fi
+        done <<< "$legacy_names"
+    fi
+    if [ "$removed" -eq 1 ]; then
+        pm2 save --force >/dev/null
+        for wait_attempt in {1..20}; do
+            sudo lsof -nP -iTCP:8080 -sTCP:LISTEN >/dev/null 2>&1 || return 0
+            sleep 0.5
+        done
+    fi
 }
 
 install_whatsapp_systemd_service() {
