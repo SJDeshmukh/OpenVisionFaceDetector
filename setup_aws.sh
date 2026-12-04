@@ -726,11 +726,25 @@ prompt_mail_app_password() {
     local entered_value=""
     if [ -n "${MAIL_SMTP_APP_PASSWORD:-}" ]; then
         entered_value="$MAIL_SMTP_APP_PASSWORD"
-    elif [ -n "$existing_value" ]; then
-        entered_value="$existing_value"
-    elif [ -t 0 ]; then
+        entered_value="$(printf '%s' "$entered_value" | tr -d '[:space:]')"
+        [[ "$entered_value" =~ ^[A-Za-z0-9]{16}$ ]] \
+            || die "MAIL_SMTP_APP_PASSWORD must be the 16-character Google App Password, without spaces"
+        printf '%s' "$entered_value"
+        return 0
+    fi
+
+    existing_value="$(printf '%s' "$existing_value" | tr -d '[:space:]')"
+    if [[ "$existing_value" =~ ^[A-Za-z0-9]{16}$ ]]; then
+        printf '%s' "$existing_value"
+        return 0
+    fi
+    if [ -n "$existing_value" ]; then
+        printf 'WARNING: The saved Gmail App Password is invalid and will be cleared.\n' >&2
+    fi
+
+    if [ -t 0 ]; then
         printf '\nGmail SMTP setup (input is hidden)\n' >&2
-        read -r -s -p "Paste the NEW Google App Password for openvisionx@gmail.com (Enter to skip): " entered_value
+        read -r -s -p "Paste a valid 16-character Google App Password for openvisionx@gmail.com (Enter to skip): " entered_value
         printf '\n' >&2
     fi
     entered_value="$(printf '%s' "$entered_value" | tr -d '[:space:]')"
@@ -1465,6 +1479,7 @@ if [[ "$USE_DOCKER" =~ ^[Yy]$ ]]; then
             printf 'MAIL_SMTP_APP_PASSWORD=%s\n' "$SMTP_APP_PASSWORD" >> "$ROOT_ENV"
         fi
     else
+        file_env_set "$ROOT_ENV" MAIL_SMTP_APP_PASSWORD ""
         printf 'WARNING: Gmail App Password was not configured; automated report emails will remain unavailable.\n' >&2
     fi
     grep -q '^MAIL_SMTP_USERNAME=' "$ROOT_ENV" || printf 'MAIL_SMTP_USERNAME=openvisionx@gmail.com\n' >> "$ROOT_ENV"
@@ -1695,6 +1710,7 @@ env_set MAIL_FROM_NAME "OpenVisionX Reports"
 if [ -n "$SMTP_APP_PASSWORD" ]; then
     env_set MAIL_SMTP_APP_PASSWORD "$SMTP_APP_PASSWORD"
 else
+    env_set MAIL_SMTP_APP_PASSWORD ""
     printf 'WARNING: Gmail App Password was not configured; automated report emails will remain unavailable.\n' >&2
 fi
 configure_ai_file "$ENV_FILE" "$AI_PROVIDER" "$AI_KEY"
