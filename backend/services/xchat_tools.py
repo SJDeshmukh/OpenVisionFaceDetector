@@ -14,6 +14,24 @@ from datetime import date, datetime, timedelta
 MAX_RANGE_DAYS = 366
 MAX_RESULT_ROWS = 25
 
+# XChat is exposed to the administrator and owner portals. Feature entitlement
+# alone is not sufficient authorization: an owner must not gain read access to
+# administrator-only data merely because the tenant subscription enables it.
+# ``None`` is retained for backwards-compatible internal/test callers; HTTP
+# requests always provide the authenticated role.
+ROLE_TOOL_ALLOWLISTS = {
+    "owner": frozenset({
+        "get_today_attendance_summary",
+        "get_employee_attendance",
+        "get_attendance_summary",
+        "get_present_people",
+        "get_absent_people",
+        "get_incomplete_attendance",
+        "get_advance_approval_summary",
+    }),
+}
+FULL_ACCESS_XCHAT_ROLES = frozenset({"admin", "vendor_admin"})
+
 FEATURE_GUIDE = {
     "reports": "Attendance summaries, trends, exports, and workforce reporting.",
     "report_detailed": "Detailed check-in/check-out attendance reporting and export.",
@@ -1531,20 +1549,32 @@ TOOL_FEATURES = {
 }
 
 
-def available_tool_schemas(features):
+def _role_can_use_tool(name, role=None):
+    """Apply authenticated portal-role scope independently of the model."""
+    if role is None:
+        return True
+    normalized_role = str(role).strip().lower()
+    if normalized_role in FULL_ACCESS_XCHAT_ROLES:
+        return True
+    return name in ROLE_TOOL_ALLOWLISTS.get(normalized_role, frozenset())
+
+
+def available_tool_schemas(features, role=None):
     enabled = set(features or [])
     available = []
     for schema in TOOL_SCHEMAS:
         name = schema["function"]["name"]
         required = TOOL_FEATURES.get(name)
-        if not required or required & enabled:
+        if _role_can_use_tool(name, role) and (not required or required & enabled):
             available.append(schema)
     return available
 
 
-def execute_tool(name, arguments, vendor_id, features):
+def execute_tool(name, arguments, vendor_id, features, role=None):
     if name not in TOOL_REGISTRY:
         raise ValueError("Unknown or unauthorized XChat tool")
+    if not _role_can_use_tool(name, role):
+        raise PermissionError("This information is not available in your portal role")
     required = TOOL_FEATURES.get(name)
     if required and not (required & set(features or [])):
         raise PermissionError("The required feature is not enabled for this vendor")
