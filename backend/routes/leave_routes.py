@@ -1959,11 +1959,13 @@ def parent_face_status():
                 "created_at": reset_row["created_at"] if hasattr(reset_row, "keys") else reset_row[2],
             }
         conn.close()
-        return jsonify({
+        response = jsonify({
             "status": "success",
             "face_registered": face_registered,
             "face_reset_request": reset_request,
         })
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
     except Exception:
         conn.close()
         logger.exception("Unable to load parent face status")

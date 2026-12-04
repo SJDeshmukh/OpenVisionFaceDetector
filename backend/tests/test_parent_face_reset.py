@@ -146,3 +146,43 @@ def test_parent_and_admin_actions_are_tenant_scoped(tmp_path, monkeypatch):
         json={"request_id": request_id, "action": "approved"},
     )
     assert parent_cannot_approve.status_code == 403
+
+
+def test_rejected_reset_keeps_existing_parent_face(tmp_path, monkeypatch):
+    database_path = tmp_path / "rejected-reset.sqlite"
+    _database(database_path)
+    app = _app(monkeypatch, database_path)
+    monkeypatch.setattr(parent_reset, "_send_rector_reset_email_async", lambda *_args: None)
+
+    client = app.test_client()
+    created = client.post("/api/parents/face-reset-request", json={"reason": "Changed my mind"})
+    assert created.status_code == 200
+    request_id = created.get_json()["request_id"]
+
+    conn = sqlite3.connect(database_path)
+    before = conn.execute(
+        "SELECT face_image, face_template, face_server_template, face_server_model_version "
+        "FROM parent_users WHERE id = 20"
+    ).fetchone()
+    conn.close()
+
+    rejected = client.post(
+        "/api/admin/handle-face-reset",
+        json={"request_id": request_id, "action": "rejected"},
+        headers={"X-Test-Role": "vendor_admin"},
+    )
+    assert rejected.status_code == 200
+    assert rejected.get_json()["face_registered"] is True
+
+    conn = sqlite3.connect(database_path)
+    after = conn.execute(
+        "SELECT face_image, face_template, face_server_template, face_server_model_version "
+        "FROM parent_users WHERE id = 20"
+    ).fetchone()
+    status = conn.execute(
+        "SELECT status FROM face_reset_requests WHERE id = ?", (request_id,)
+    ).fetchone()[0]
+    conn.close()
+
+    assert tuple(after) == tuple(before)
+    assert status == "rejected"

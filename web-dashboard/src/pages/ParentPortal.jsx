@@ -532,6 +532,7 @@ const ParentPortal = () => {
   const [pending, setPending] = useState([]);
   const [history, setHistory] = useState([]);
   const [faceRegistered, setFaceRegistered] = useState(false);
+  const [faceStatusLoaded, setFaceStatusLoaded] = useState(false);
   const [faceResetRequest, setFaceResetRequest] = useState(null);
   const [resetSubmitting, setResetSubmitting] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -545,17 +546,37 @@ const ParentPortal = () => {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setFaceStatusLoaded(false);
     setError('');
     try {
-      const [face, pendingResponse, historyResponse] = await Promise.all([
+      const [faceResult, pendingResult, historyResult] = await Promise.allSettled([
         axios.get(`${API_URL}/leave/parent/face-status`),
         axios.get(`${API_URL}/leave/parent/pending`),
         axios.get(`${API_URL}/leave/parent/history`),
       ]);
-      setFaceRegistered(Boolean(face.data?.face_registered));
-      setFaceResetRequest(face.data?.face_reset_request || null);
-      setPending(pendingResponse.data?.requests || []);
-      setHistory(historyResponse.data?.history || historyResponse.data?.requests || []);
+
+      const failures = [];
+      if (faceResult.status === 'fulfilled') {
+        setFaceRegistered(Boolean(faceResult.value.data?.face_registered));
+        setFaceResetRequest(faceResult.value.data?.face_reset_request || null);
+        setFaceStatusLoaded(true);
+      } else {
+        failures.push(faceResult.reason?.response?.data?.error || 'Unable to confirm the registered parent face');
+      }
+
+      if (pendingResult.status === 'fulfilled') {
+        setPending(pendingResult.value.data?.requests || []);
+      } else {
+        failures.push(pendingResult.reason?.response?.data?.error || 'Unable to load pending leave requests');
+      }
+
+      if (historyResult.status === 'fulfilled') {
+        setHistory(historyResult.value.data?.history || historyResult.value.data?.requests || []);
+      } else {
+        failures.push(historyResult.reason?.response?.data?.error || 'Unable to load leave history');
+      }
+
+      if (failures.length) setError(failures.join('. '));
     } catch (loadError) {
       setError(loadError.response?.data?.error || 'Unable to load the parent portal');
     } finally {
@@ -676,8 +697,8 @@ const ParentPortal = () => {
       <ApprovalHierarchy request={request} />
       {canDecide && (
         <div className="mt-5 grid grid-cols-2 gap-3">
-          <button disabled={!faceRegistered} onClick={() => beginDecision(request, 'rejected')} className="flex items-center justify-center gap-2 rounded-xl border border-red-200 px-4 py-3 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"><XCircle size={17} /> Reject</button>
-          <button disabled={!faceRegistered} onClick={() => beginDecision(request, 'approved')} className="flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"><Check size={17} /> Approve</button>
+          <button disabled={!faceStatusLoaded || !faceRegistered} onClick={() => beginDecision(request, 'rejected')} className="flex items-center justify-center gap-2 rounded-xl border border-red-200 px-4 py-3 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"><XCircle size={17} /> Reject</button>
+          <button disabled={!faceStatusLoaded || !faceRegistered} onClick={() => beginDecision(request, 'approved')} className="flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"><Check size={17} /> Approve</button>
         </div>
       )}
     </article>
@@ -718,13 +739,13 @@ const ParentPortal = () => {
         {activeSection === 'leaves' ? (
           <div className="mx-auto max-w-6xl space-y-7 px-4 py-8 sm:px-8">
             {error && <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700">{error}</p>}
-            {!faceRegistered && !loading && (
+            {faceStatusLoaded && !faceRegistered && !loading && (
               <section className="rounded-3xl border border-amber-200 bg-amber-50 p-6 sm:flex sm:items-center sm:justify-between sm:gap-6">
                 <div className="flex items-start gap-4"><UserRoundCheck className="mt-1 shrink-0 text-amber-600" /><div><h2 className="font-semibold text-slate-900">{faceResetRequest?.status === 'approved' ? 'Register the replacement parent face' : 'Register the parent face'}</h2><p className="mt-1 max-w-xl text-sm leading-6 text-slate-600">{faceResetRequest?.status === 'approved' ? 'The rector approved your reset. Complete a new server-verified live capture before reviewing leave requests.' : 'Complete one server-verified live capture before approving or rejecting leave requests.'}</p></div></div>
                 <button onClick={() => setCapture({ purpose: 'enrollment' })} className="mt-5 flex shrink-0 items-center gap-2 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-white hover:bg-amber-400 sm:mt-0"><Camera size={17} /> Register face</button>
               </section>
             )}
-            {faceRegistered && !loading && (
+            {faceStatusLoaded && faceRegistered && !loading && (
               <section className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-card)] p-5 shadow-[var(--shadow-card)] sm:flex sm:items-center sm:justify-between sm:gap-6">
                 <div className="flex items-start gap-4">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 text-violet-500"><ShieldCheck size={20} /></span>

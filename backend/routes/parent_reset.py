@@ -372,6 +372,28 @@ def handle_face_reset():
             return jsonify({"error": "This request was not found or has already been processed"}), 404
         parent_id = _row_value(row, "parent_id", 0)
 
+        parent_query = """
+            SELECT face_image, face_template, face_server_template, face_server_model_version
+            FROM parent_users
+            WHERE id = ? AND vendor_id = ?
+        """
+        if getattr(conn, "_is_pg", False):
+            parent_query += " FOR UPDATE"
+        cursor.execute(parent_query, (parent_id, vendor_id))
+        parent_row = cursor.fetchone()
+        if not parent_row:
+            conn.rollback()
+            return jsonify({"error": "The linked parent account was not found"}), 404
+
+        face_registered_before = any(
+            _row_value(parent_row, key, index)
+            for key, index in (
+                ("face_image", 0),
+                ("face_template", 1),
+                ("face_server_template", 2),
+            )
+        )
+
         if action == "approved":
             cursor.execute(
                 """
@@ -416,7 +438,11 @@ def handle_face_reset():
                 "message": "Face reset approved. The parent can now register a replacement face.",
             })
 
-        return jsonify({"status": "success", "message": "Face reset request rejected. The existing face remains active."})
+        return jsonify({
+            "status": "success",
+            "face_registered": bool(face_registered_before),
+            "message": "Face reset request rejected. The existing face remains active.",
+        })
     except Exception:
         conn.rollback()
         logger.exception("Unable to process parent face reset request")
