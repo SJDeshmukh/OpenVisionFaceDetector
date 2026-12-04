@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import {
   CalendarDays, Camera, Check, ChevronLeft, ChevronRight, ClipboardCheck, Clock3,
-  Loader2, LogOut, RefreshCw, ShieldCheck, UserRoundCheck, UsersRound, X, XCircle,
+  Loader2, LogOut, RefreshCw, RotateCcw, ShieldCheck, UserRoundCheck, UsersRound, X, XCircle,
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
 import BrandLogo from '../components/BrandLogo';
 import ThemeSwitch from '../components/ThemeSwitch';
+import { confirmDialog, showAlert } from '../lib/dialogService';
 
 const wait = (duration) => new Promise(resolve => window.setTimeout(resolve, duration));
 const ENROLLMENT_CAPTURE_FRAME_COUNT = 7;
@@ -312,6 +313,8 @@ const ParentPortal = () => {
   const [pending, setPending] = useState([]);
   const [history, setHistory] = useState([]);
   const [faceRegistered, setFaceRegistered] = useState(false);
+  const [faceResetRequest, setFaceResetRequest] = useState(null);
+  const [resetSubmitting, setResetSubmitting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [capture, setCapture] = useState(null);
@@ -331,6 +334,7 @@ const ParentPortal = () => {
         axios.get(`${API_URL}/leave/parent/history`),
       ]);
       setFaceRegistered(Boolean(face.data?.face_registered));
+      setFaceResetRequest(face.data?.face_reset_request || null);
       setPending(pendingResponse.data?.requests || []);
       setHistory(historyResponse.data?.history || historyResponse.data?.requests || []);
     } catch (loadError) {
@@ -364,6 +368,42 @@ const ParentPortal = () => {
   const beginDecision = (request, action) => {
     setDecision({ request, action });
     setCapture({ purpose: 'approval', requestId: request.id });
+  };
+
+  const requestFaceReset = async () => {
+    if (resetSubmitting || faceResetRequest?.status === 'pending') return;
+    const confirmed = await confirmDialog(
+      'Your current face will stay active until the rector approves this request. After approval, you must complete a new live face registration before approving or rejecting leave requests.',
+      {
+        title: 'Request a parent face reset?',
+        confirmLabel: 'Send request',
+        tone: 'info',
+      },
+    );
+    if (!confirmed) return;
+
+    setResetSubmitting(true);
+    try {
+      const response = await axios.post(`${API_URL}/parents/face-reset-request`, {
+        reason: 'Parent requested a replacement face from the TapInX Parent Portal',
+      });
+      setFaceResetRequest({ id: response.data?.request_id, status: 'pending' });
+      await showAlert(
+        response.data?.message || 'Request sent to the rector. Your current face remains active until approval.',
+        { title: 'Request sent', tone: 'success' },
+      );
+    } catch (resetError) {
+      const responseData = resetError.response?.data;
+      if (resetError.response?.status === 409 && responseData?.status === 'pending') {
+        setFaceResetRequest({ id: responseData.request_id, status: 'pending' });
+      }
+      await showAlert(
+        responseData?.message || responseData?.error || 'Unable to send the face reset request. Please try again.',
+        { title: responseData?.status === 'pending' ? 'Already submitted' : 'Request not sent', tone: responseData?.status === 'pending' ? 'info' : 'error' },
+      );
+    } finally {
+      setResetSubmitting(false);
+    }
   };
 
   const finishCapture = async (result) => {
@@ -459,8 +499,32 @@ const ParentPortal = () => {
             {error && <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700">{error}</p>}
             {!faceRegistered && !loading && (
               <section className="rounded-3xl border border-amber-200 bg-amber-50 p-6 sm:flex sm:items-center sm:justify-between sm:gap-6">
-                <div className="flex items-start gap-4"><UserRoundCheck className="mt-1 shrink-0 text-amber-600" /><div><h2 className="font-semibold text-slate-900">Register the parent face</h2><p className="mt-1 max-w-xl text-sm leading-6 text-slate-600">Complete one server-verified live capture before approving or rejecting leave requests.</p></div></div>
+                <div className="flex items-start gap-4"><UserRoundCheck className="mt-1 shrink-0 text-amber-600" /><div><h2 className="font-semibold text-slate-900">{faceResetRequest?.status === 'approved' ? 'Register the replacement parent face' : 'Register the parent face'}</h2><p className="mt-1 max-w-xl text-sm leading-6 text-slate-600">{faceResetRequest?.status === 'approved' ? 'The rector approved your reset. Complete a new server-verified live capture before reviewing leave requests.' : 'Complete one server-verified live capture before approving or rejecting leave requests.'}</p></div></div>
                 <button onClick={() => setCapture({ purpose: 'enrollment' })} className="mt-5 flex shrink-0 items-center gap-2 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-white hover:bg-amber-400 sm:mt-0"><Camera size={17} /> Register face</button>
+              </section>
+            )}
+            {faceRegistered && !loading && (
+              <section className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-card)] p-5 shadow-[var(--shadow-card)] sm:flex sm:items-center sm:justify-between sm:gap-6">
+                <div className="flex items-start gap-4">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 text-violet-500"><ShieldCheck size={20} /></span>
+                  <div>
+                    <h2 className="font-semibold text-[var(--text-primary)]">Parent face security</h2>
+                    <p className="mt-1 max-w-2xl text-sm leading-6 text-[var(--text-secondary)]">
+                      {faceResetRequest?.status === 'pending'
+                        ? 'Your replacement request is waiting for rector approval. The current face remains active until it is approved.'
+                        : 'Your face is registered for secure leave decisions. Request a reset if another parent or guardian needs to register instead.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={requestFaceReset}
+                  disabled={resetSubmitting || faceResetRequest?.status === 'pending'}
+                  className="mt-5 flex shrink-0 items-center justify-center gap-2 rounded-xl border border-violet-500/30 px-4 py-3 text-sm font-semibold text-violet-500 transition hover:bg-violet-500/10 disabled:cursor-not-allowed disabled:opacity-60 sm:mt-0"
+                >
+                  {resetSubmitting ? <Loader2 className="animate-spin" size={17} /> : <RotateCcw size={17} />}
+                  {faceResetRequest?.status === 'pending' ? 'Waiting for rector' : resetSubmitting ? 'Sending request…' : 'Request face reset'}
+                </button>
               </section>
             )}
             <section>

@@ -1774,11 +1774,34 @@ def parent_face_status():
         face_registered = bool(
             parent.get("face_server_template") or parent.get("face_template") or parent.get("face_image")
         )
+        c.execute(
+            """
+            SELECT id, status, created_at
+            FROM face_reset_requests
+            WHERE parent_id = ? AND vendor_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """,
+            (parent["id"], vendor_id),
+        )
+        reset_row = c.fetchone()
+        reset_request = None
+        if reset_row:
+            reset_request = {
+                "id": reset_row["id"] if hasattr(reset_row, "keys") else reset_row[0],
+                "status": reset_row["status"] if hasattr(reset_row, "keys") else reset_row[1],
+                "created_at": reset_row["created_at"] if hasattr(reset_row, "keys") else reset_row[2],
+            }
         conn.close()
-        return jsonify({"status": "success", "face_registered": face_registered})
-    except Exception as e:
+        return jsonify({
+            "status": "success",
+            "face_registered": face_registered,
+            "face_reset_request": reset_request,
+        })
+    except Exception:
         conn.close()
-        return jsonify({"error": str(e)}), 500
+        logger.exception("Unable to load parent face status")
+        return jsonify({"error": "Unable to load parent face status"}), 500
 
 
 @leave_bp.route("/parent/register-face", methods=["POST"])

@@ -74,12 +74,18 @@ def send_email(subject, text_body, recipient, attachments=None, html_body=None, 
 
             if row and row[0]:
                 features_str = str(row[0] or "")
-                # Allow if email_notifications is toggled, or if this is a leave alert and vendor has leave_management
+                # Parent face-reset approval is part of the parent/leave security
+                # workflow, even when general email alerts are not enabled.
                 is_leave_alert = (email_type == "leave_stage_notification")
+                is_parent_face_reset = (email_type == "parent_face_reset")
                 has_perm = (
                     "email_notifications" in features_str
                     or "automated_email_reports" in features_str
                     or (is_leave_alert and "leave_management" in features_str)
+                    or (
+                        is_parent_face_reset
+                        and any(feature in features_str for feature in ("parent_login", "face_reset", "leave_management"))
+                    )
                 )
                 if not has_perm:
                     logger.info(f"Skipping email to {recipient} for vendor {vendor_id}: email_notifications feature is not enabled")

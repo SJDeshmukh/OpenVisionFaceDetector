@@ -2,7 +2,7 @@ import { useCallback, useState, useEffect } from 'react';
 import { Shield, CheckCircle, XCircle, Clock, Search, RefreshCw, Check } from 'lucide-react';
 import { API_URL } from '../config';
 import axios from 'axios';
-import { confirmDialog } from '../lib/dialogService';
+import { confirmDialog, showAlert } from '../lib/dialogService';
 
 const FaceResetRequests = () => {
     const [requests, setRequests] = useState([]);
@@ -29,10 +29,13 @@ const FaceResetRequests = () => {
     }, [fetchRequests]);
 
     const handleAction = async (requestId, action) => {
-        const actionLabel = action === 'approve' ? 'Approve' : 'Reject';
+        const approving = action === 'approved';
+        const actionLabel = approving ? 'Approve' : 'Reject';
         if (!(await confirmDialog(
-            `${actionLabel} this face reset request?`,
-            { title: `${actionLabel} request?`, confirmLabel: actionLabel, tone: action === 'approve' ? 'info' : 'danger' }
+            approving
+                ? 'This permanently removes the current parent face. The parent must complete a new live registration before reviewing leave requests.'
+                : 'The current registered parent face will remain active.',
+            { title: `${actionLabel} face reset?`, confirmLabel: actionLabel, tone: approving ? 'danger' : 'info' }
         ))) return;
 
         setProcessingId(requestId);
@@ -43,11 +46,11 @@ const FaceResetRequests = () => {
             });
 
             if (response.data.status === 'success') {
-                alert(response.data.message);
-                fetchRequests();
+                await showAlert(response.data.message, { title: approving ? 'Face reset approved' : 'Request rejected', tone: 'success' });
+                await fetchRequests();
             }
         } catch (error) {
-            alert(error.response?.data?.error || 'Failed to process request');
+            await showAlert(error.response?.data?.error || 'Unable to process this request. Please try again.', { title: 'Request not processed', tone: 'error' });
         } finally {
             setProcessingId(null);
         }
@@ -60,30 +63,30 @@ const FaceResetRequests = () => {
     );
 
     return (
-        <div className="p-4 lg:p-8 bg-slate-50 min-h-screen">
+        <div className="app-content min-h-screen bg-[var(--bg-body)] p-4 text-[var(--text-main)] lg:p-8">
             <div className="max-w-7xl mx-auto">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
                     <div>
-                        <h1 className="text-2xl font-bold text-slate-900">Face Reset Requests</h1>
-                        <p className="text-slate-500">Manage parent requests to change their registered face</p>
+                        <h1 className="text-2xl font-bold text-[var(--text-primary)]">Face Reset Requests</h1>
+                        <p className="text-[var(--text-secondary)]">Review parent requests to replace their registered face</p>
                     </div>
                     <button 
                         onClick={fetchRequests}
-                        className="flex items-center px-4 py-2 bg-white border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 transition-colors shadow-sm"
+                        className="flex items-center rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-4 py-2 text-[var(--text-secondary)] shadow-sm transition-colors hover:bg-[var(--bg-input)]"
                     >
                         <RefreshCw size={18} className={`mr-2 ${loading ? 'animate-spin' : ''}`} />
                         Refresh
                     </button>
                 </div>
 
-                <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-                    <div className="p-4 border-b border-slate-200 bg-slate-50/50">
+                <div className="overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] shadow-[var(--shadow-card)]">
+                    <div className="border-b border-[var(--border-card)] bg-[var(--bg-input)] p-4">
                         <div className="relative max-w-md">
                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
                             <input
                                 type="text"
                                 placeholder="Search by username, student ID or reason..."
-                                className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-sm"
+                                className="w-full rounded-lg border border-[var(--border-input)] bg-[var(--bg-card)] py-2 pl-10 pr-4 text-sm text-[var(--text-primary)] transition-all focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/20"
                                 value={searchTerm}
                                 onChange={(e) => setSearchTerm(e.target.value)}
                             />
@@ -92,7 +95,7 @@ const FaceResetRequests = () => {
 
                     <div className="overflow-x-auto">
                         <table className="w-full text-left">
-                            <thead className="bg-slate-50 text-slate-500 text-xs uppercase font-semibold">
+                            <thead className="bg-[var(--bg-input)] text-xs font-semibold uppercase text-[var(--text-tertiary)]">
                                 <tr>
                                     <th className="px-6 py-4">Parent / Username</th>
                                     <th className="px-6 py-4">Student ID</th>
@@ -101,34 +104,34 @@ const FaceResetRequests = () => {
                                     <th className="px-6 py-4 text-right">Actions</th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-100">
+                            <tbody className="divide-y divide-[var(--border-card)]">
                                 {loading && requests.length === 0 ? (
                                     <tr>
-                                        <td colSpan="5" className="px-6 py-12 text-center text-slate-400">
+                                        <td colSpan="5" className="px-6 py-12 text-center text-[var(--text-tertiary)]">
                                             <RefreshCw className="animate-spin mx-auto mb-2" size={24} />
                                             Loading requests...
                                         </td>
                                     </tr>
                                 ) : filteredRequests.length === 0 ? (
                                     <tr>
-                                        <td colSpan="5" className="px-6 py-12 text-center text-slate-400">
+                                        <td colSpan="5" className="px-6 py-12 text-center text-[var(--text-tertiary)]">
                                             {searchTerm ? 'No requests match your search' : 'No pending face reset requests'}
                                         </td>
                                     </tr>
                                 ) : (
                                     filteredRequests.map((req) => (
-                                        <tr key={req.id} className="hover:bg-slate-50/50 transition-colors">
+                                        <tr key={req.id} className="transition-colors hover:bg-[var(--bg-input)]">
                                             <td className="px-6 py-4">
                                                 <div className="flex items-center">
-                                                    <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center font-bold mr-3 text-xs">
+                                                    <div className="mr-3 flex h-8 w-8 items-center justify-center rounded-full bg-violet-500/10 text-xs font-bold text-violet-500">
                                                         {req.parent_username?.charAt(0).toUpperCase()}
                                                     </div>
-                                                    <span className="font-medium text-slate-700">{req.parent_username}</span>
+                                                    <div><span className="font-medium text-[var(--text-primary)]">{req.parent_username}</span>{req.student_name && <p className="mt-0.5 text-xs text-[var(--text-tertiary)]">Parent of {req.student_name}</p>}</div>
                                                 </div>
                                             </td>
-                                            <td className="px-6 py-4 text-slate-600 font-mono text-sm">{req.student_number}</td>
-                                            <td className="px-6 py-4 text-slate-600 text-sm max-w-xs truncate">{req.reason || 'No reason provided'}</td>
-                                            <td className="px-6 py-4 text-slate-500 text-xs text-nowrap">
+                                            <td className="px-6 py-4 font-mono text-sm text-[var(--text-secondary)]">{req.student_number}</td>
+                                            <td className="max-w-xs truncate px-6 py-4 text-sm text-[var(--text-secondary)]">{req.reason || 'No reason provided'}</td>
+                                            <td className="text-nowrap px-6 py-4 text-xs text-[var(--text-tertiary)]">
                                                 {new Date(req.created_at).toLocaleString()}
                                             </td>
                                             <td className="px-6 py-4 text-right">
@@ -136,14 +139,18 @@ const FaceResetRequests = () => {
                                                     <button
                                                         onClick={() => handleAction(req.id, 'approved')}
                                                         disabled={processingId === req.id}
-                                                        className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors title='Approve & Reset Face'"
+                                                        className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors disabled:opacity-50"
+                                                        title="Approve and reset face"
+                                                        aria-label="Approve and reset face"
                                                     >
                                                         <Check size={20} />
                                                     </button>
                                                     <button
                                                         onClick={() => handleAction(req.id, 'rejected')}
                                                         disabled={processingId === req.id}
-                                                        className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors title='Reject Request'"
+                                                        className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
+                                                        title="Reject face reset request"
+                                                        aria-label="Reject face reset request"
                                                     >
                                                         <XCircle size={20} />
                                                     </button>
@@ -157,15 +164,15 @@ const FaceResetRequests = () => {
                     </div>
                 </div>
 
-                <div className="mt-8 bg-blue-50 border border-blue-100 rounded-xl p-6">
+                <div className="mt-8 rounded-xl border border-violet-500/20 bg-violet-500/10 p-6">
                     <div className="flex items-start">
                         <Shield className="text-blue-600 mt-1 mr-4" size={24} />
                         <div>
-                            <h3 className="text-lg font-bold text-blue-900 mb-1">Security Note</h3>
-                            <p className="text-blue-800 text-sm opacity-90">
-                                Approving a face reset request will **permanently delete** the parent's current face data. 
-                                The parent will be forced to scan and register a new face during their next mobile app login. 
-                                Use this only when you are certain the identity change is legitimate.
+                            <h3 className="mb-1 text-lg font-bold text-[var(--text-primary)]">Security note</h3>
+                            <p className="text-sm text-[var(--text-secondary)]">
+                                Approving a request permanently removes the parent's current face data.
+                                The parent must then complete a new live face registration in the Parent Portal before approving or rejecting leave requests.
+                                Approve only after confirming that the request is legitimate.
                             </p>
                         </div>
                     </div>
