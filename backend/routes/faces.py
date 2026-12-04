@@ -3234,7 +3234,8 @@ def get_person_profile(person_id):
             sp_where = "sp.person_id = ? AND sp.vendor_id = ?" if effective_vid else "sp.person_id = ?"
             sp_params = (person_id, effective_vid) if effective_vid else (person_id,)
             c.execute(
-                f"""SELECT p.id, p.username, p.contact_phone, p.contact_email
+                f"""SELECT p.id, p.username, p.contact_phone, p.contact_email,
+                           COALESCE(p.preferred_language, 'en') AS preferred_language
                    FROM student_parents sp
                    JOIN parent_users p ON p.id = sp.parent_id
                    WHERE {sp_where}""",
@@ -3262,7 +3263,8 @@ def get_person_profile(person_id):
                 if student_num or parent_phone:
                     pu_where = "p.vendor_id = ? AND " if effective_vid else ""
                     pu_params = [effective_vid] if effective_vid else []
-                    pu_sql = f"""SELECT p.id, p.username, p.contact_phone, p.contact_email
+                    pu_sql = f"""SELECT p.id, p.username, p.contact_phone, p.contact_email,
+                                         COALESCE(p.preferred_language, 'en') AS preferred_language
                                FROM parent_users p
                                WHERE {pu_where} (
                                    (p.student_number IS NOT NULL AND LOWER(p.student_number) = LOWER(?))
@@ -3292,6 +3294,7 @@ def get_person_profile(person_id):
                     "username": reg_name or "Parent / Guardian",
                     "contact_phone": reg_phone or "",
                     "contact_email": reg_email or "",
+                    "preferred_language": "en",
                     "status": "pending_login",
                 })
 
@@ -3380,4 +3383,52 @@ def get_person_profile(person_id):
         conn.close()
         logger.error(f"Error fetching person profile {person_id}: {e}", exc_info=True)
         return jsonify({"error": str(e)}), 500
+
+
+@faces_bp.route("/persons/<int:person_id>/parents/<int:parent_id>/language", methods=["PUT"])
+def update_parent_preferred_language(person_id, parent_id):
+    """Update one linked parent's WhatsApp language within the active tenant."""
+    from app import get_db_connection
+
+    vendor_id, error = authenticate_vendor_access()
+    if error:
+        return error
+    payload = request.get_json(silent=True) or {}
+    language = str(payload.get("preferred_language") or "").strip().lower()
+    if language not in {"en", "hi", "mr"}:
+        return jsonify({"error": "Select English, Hindi, or Marathi."}), 400
+
+    conn = get_db_connection()
+    try:
+        c = conn.cursor()
+        c.execute(
+            """SELECT 1
+                 FROM parent_users pu
+                WHERE pu.vendor_id = ? AND pu.id = ?
+                  AND (
+                      pu.selected_person_id = ?
+                      OR EXISTS (
+                          SELECT 1 FROM student_parents sp
+                           WHERE sp.vendor_id = pu.vendor_id
+                             AND sp.parent_id = pu.id
+                             AND sp.person_id = ?
+                      )
+                  )
+                LIMIT 1""",
+            (vendor_id, parent_id, person_id, person_id),
+        )
+        if not c.fetchone():
+            return jsonify({"error": "This parent account is not linked to the selected resident."}), 404
+        c.execute(
+            "UPDATE parent_users SET preferred_language = ? WHERE id = ? AND vendor_id = ?",
+            (language, parent_id, vendor_id),
+        )
+        conn.commit()
+        return jsonify({"preferred_language": language})
+    except Exception:
+        conn.rollback()
+        logger.error("Unable to update parent preferred language", exc_info=True)
+        return jsonify({"error": "The parent language could not be saved. Please try again."}), 500
+    finally:
+        conn.close()
 

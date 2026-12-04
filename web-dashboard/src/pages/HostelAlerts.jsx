@@ -24,6 +24,16 @@ const LEAVE_RETURN_TEMPLATE_FIELDS = ['{student_name}', '{date}', '{arrival_time
 const PARENT_SECURITY_TEMPLATE_FIELDS = ['{student_name}', '{student_id}', '{organization}'];
 const PARENT_LEAVE_REQUEST_FIELDS = ['{student_name}', '{request_id}', '{leave_type}', '{start_date}', '{end_date}', '{start_time}', '{end_time}', '{reason}', '{parent_portal_link}'];
 const PARENT_LEAVE_CANCELLATION_FIELDS = ['{student_name}', '{request_id}', '{leave_type}', '{start_date}', '{end_date}', '{cancellation_reason}', '{parent_portal_link}'];
+const PARENT_MESSAGE_EVENTS = [
+  'leave_request', 'leave_cancellation', 'face_reset_requested',
+  'face_reset_approved', 'face_reset_rejected', 'face_registration',
+];
+const PARENT_MESSAGE_ENABLED_DEFAULTS = Object.fromEntries(PARENT_MESSAGE_EVENTS.map((event) => [event, true]));
+const PARENT_TEMPLATE_LANGUAGES = [
+  { value: 'en', label: 'English' },
+  { value: 'hi', label: 'हिंदी' },
+  { value: 'mr', label: 'मराठी' },
+];
 
 const MESSAGE_EDITOR_ACCENTS = {
   emerald: {
@@ -63,6 +73,8 @@ const defaults = {
   parent_face_reset_approved_template: DEFAULT_PARENT_FACE_RESET_APPROVED_TEMPLATE,
   parent_face_reset_rejected_template: DEFAULT_PARENT_FACE_RESET_REJECTED_TEMPLATE,
   parent_face_registration_template: DEFAULT_PARENT_FACE_REGISTRATION_TEMPLATE,
+  parent_message_enabled: PARENT_MESSAGE_ENABLED_DEFAULTS,
+  parent_message_templates_i18n: {},
 };
 
 const normalizeSettings = (value = {}) => ({
@@ -83,6 +95,11 @@ const normalizeSettings = (value = {}) => ({
   parent_face_reset_approved_template: value.parent_face_reset_approved_template || DEFAULT_PARENT_FACE_RESET_APPROVED_TEMPLATE,
   parent_face_reset_rejected_template: value.parent_face_reset_rejected_template || DEFAULT_PARENT_FACE_RESET_REJECTED_TEMPLATE,
   parent_face_registration_template: value.parent_face_registration_template || DEFAULT_PARENT_FACE_REGISTRATION_TEMPLATE,
+  parent_message_enabled: {
+    ...PARENT_MESSAGE_ENABLED_DEFAULTS,
+    ...(value.parent_message_enabled || {}),
+  },
+  parent_message_templates_i18n: value.parent_message_templates_i18n || {},
 });
 
 const comparableSettings = (value) => JSON.stringify(normalizeSettings(value));
@@ -160,7 +177,10 @@ function Toast({ toast, onClose }) {
   );
 }
 
-function MessageEditor({ title, description, value, onChange, onReset, accent, fields = TEMPLATE_FIELDS }) {
+function MessageEditor({
+  title, description, value, onChange, onReset, accent, fields = TEMPLATE_FIELDS,
+  enabled, onEnabledChange, language, onLanguageChange,
+}) {
   const appendField = (field) => onChange(`${value || ''}${value?.endsWith(' ') || !value ? '' : ' '}${field}`);
   const accentStyles = MESSAGE_EDITOR_ACCENTS[accent] || MESSAGE_EDITOR_ACCENTS.indigo;
   return (
@@ -174,14 +194,38 @@ function MessageEditor({ title, description, value, onChange, onReset, accent, f
             </div>
             <p className="mt-1 text-xs text-slate-600 leading-relaxed">{description}</p>
           </div>
-          <button
-            type="button"
-            onClick={onReset}
-            className="flex shrink-0 cursor-pointer items-center gap-1.5 self-start sm:self-auto rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 shadow-xs transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
-          >
-            <RotateCcw size={13} /> Reset template
-          </button>
+          <div className="flex shrink-0 flex-wrap items-center gap-3 self-start sm:self-auto">
+            {enabled !== undefined && (
+              <div className="flex items-center gap-2 rounded-xl border border-white/70 bg-white/80 px-3 py-1.5 shadow-xs">
+                <span className="text-xs font-semibold text-slate-700">{enabled ? 'Enabled' : 'Disabled'}</span>
+                <Toggle checked={Boolean(enabled)} onChange={onEnabledChange} label={`${title} WhatsApp notification`} />
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={onReset}
+              className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 shadow-xs transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+            >
+              <RotateCcw size={13} /> Reset {language && language !== 'en' ? 'translation' : 'template'}
+            </button>
+          </div>
         </div>
+        {language && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Edit language</span>
+            {PARENT_TEMPLATE_LANGUAGES.map((item) => (
+              <button
+                key={item.value}
+                type="button"
+                onClick={() => onLanguageChange(item.value)}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition ${language === item.value ? 'bg-indigo-600 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-600 hover:border-indigo-300 hover:text-indigo-700'}`}
+              >
+                {item.label}
+              </button>
+            ))}
+            {language !== 'en' && <span className="text-[11px] text-slate-500">Blank translations automatically use English.</span>}
+          </div>
+        )}
       </div>
 
       <div className="grid gap-6 p-6 lg:grid-cols-[1fr_360px] items-start">
@@ -243,6 +287,51 @@ function MessageEditor({ title, description, value, onChange, onReset, accent, f
         </div>
       </div>
     </article>
+  );
+}
+
+function ParentMessageEditor({
+  settings, setSettings, event, templateKey, defaultTemplate, ...editorProps
+}) {
+  const [language, setLanguage] = useState('en');
+  const enabled = settings.parent_message_enabled?.[event] !== false;
+  const translatedValue = settings.parent_message_templates_i18n?.[event]?.[language] || '';
+  const value = language === 'en' ? settings[templateKey] : translatedValue;
+
+  const changeValue = (nextValue) => setSettings((current) => {
+    if (language === 'en') return { ...current, [templateKey]: nextValue };
+    return {
+      ...current,
+      parent_message_templates_i18n: {
+        ...(current.parent_message_templates_i18n || {}),
+        [event]: {
+          ...(current.parent_message_templates_i18n?.[event] || {}),
+          [language]: nextValue,
+        },
+      },
+    };
+  });
+
+  const resetValue = () => changeValue(language === 'en' ? defaultTemplate : '');
+  const changeEnabled = (nextEnabled) => setSettings((current) => ({
+    ...current,
+    parent_message_enabled: {
+      ...(current.parent_message_enabled || PARENT_MESSAGE_ENABLED_DEFAULTS),
+      [event]: nextEnabled,
+    },
+  }));
+
+  return (
+    <MessageEditor
+      {...editorProps}
+      value={value}
+      onChange={changeValue}
+      onReset={resetValue}
+      enabled={enabled}
+      onEnabledChange={changeEnabled}
+      language={language}
+      onLanguageChange={setLanguage}
+    />
   );
 }
 
@@ -556,21 +645,25 @@ export default function HostelAlerts() {
             <h3 className="text-base font-bold text-slate-900">Parent leave workflow messages</h3>
             <p className="mt-1 text-sm text-slate-500">Sent to the linked parent when a student submits a leave or asks to cancel one.</p>
           </div>
-          <MessageEditor
+          <ParentMessageEditor
+            settings={settings}
+            setSettings={setSettings}
+            event="leave_request"
+            templateKey="parent_leave_request_template"
+            defaultTemplate={DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE}
             title="New leave request"
             description="Sent to the linked parent as soon as the student submits a new leave request."
-            value={settings.parent_leave_request_template}
-            onChange={(value) => update('parent_leave_request_template', value)}
-            onReset={() => update('parent_leave_request_template', DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE)}
             accent="emerald"
             fields={PARENT_LEAVE_REQUEST_FIELDS}
           />
-          <MessageEditor
+          <ParentMessageEditor
+            settings={settings}
+            setSettings={setSettings}
+            event="leave_cancellation"
+            templateKey="parent_leave_cancellation_template"
+            defaultTemplate={DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE}
             title="Leave cancellation request"
             description="Sent to the linked parent when the student asks to cancel an approved or pending leave."
-            value={settings.parent_leave_cancellation_template}
-            onChange={(value) => update('parent_leave_cancellation_template', value)}
-            onReset={() => update('parent_leave_cancellation_template', DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE)}
             accent="fuchsia"
             fields={PARENT_LEAVE_CANCELLATION_FIELDS}
           />
@@ -578,39 +671,47 @@ export default function HostelAlerts() {
             <h3 className="text-base font-bold text-slate-900">Parent face security messages</h3>
             <p className="mt-1 text-sm text-slate-500">Sent to the registered parent during face-reset and replacement-registration events.</p>
           </div>
-          <MessageEditor
+          <ParentMessageEditor
+            settings={settings}
+            setSettings={setSettings}
+            event="face_reset_requested"
+            templateKey="parent_face_reset_requested_template"
+            defaultTemplate={DEFAULT_PARENT_FACE_RESET_REQUESTED_TEMPLATE}
             title="Parent face reset requested"
             description="Sent after a parent asks the rector for permission to replace the registered face."
-            value={settings.parent_face_reset_requested_template}
-            onChange={(value) => update('parent_face_reset_requested_template', value)}
-            onReset={() => update('parent_face_reset_requested_template', DEFAULT_PARENT_FACE_RESET_REQUESTED_TEMPLATE)}
             accent="indigo"
             fields={PARENT_SECURITY_TEMPLATE_FIELDS}
           />
-          <MessageEditor
+          <ParentMessageEditor
+            settings={settings}
+            setSettings={setSettings}
+            event="face_reset_approved"
+            templateKey="parent_face_reset_approved_template"
+            defaultTemplate={DEFAULT_PARENT_FACE_RESET_APPROVED_TEMPLATE}
             title="Parent face reset approved"
             description="Sent after the rector approves the reset and the parent must register a replacement face."
-            value={settings.parent_face_reset_approved_template}
-            onChange={(value) => update('parent_face_reset_approved_template', value)}
-            onReset={() => update('parent_face_reset_approved_template', DEFAULT_PARENT_FACE_RESET_APPROVED_TEMPLATE)}
             accent="emerald"
             fields={PARENT_SECURITY_TEMPLATE_FIELDS}
           />
-          <MessageEditor
+          <ParentMessageEditor
+            settings={settings}
+            setSettings={setSettings}
+            event="face_reset_rejected"
+            templateKey="parent_face_reset_rejected_template"
+            defaultTemplate={DEFAULT_PARENT_FACE_RESET_REJECTED_TEMPLATE}
             title="Parent face reset rejected"
             description="Sent after the rector rejects the reset and the existing registered face remains active."
-            value={settings.parent_face_reset_rejected_template}
-            onChange={(value) => update('parent_face_reset_rejected_template', value)}
-            onReset={() => update('parent_face_reset_rejected_template', DEFAULT_PARENT_FACE_RESET_REJECTED_TEMPLATE)}
             accent="fuchsia"
             fields={PARENT_SECURITY_TEMPLATE_FIELDS}
           />
-          <MessageEditor
+          <ParentMessageEditor
+            settings={settings}
+            setSettings={setSettings}
+            event="face_registration"
+            templateKey="parent_face_registration_template"
+            defaultTemplate={DEFAULT_PARENT_FACE_REGISTRATION_TEMPLATE}
             title="Parent face registration completed"
             description="Sent after the replacement parent face has been securely registered."
-            value={settings.parent_face_registration_template}
-            onChange={(value) => update('parent_face_registration_template', value)}
-            onReset={() => update('parent_face_registration_template', DEFAULT_PARENT_FACE_REGISTRATION_TEMPLATE)}
             accent="teal"
             fields={PARENT_SECURITY_TEMPLATE_FIELDS}
           />

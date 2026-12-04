@@ -45,7 +45,7 @@ def _create_database(path):
         );
         CREATE TABLE parent_users (
             id INTEGER PRIMARY KEY, vendor_id INTEGER, contact_phone TEXT,
-            selected_person_id INTEGER
+            selected_person_id INTEGER, preferred_language TEXT DEFAULT 'en'
         );
         CREATE TABLE student_parents (
             id INTEGER PRIMARY KEY, vendor_id INTEGER, person_id INTEGER,
@@ -62,8 +62,8 @@ def _create_database(path):
         (101, 7, 10, "home_leave", "Family *function*", "2026-12-01", "2026-12-03", "09:00", "18:00", "pending", None, None, 0),
     )
     conn.execute(
-        "INSERT INTO parent_users VALUES (?, ?, ?, ?)",
-        (20, 7, "9000000002", 10),
+        "INSERT INTO parent_users VALUES (?, ?, ?, ?, ?)",
+        (20, 7, "9000000002", 10, "en"),
     )
     conn.execute(
         "INSERT INTO student_parents VALUES (?, ?, ?, ?)",
@@ -120,7 +120,7 @@ def test_raised_leave_alert_uses_tenant_configured_template(tmp_path, monkeypatc
     monkeypatch.setattr(
         whatsapp,
         "_parent_message_template",
-        lambda vendor_id, key, default: (
+        lambda vendor_id, event, key, default, language="en": (
             "Custom alert for {student_name}: request {request_id} ({leave_type}) {parent_portal_link}"
             if vendor_id == 7 and key == "parent_leave_request_template" else default
         ),

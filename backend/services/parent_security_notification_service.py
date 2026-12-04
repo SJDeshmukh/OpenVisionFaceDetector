@@ -14,21 +14,25 @@ _EVENT_COPY = {
         "Parent face reset requested",
         "We received your request to replace the registered parent face. The current face remains active until the rector reviews it.",
         "parent_face_reset_requested_template",
+        "face_reset_requested",
     ),
     "reset_approved": (
         "Parent face reset approved",
         "The rector approved your face reset. Sign in to the TapInX Parent Portal and register the replacement face before reviewing leave requests.",
         "parent_face_reset_approved_template",
+        "face_reset_approved",
     ),
     "reset_rejected": (
         "Parent face reset not approved",
         "The rector did not approve your face reset request. Your existing registered face remains active.",
         "parent_face_reset_rejected_template",
+        "face_reset_rejected",
     ),
     "registration_succeeded": (
         "Parent face registered successfully",
         "Your parent face was registered successfully and is now ready for secure leave approvals.",
         "parent_face_registration_template",
+        "face_registration",
     ),
 }
 
@@ -81,6 +85,7 @@ def _deliver_parent_security_event(vendor_id, parent_id, event_type):
         cursor = conn.cursor()
         cursor.execute(
             """SELECT pu.contact_email, pu.contact_phone, pu.student_number,
+                      COALESCE(pu.preferred_language, 'en') AS preferred_language,
                       f.name AS student_name, v.company_name
                  FROM parent_users pu
                  LEFT JOIN faces f ON f.id = pu.selected_person_id AND f.vendor_id = pu.vendor_id
@@ -93,12 +98,12 @@ def _deliver_parent_security_event(vendor_id, parent_id, event_type):
             return
         item = dict(row) if hasattr(row, "keys") else {
             "contact_email": row[0], "contact_phone": row[1], "student_number": row[2],
-            "student_name": row[3], "company_name": row[4],
+            "preferred_language": row[3], "student_name": row[4], "company_name": row[5],
         }
     finally:
         conn.close()
 
-    subject, message, template_key = copy
+    subject, message, template_key, notification_event = copy
     student = _safe_message_field(item.get("student_name") or item.get("student_number"), "your student")
     student_id = _safe_message_field(item.get("student_number"), "Not available")
     organization = _safe_message_field(item.get("company_name"), "TapInX")
@@ -130,18 +135,29 @@ def _deliver_parent_security_event(vendor_id, parent_id, event_type):
 
             settings = get_or_create_settings(vendor_id)
             if settings and whatsapp_instance_is_connected(vendor_id, settings.get("status")):
-                configured_template = None
+                configured_template = _DEFAULT_WHATSAPP_TEMPLATES[event_type]
                 try:
-                    from services.hostel_alert_service import get_settings as get_hostel_alert_settings
+                    from services.hostel_alert_service import (
+                        get_settings as get_hostel_alert_settings,
+                        resolve_parent_message,
+                    )
 
-                    configured_template = get_hostel_alert_settings(vendor_id).get(template_key)
+                    configured_template = resolve_parent_message(
+                        get_hostel_alert_settings(vendor_id),
+                        notification_event,
+                        template_key,
+                        _DEFAULT_WHATSAPP_TEMPLATES[event_type],
+                        item.get("preferred_language"),
+                    )
                 except Exception:
                     logger.warning(
                         "Unable to load configurable parent security WhatsApp template",
                         exc_info=True,
                     )
+                if configured_template is None:
+                    return
                 whatsapp_body = _render_whatsapp_template(
-                    configured_template or _DEFAULT_WHATSAPP_TEMPLATES[event_type],
+                    configured_template,
                     {
                         "student_name": student,
                         "student_id": student_id,

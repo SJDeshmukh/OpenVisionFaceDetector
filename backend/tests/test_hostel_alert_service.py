@@ -34,11 +34,23 @@ def test_parent_security_whatsapp_templates_round_trip(tmp_path):
         "escalation_minutes": 60,
         "timezone": "Asia/Kolkata",
         **templates,
+        "parent_message_enabled": {
+            "leave_request": True,
+            "face_reset_requested": False,
+        },
+        "parent_message_templates_i18n": {
+            "leave_request": {"hi": "{student_name} ने छुट्टी का अनुरोध भेजा है"},
+            "face_reset_approved": {"mr": "{student_name} साठी चेहरा रीसेट मंजूर झाला"},
+        },
     }, connection_factory=factory)
     loaded = get_settings(1, connection_factory=factory)
 
     assert {key: saved[key] for key in templates} == templates
     assert {key: loaded[key] for key in templates} == templates
+    assert saved["parent_message_enabled"]["face_reset_requested"] is False
+    assert loaded["parent_message_enabled"]["face_reset_approved"] is True
+    assert loaded["parent_message_templates_i18n"]["leave_request"]["hi"].endswith("है")
+    assert loaded["parent_message_templates_i18n"]["face_reset_approved"]["mr"].endswith("झाला")
 
 
 def _database(tmp_path):

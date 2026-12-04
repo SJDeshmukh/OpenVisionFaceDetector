@@ -346,6 +346,7 @@ const People = () => {
   const [profileTarget, setProfileTarget] = useState(null);
   const [profileData, setProfileData] = useState(null);
   const [profileLoading, setProfileLoading] = useState(false);
+  const [parentLanguageSaving, setParentLanguageSaving] = useState(null);
 
   useEffect(() => {
     const handleCloseMenu = () => {
@@ -518,6 +519,30 @@ const People = () => {
       addToast('Failed to load profile details', 'error');
     } finally {
       setProfileLoading(false);
+    }
+  };
+
+  const handleParentLanguageChange = async (parentId, preferredLanguage) => {
+    if (!profileTarget?.id || !parentId) return;
+    setParentLanguageSaving(parentId);
+    try {
+      const response = await axios.put(
+        `${API_URL}/persons/${profileTarget.id}/parents/${parentId}/language`,
+        { preferred_language: preferredLanguage },
+      );
+      setProfileData((current) => ({
+        ...current,
+        parents: (current?.parents || []).map((parent) => (
+          parent.id === parentId
+            ? { ...parent, preferred_language: response.data.preferred_language }
+            : parent
+        )),
+      }));
+      addToast('Parent notification language updated', 'success');
+    } catch (err) {
+      addToast(err.response?.data?.error || 'Could not update the parent notification language', 'error');
+    } finally {
+      setParentLanguageSaving(null);
     }
   };
 
@@ -4258,7 +4283,7 @@ const People = () => {
                         ) : (
                           <div className="space-y-2">
                             {displayParents.map((p, idx) => (
-                              <div key={p.id || p.username || idx} className="p-3 bg-slate-50 rounded-xl border border-slate-100 text-xs flex items-center justify-between">
+                              <div key={p.id || p.username || idx} className="p-3 bg-slate-50 rounded-xl border border-slate-100 text-xs flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                                 <div>
                                   <div className="font-bold text-slate-800">{p.username}</div>
                                   <div className="text-slate-500 text-[11px] mt-0.5">
@@ -4266,13 +4291,30 @@ const People = () => {
                                     {p.contact_email ? ` • ${p.contact_email}` : ''}
                                   </div>
                                 </div>
-                                <span className={`px-2.5 py-1 font-bold rounded-lg text-[10px] uppercase tracking-wider ${
-                                  p.status === 'pending_login'
-                                    ? 'bg-amber-100 text-amber-800 border border-amber-200'
-                                    : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                                }`}>
-                                  {p.status === 'pending_login' ? 'App Login Pending' : 'Linked'}
-                                </span>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {p.id ? (
+                                    <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-600">
+                                      WhatsApp language
+                                      <select
+                                        value={p.preferred_language || 'en'}
+                                        disabled={parentLanguageSaving === p.id}
+                                        onChange={(event) => handleParentLanguageChange(p.id, event.target.value)}
+                                        className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 outline-none focus:border-indigo-400 disabled:cursor-wait disabled:opacity-60"
+                                      >
+                                        <option value="en">English</option>
+                                        <option value="hi">हिंदी</option>
+                                        <option value="mr">मराठी</option>
+                                      </select>
+                                    </label>
+                                  ) : null}
+                                  <span className={`px-2.5 py-1 font-bold rounded-lg text-[10px] uppercase tracking-wider ${
+                                    p.status === 'pending_login'
+                                      ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                                      : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                  }`}>
+                                    {p.status === 'pending_login' ? 'App Login Pending' : 'Linked'}
+                                  </span>
+                                </div>
                               </div>
                             ))}
                           </div>

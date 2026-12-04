@@ -405,11 +405,20 @@ def _render_configured_message(template, values):
     return rendered.strip()
 
 
-def _parent_message_template(vendor_id, setting_key, default):
+def _parent_message_template(vendor_id, event, setting_key, default, preferred_language="en"):
     try:
-        from services.hostel_alert_service import get_settings as get_hostel_alert_settings
+        from services.hostel_alert_service import (
+            get_settings as get_hostel_alert_settings,
+            resolve_parent_message,
+        )
 
-        return get_hostel_alert_settings(vendor_id).get(setting_key) or default
+        return resolve_parent_message(
+            get_hostel_alert_settings(vendor_id),
+            event,
+            setting_key,
+            default,
+            preferred_language,
+        )
     except Exception:
         logger.warning("Unable to load configured parent WhatsApp template", exc_info=True)
         return default
@@ -458,11 +467,11 @@ def _row_value(row, index, key):
             return None
 
 
-def _linked_parent_phone(cursor, vendor_id, person_id, custom_data):
-    """Resolve a parent phone linked to this tenant and student only."""
+def _linked_parent_contact(cursor, vendor_id, person_id, custom_data):
+    """Resolve a tenant-scoped parent phone and preferred message language."""
     queries = (
         (
-            """SELECT pu.contact_phone
+            """SELECT pu.contact_phone, COALESCE(pu.preferred_language, 'en') AS preferred_language
                  FROM student_parents sp
                  JOIN parent_users pu ON pu.id = sp.parent_id AND pu.vendor_id = sp.vendor_id
                 WHERE sp.vendor_id = ? AND sp.person_id = ?
@@ -471,7 +480,7 @@ def _linked_parent_phone(cursor, vendor_id, person_id, custom_data):
             (vendor_id, person_id),
         ),
         (
-            """SELECT contact_phone FROM parent_users
+            """SELECT contact_phone, COALESCE(preferred_language, 'en') AS preferred_language FROM parent_users
                 WHERE vendor_id = ? AND selected_person_id = ?
                   AND contact_phone IS NOT NULL AND TRIM(contact_phone) <> ''
                 ORDER BY id ASC LIMIT 1""",
@@ -484,16 +493,17 @@ def _linked_parent_phone(cursor, vendor_id, person_id, custom_data):
             row = cursor.fetchone()
             phone = _row_value(row, 0, "contact_phone")
             if clean_phone_number(phone):
-                return phone
+                language = _row_value(row, 1, "preferred_language") or "en"
+                return phone, language
         except Exception:
             logger.debug("Unable to resolve linked parent phone", exc_info=True)
 
     try:
         from utils import extract_parent_info_from_custom_data
         phone = extract_parent_info_from_custom_data(custom_data).get("phone")
-        return phone if clean_phone_number(phone) else None
+        return (phone, "en") if clean_phone_number(phone) else (None, "en")
     except Exception:
-        return None
+        return None, "en"
 
 
 def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update):
@@ -543,13 +553,20 @@ def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update
         status_label = re.sub(r"[\s-]+", "_", str(status_update or "").strip().upper())
 
         if status_label == "RAISED":
-            parent_phone = _linked_parent_phone(c, vendor_id, person_id, custom_data)
+            parent_phone, parent_language = _linked_parent_contact(c, vendor_id, person_id, custom_data)
             if not parent_phone:
                 return {"status": "skipped", "reason": "No linked parent WhatsApp number"}
+            template = _parent_message_template(
+                vendor_id,
+                "leave_request",
+                "parent_leave_request_template",
+                DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE,
+                parent_language,
+            )
+            if template is None:
+                return {"status": "skipped", "reason": "Parent leave-request WhatsApp notification is disabled"}
             message = _render_configured_message(
-                _parent_message_template(
-                    vendor_id, "parent_leave_request_template", DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE,
-                ),
+                template,
                 {
                     "student_name": _message_field(student_name, "Student", 100),
                     "request_id": int(leave_request_id),
@@ -570,15 +587,20 @@ def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update
             }
 
         if status_label == "CANCELLATION_REQUESTED":
-            parent_phone = _linked_parent_phone(c, vendor_id, person_id, custom_data)
+            parent_phone, parent_language = _linked_parent_contact(c, vendor_id, person_id, custom_data)
             if not parent_phone:
                 return {"status": "skipped", "reason": "No linked parent WhatsApp number"}
+            template = _parent_message_template(
+                vendor_id,
+                "leave_cancellation",
+                "parent_leave_cancellation_template",
+                DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE,
+                parent_language,
+            )
+            if template is None:
+                return {"status": "skipped", "reason": "Parent leave-cancellation WhatsApp notification is disabled"}
             message = _render_configured_message(
-                _parent_message_template(
-                    vendor_id,
-                    "parent_leave_cancellation_template",
-                    DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE,
-                ),
+                template,
                 {
                     "student_name": _message_field(student_name, "Student", 100),
                     "request_id": int(leave_request_id),

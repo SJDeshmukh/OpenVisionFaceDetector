@@ -36,6 +36,17 @@ DEFAULT_LEAVE_RETURN_TEMPLATE = (
     "_TapInX Hostel Safety Monitoring._"
 )
 
+PARENT_NOTIFICATION_EVENTS = (
+    "leave_request",
+    "leave_cancellation",
+    "face_reset_requested",
+    "face_reset_approved",
+    "face_reset_rejected",
+    "face_registration",
+)
+SUPPORTED_PARENT_LANGUAGES = ("en", "hi", "mr")
+DEFAULT_PARENT_MESSAGE_ENABLED = {event: True for event in PARENT_NOTIFICATION_EVENTS}
+
 
 def ensure_tables(conn):
     c = conn.cursor()
@@ -66,6 +77,8 @@ def ensure_tables(conn):
             parent_face_reset_approved_template TEXT,
             parent_face_reset_rejected_template TEXT,
             parent_face_registration_template TEXT,
+            parent_message_enabled TEXT NOT NULL DEFAULT '{{}}',
+            parent_message_templates_i18n TEXT NOT NULL DEFAULT '{{}}',
             created_at {timestamp_type} DEFAULT CURRENT_TIMESTAMP,
             updated_at {timestamp_type} DEFAULT CURRENT_TIMESTAMP
         )
@@ -136,6 +149,14 @@ def ensure_tables(conn):
             ALTER TABLE hostel_alert_settings
             ADD COLUMN IF NOT EXISTS parent_face_registration_template TEXT
         """)
+        c.execute("""
+            ALTER TABLE hostel_alert_settings
+            ADD COLUMN IF NOT EXISTS parent_message_enabled TEXT NOT NULL DEFAULT '{}'
+        """)
+        c.execute("""
+            ALTER TABLE hostel_alert_settings
+            ADD COLUMN IF NOT EXISTS parent_message_templates_i18n TEXT NOT NULL DEFAULT '{}'
+        """)
     else:
         c.execute("PRAGMA table_info(hostel_alert_settings)")
         columns = {row[1] if not hasattr(row, "keys") else row["name"] for row in (c.fetchall() or [])}
@@ -179,6 +200,10 @@ def ensure_tables(conn):
         ):
             if column not in columns:
                 c.execute(f"ALTER TABLE hostel_alert_settings ADD COLUMN {column} TEXT")
+        if "parent_message_enabled" not in columns:
+            c.execute("ALTER TABLE hostel_alert_settings ADD COLUMN parent_message_enabled TEXT NOT NULL DEFAULT '{}'")
+        if "parent_message_templates_i18n" not in columns:
+            c.execute("ALTER TABLE hostel_alert_settings ADD COLUMN parent_message_templates_i18n TEXT NOT NULL DEFAULT '{}'")
     conn.commit()
 
 
@@ -204,6 +229,56 @@ def _parse_custom(raw):
         return value if isinstance(value, dict) else {}
     except (TypeError, ValueError):
         return {}
+
+
+def normalize_parent_language(value):
+    language = str(value or "en").strip().lower().replace("_", "-").split("-", 1)[0]
+    return language if language in SUPPORTED_PARENT_LANGUAGES else "en"
+
+
+def _parent_message_enabled(raw):
+    parsed = _parse_custom(raw)
+    return {
+        event: bool(parsed.get(event, True))
+        for event in PARENT_NOTIFICATION_EVENTS
+    }
+
+
+def _parent_message_translations(raw):
+    parsed = _parse_custom(raw)
+    normalized = {}
+    for event in PARENT_NOTIFICATION_EVENTS:
+        translations = parsed.get(event)
+        if not isinstance(translations, dict):
+            continue
+        clean = {}
+        for language in SUPPORTED_PARENT_LANGUAGES:
+            if language == "en":
+                continue
+            value = str(translations.get(language) or "").strip()
+            if value:
+                clean[language] = value[:4000]
+        if clean:
+            normalized[event] = clean
+    return normalized
+
+
+def resolve_parent_message(settings, event, english_key, default_template, preferred_language="en"):
+    """Resolve one tenant-scoped parent message with an English fallback."""
+    if event not in PARENT_NOTIFICATION_EVENTS:
+        raise ValueError("Unsupported parent notification event")
+    enabled = _parent_message_enabled((settings or {}).get("parent_message_enabled"))
+    if not enabled[event]:
+        return None
+    language = normalize_parent_language(preferred_language)
+    translations = _parent_message_translations(
+        (settings or {}).get("parent_message_templates_i18n")
+    )
+    if language != "en":
+        translated = translations.get(event, {}).get(language)
+        if translated:
+            return translated
+    return str((settings or {}).get(english_key) or default_template)
 
 
 def _valid_phone(value):
@@ -250,6 +325,46 @@ def validate_settings(data):
             raise ValueError("WhatsApp message templates must be 4000 characters or fewer")
         return value or None
 
+    raw_enabled = payload.get("parent_message_enabled")
+    if isinstance(raw_enabled, str):
+        try:
+            raw_enabled = json.loads(raw_enabled)
+        except ValueError as exc:
+            raise ValueError("Parent notification switches must be an object") from exc
+    if raw_enabled is not None and not isinstance(raw_enabled, dict):
+        raise ValueError("Parent notification switches must be an object")
+    for event, state in (raw_enabled or {}).items():
+        if event in PARENT_NOTIFICATION_EVENTS and not (
+            isinstance(state, bool) or (isinstance(state, int) and state in {0, 1})
+        ):
+            raise ValueError("Each parent notification switch must be on or off")
+    enabled = _parent_message_enabled(raw_enabled)
+    raw_translations = payload.get("parent_message_templates_i18n")
+    if isinstance(raw_translations, str):
+        try:
+            raw_translations = json.loads(raw_translations)
+        except ValueError as exc:
+            raise ValueError("Parent message translations must be an object") from exc
+    if raw_translations is not None and not isinstance(raw_translations, dict):
+        raise ValueError("Parent message translations must be an object")
+    translations_source = _parse_custom(raw_translations)
+    translations = {}
+    for event in PARENT_NOTIFICATION_EVENTS:
+        event_translations = translations_source.get(event, {})
+        if event_translations is not None and not isinstance(event_translations, dict):
+            raise ValueError("Each parent message translation must be an object")
+        clean = {}
+        for language in SUPPORTED_PARENT_LANGUAGES:
+            if language == "en":
+                continue
+            text = str((event_translations or {}).get(language) or "").strip()
+            if len(text) > 4000:
+                raise ValueError("WhatsApp message templates must be 4000 characters or fewer")
+            if text:
+                clean[language] = text
+        if clean:
+            translations[event] = clean
+
     return {
         "enabled": 1 if payload.get("enabled") else 0,
         "owner_phone": owner_phone or None,
@@ -270,6 +385,8 @@ def validate_settings(data):
         "parent_face_reset_approved_template": message_template("parent_face_reset_approved_template"),
         "parent_face_reset_rejected_template": message_template("parent_face_reset_rejected_template"),
         "parent_face_registration_template": message_template("parent_face_registration_template"),
+        "parent_message_enabled": json.dumps(enabled, separators=(",", ":"), sort_keys=True),
+        "parent_message_templates_i18n": json.dumps(translations, ensure_ascii=False, separators=(",", ":"), sort_keys=True),
     }
 
 
@@ -290,6 +407,10 @@ def get_settings(vendor_id, connection_factory=None):
             row = c.fetchone()
         columns = [item[0] for item in c.description]
         settings = _row_dict(row, columns)
+        settings["parent_message_enabled"] = _parent_message_enabled(settings.get("parent_message_enabled"))
+        settings["parent_message_templates_i18n"] = _parent_message_translations(
+            settings.get("parent_message_templates_i18n")
+        )
 
         # The number captured while pairing the vendor's WhatsApp account is a
         # sensible default for operational summaries. Keep a separately saved
@@ -343,8 +464,9 @@ def save_settings(vendor_id, data, connection_factory=None):
                  parent_leave_request_template, parent_leave_cancellation_template,
                  parent_face_reset_requested_template, parent_face_reset_approved_template,
                  parent_face_reset_rejected_template, parent_face_registration_template,
+                 parent_message_enabled, parent_message_templates_i18n,
                  schedule_revision, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
             ON CONFLICT (vendor_id) DO UPDATE SET
                 schedule_revision = CASE WHEN
                     hostel_alert_settings.enabled <> EXCLUDED.enabled OR
@@ -373,6 +495,8 @@ def save_settings(vendor_id, data, connection_factory=None):
                 parent_face_reset_approved_template = EXCLUDED.parent_face_reset_approved_template,
                 parent_face_reset_rejected_template = EXCLUDED.parent_face_reset_rejected_template,
                 parent_face_registration_template = EXCLUDED.parent_face_registration_template,
+                parent_message_enabled = EXCLUDED.parent_message_enabled,
+                parent_message_templates_i18n = EXCLUDED.parent_message_templates_i18n,
                 updated_at = CURRENT_TIMESTAMP
         """, (
             vendor_id, normalized["enabled"], normalized["owner_phone"],
@@ -390,6 +514,8 @@ def save_settings(vendor_id, data, connection_factory=None):
             normalized["parent_face_reset_approved_template"],
             normalized["parent_face_reset_rejected_template"],
             normalized["parent_face_registration_template"],
+            normalized["parent_message_enabled"],
+            normalized["parent_message_templates_i18n"],
         ))
         conn.commit()
         return get_settings(vendor_id, connection_factory=connection_factory)

@@ -467,6 +467,7 @@ class ParentUser(Base):
     contact_phone = Column(String(50))
     student_number = Column(String(255))
     selected_person_id = Column(Integer)
+    preferred_language = Column(String(10), nullable=False, default='en')
     device_id = Column(String(255))
     fcm_token = Column(String(255))
     session_version = Column(Integer, default=1)
