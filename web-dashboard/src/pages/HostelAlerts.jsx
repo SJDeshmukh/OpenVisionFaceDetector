@@ -196,8 +196,8 @@ function MessageEditor({
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-3 self-start sm:self-auto">
             {enabled !== undefined && (
-              <div className="flex items-center gap-2 rounded-xl border border-white/70 bg-white/80 px-3 py-1.5 shadow-xs">
-                <span className="text-xs font-semibold text-slate-700">{enabled ? 'Enabled' : 'Disabled'}</span>
+              <div className="parent-message-toggle-control flex items-center gap-2 rounded-xl border px-3 py-1.5 shadow-xs">
+                <span className="parent-message-toggle-label text-xs font-semibold">{enabled ? 'Enabled' : 'Disabled'}</span>
                 <Toggle checked={Boolean(enabled)} onChange={onEnabledChange} label={`${title} WhatsApp notification`} />
               </div>
             )}

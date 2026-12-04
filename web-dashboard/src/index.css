@@ -845,6 +845,27 @@
   color: var(--text-primary) !important;
 }
 
+/* Parent notification controls sit inside colored template headers. Keep the
+   state label readable instead of letting generic theme text overrides create
+   white text on a pale translucent surface. */
+.app-content .parent-message-toggle-control {
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
+}
+
+.app-content .parent-message-toggle-label {
+  color: #1e293b !important;
+}
+
+:root:not([data-theme="light"]) .app-content .parent-message-toggle-control {
+  background-color: rgba(3, 9, 11, 0.86) !important;
+  border-color: rgba(255, 255, 255, 0.22) !important;
+}
+
+:root:not([data-theme="light"]) .app-content .parent-message-toggle-label {
+  color: #f8fafc !important;
+}
+
 :root:not([data-theme="light"]) .app-content :is(.text-slate-600, .text-slate-500, .text-gray-600, .text-gray-500) {
   color: var(--text-secondary) !important;
 }
