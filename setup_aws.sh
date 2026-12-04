@@ -4,6 +4,8 @@
 # Usage:
 #   bash setup_aws.sh          Interactive hybrid deployment (choose Docker or bare metal)
 #   bash setup_aws.sh check    Read-only source/configuration checks
+#   bash setup_aws.sh start    Start and health-check an installed backend deployment
+#   bash setup_aws.sh restart  Restart and health-check all application services
 #   bash setup_aws.sh stop     Stop OpenVision application services only
 #   bash setup_aws.sh boot-check      Idempotently start and verify an installed deployment
 #   bash setup_aws.sh configure-mail  Securely configure Gmail SMTP and restart app services
@@ -38,6 +40,15 @@ MODE_FILE="$SCRIPT_DIR/.openvision-deployment-mode"
 OMNIROUTE_ENV_FILE="$SCRIPT_DIR/.omniroute.env"
 OMNIROUTE_DATA_DIR="$SCRIPT_DIR/.omniroute-data"
 OMNIROUTE_SERVICE="openvision-omniroute.service"
+WHATSAPP_DIR="$SCRIPT_DIR/whatsapp-service"
+WHATSAPP_ENV_FILE="$SCRIPT_DIR/.whatsapp.env"
+WHATSAPP_SERVICE="openvision-whatsapp.service"
+RUN_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
+[ -n "$RUN_HOME" ] || {
+    printf 'ERROR: Unable to resolve the deployment user home directory.\n' >&2
+    exit 1
+}
+WHATSAPP_SESSIONS_DIR="${WHATSAPP_SESSIONS_DIR:-$RUN_HOME/.local/share/tapinx-whatsapp/sessions}"
 AI_PROVIDER_KEYS_FILE="${AI_PROVIDER_KEYS_FILE:-$SCRIPT_DIR/ai-provider-keys.env}"
 RECOVER_SYSTEMD_SERVICES=0
 APT_LOCK_TIMEOUT_SECONDS="${APT_LOCK_TIMEOUT_SECONDS:-900}"
@@ -46,6 +57,12 @@ PGBOUNCER_PORT="${PGBOUNCER_PORT:-6432}"
 PGBOUNCER_MAX_CLIENT_CONN="${PGBOUNCER_MAX_CLIENT_CONN:-40}"
 PGBOUNCER_DEFAULT_POOL_SIZE="${PGBOUNCER_DEFAULT_POOL_SIZE:-8}"
 PGBOUNCER_RESERVE_POOL_SIZE="${PGBOUNCER_RESERVE_POOL_SIZE:-2}"
+LIFECYCLE_ACTION="$ACTION"
+
+[[ "$WHATSAPP_SESSIONS_DIR" = /* && "$WHATSAPP_SESSIONS_DIR" != "/" ]] || {
+    printf 'ERROR: WHATSAPP_SESSIONS_DIR must be a safe absolute directory.\n' >&2
+    exit 1
+}
 
 [[ "$DEPLOY_DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || {
     printf 'ERROR: DEPLOY_DOMAIN contains invalid characters.\n' >&2
@@ -82,7 +99,7 @@ recover_systemd_services() {
     if [ "${RECOVER_SYSTEMD_SERVICES:-0}" = "1" ]; then
         printf 'Restoring OpenVision services after the failed deployment...\n' >&2
         sudo systemctl start postgresql pgbouncer 2>/dev/null || true
-        sudo systemctl start openvision-backend openvision-celery openvision-celery-io openvision-celery-beat 2>/dev/null || true
+        sudo systemctl start "$WHATSAPP_SERVICE" openvision-backend openvision-celery openvision-celery-io openvision-celery-beat 2>/dev/null || true
     fi
 }
 
@@ -105,7 +122,7 @@ on_error() {
     trap - ERR
     recover_systemd_services
     printf '\nDeployment failed at line %s (exit %s).\n' "${BASH_LINENO[0]}" "$exit_code" >&2
-    printf 'Inspect services with: sudo systemctl status openvision-backend openvision-celery openvision-celery-io openvision-celery-beat --no-pager\n' >&2
+    printf 'Inspect services with: sudo systemctl status %s openvision-backend openvision-celery openvision-celery-io openvision-celery-beat --no-pager\n' "$WHATSAPP_SERVICE" >&2
     exit "$exit_code"
 }
 trap on_error ERR
@@ -117,6 +134,9 @@ require_source_tree() {
         "backend/celery_app.py"
         "docker-compose.yml"
         "docker-compose.hybrid.yml"
+        "whatsapp-service/server.js"
+        "whatsapp-service/package.json"
+        "whatsapp-service/package-lock.json"
     )
     local path
     for path in "${required[@]}"; do
@@ -250,20 +270,34 @@ node_supports_omniroute() {
     [ "$major" -ge 24 ] && [ "$major" -lt 27 ]
 }
 
+node_supports_whatsapp() {
+    local version="" major=0
+    command -v node >/dev/null 2>&1 || return 1
+    version="$(node --version 2>/dev/null || true)"
+    [[ "$version" =~ ^v([0-9]+)\. ]] || return 1
+    major="${BASH_REMATCH[1]}"
+    [ "$major" -ge 20 ] && [ "$major" -lt 27 ]
+}
+
+install_nodejs_24() {
+    local purpose="$1"
+    log "Installing Node.js 24 for ${purpose}"
+    run_root apt-get -o DPkg::Lock::Timeout="$APT_LOCK_TIMEOUT_SECONDS" update
+    run_root env DEBIAN_FRONTEND=noninteractive apt-get \
+        -o DPkg::Lock::Timeout="$APT_LOCK_TIMEOUT_SECONDS" install -y ca-certificates curl openssl
+    if [ "$EUID" -eq 0 ]; then
+        curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
+    else
+        curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+    fi
+    run_root env DEBIAN_FRONTEND=noninteractive apt-get \
+        -o DPkg::Lock::Timeout="$APT_LOCK_TIMEOUT_SECONDS" install -y nodejs
+}
+
 install_omniroute_cli() {
     local npm_prefix=""
     if ! node_supports_omniroute; then
-        log "Installing Node.js 24 for OmniRoute"
-        run_root apt-get -o DPkg::Lock::Timeout="$APT_LOCK_TIMEOUT_SECONDS" update
-        run_root env DEBIAN_FRONTEND=noninteractive apt-get \
-            -o DPkg::Lock::Timeout="$APT_LOCK_TIMEOUT_SECONDS" install -y ca-certificates curl openssl
-        if [ "$EUID" -eq 0 ]; then
-            curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
-        else
-            curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
-        fi
-        run_root env DEBIAN_FRONTEND=noninteractive apt-get \
-            -o DPkg::Lock::Timeout="$APT_LOCK_TIMEOUT_SECONDS" install -y nodejs
+        install_nodejs_24 "OmniRoute"
     fi
     node_supports_omniroute || die "OmniRoute requires Node.js >=22.22.2 <23 or >=24 <27"
     if ! command -v omniroute >/dev/null 2>&1; then
@@ -367,6 +401,136 @@ WantedBy=multi-user.target
 UNIT
     sudo systemctl daemon-reload
     sudo systemctl enable --now "$OMNIROUTE_SERVICE"
+}
+
+ensure_whatsapp_configuration() {
+    local backend_env_file="$1"
+    local backend_gateway_url="$2"
+    local runtime_mode="${3:-bare}"
+    local gateway_key=""
+
+    [[ "$WHATSAPP_SESSIONS_DIR" =~ ^[A-Za-z0-9_./-]+$ ]] \
+        || die "WHATSAPP_SESSIONS_DIR may contain only letters, numbers, dots, underscores, slashes, and dashes"
+
+    gateway_key="$(file_env_get "$backend_env_file" EVOLUTION_API_KEY)"
+    [ -n "$gateway_key" ] \
+        || gateway_key="$(file_env_get "$WHATSAPP_ENV_FILE" AUTHENTICATION_API_KEY)"
+    if [[ ! "$gateway_key" =~ ^[A-Za-z0-9._~-]{32,256}$ ]]; then
+        [ -z "$gateway_key" ] \
+            || printf 'Rotating the legacy WhatsApp gateway key to a strong URL-safe value.\n'
+        gateway_key="$(openssl rand -hex 32)"
+    fi
+
+    if [ "$runtime_mode" = "bare" ]; then
+        mkdir -p "$WHATSAPP_SESSIONS_DIR"
+        chmod 0700 "$WHATSAPP_SESSIONS_DIR"
+        touch "$WHATSAPP_ENV_FILE"
+        chmod 0600 "$WHATSAPP_ENV_FILE"
+        file_env_set "$WHATSAPP_ENV_FILE" SERVER_HOST "127.0.0.1"
+        file_env_set "$WHATSAPP_ENV_FILE" SERVER_PORT "8080"
+        file_env_set "$WHATSAPP_ENV_FILE" WHATSAPP_SESSIONS_DIR "$WHATSAPP_SESSIONS_DIR"
+        file_env_set "$WHATSAPP_ENV_FILE" AUTHENTICATION_API_KEY "$gateway_key"
+    fi
+    file_env_set "$backend_env_file" EVOLUTION_API_URL "$backend_gateway_url"
+    file_env_set "$backend_env_file" EVOLUTION_API_KEY "$gateway_key"
+    chmod 0600 "$backend_env_file"
+}
+
+install_whatsapp_runtime() {
+    if ! node_supports_whatsapp; then
+        install_nodejs_24 "the WhatsApp gateway"
+    fi
+    node_supports_whatsapp || die "The WhatsApp gateway requires Node.js >=20 and <27"
+    command -v npm >/dev/null 2>&1 || die "npm is required to install the WhatsApp gateway"
+
+    log "Installing the locked WhatsApp gateway dependencies"
+    (
+        cd "$WHATSAPP_DIR"
+        npm ci --omit=dev --no-audit --no-fund
+        node --check server.js
+    )
+}
+
+disable_legacy_whatsapp_pm2() {
+    local legacy_names="" legacy_name=""
+    command -v pm2 >/dev/null 2>&1 || return 0
+
+    legacy_names="$(
+        WHATSAPP_SERVER_PATH="$WHATSAPP_DIR/server.js" pm2 jlist 2>/dev/null \
+            | node -e '
+                let input = "";
+                process.stdin.on("data", chunk => { input += chunk; });
+                process.stdin.on("end", () => {
+                  let processes = [];
+                  try { processes = JSON.parse(input); } catch (_) { return; }
+                  const target = process.env.WHATSAPP_SERVER_PATH;
+                  for (const item of processes) {
+                    if (item?.pm2_env?.pm_exec_path === target && item?.name) {
+                      process.stdout.write(`${item.name}\n`);
+                    }
+                  }
+                });
+            ' 2>/dev/null || true
+    )"
+    [ -n "$legacy_names" ] || return 0
+
+    log "Removing the legacy PM2 WhatsApp process to prevent a port race"
+    while IFS= read -r legacy_name; do
+        [ -n "$legacy_name" ] && pm2 delete "$legacy_name"
+    done <<< "$legacy_names"
+    pm2 save --force >/dev/null
+}
+
+install_whatsapp_systemd_service() {
+    local node_bin="" node_bin_dir=""
+    [ "$RUN_USER" != "root" ] || die "Install the WhatsApp service as the normal deployment user, not with sudo"
+    disable_legacy_whatsapp_pm2
+    if sudo lsof -nP -iTCP:8080 -sTCP:LISTEN >/dev/null 2>&1; then
+        sudo lsof -nP -iTCP:8080 -sTCP:LISTEN || true
+        die "Port 8080 is occupied by a process outside the OpenVision WhatsApp service"
+    fi
+    install_whatsapp_runtime
+    ensure_whatsapp_configuration "$ENV_FILE" "http://127.0.0.1:8080"
+
+    node_bin="$(readlink -f "$(command -v node)")"
+    node_bin_dir="$(dirname "$node_bin")"
+    sudo tee "/etc/systemd/system/${WHATSAPP_SERVICE}" >/dev/null <<UNIT
+[Unit]
+Description=OpenVision WhatsApp gateway
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=${RUN_USER}
+Group=${RUN_GROUP}
+WorkingDirectory=${WHATSAPP_DIR}
+Environment="PATH=${node_bin_dir}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="NODE_ENV=production"
+EnvironmentFile=${WHATSAPP_ENV_FILE}
+ExecStartPre=/usr/bin/test -r ${WHATSAPP_DIR}/server.js
+ExecStartPre=/usr/bin/test -d ${WHATSAPP_SESSIONS_DIR}
+ExecStart=${node_bin} ${WHATSAPP_DIR}/server.js
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=${WHATSAPP_SESSIONS_DIR}
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    sudo systemctl daemon-reload
+    sudo systemctl enable "$WHATSAPP_SERVICE"
 }
 
 extract_created_omniroute_key() {
@@ -517,8 +681,14 @@ wait_for_url() {
     return 1
 }
 
+require_active_systemd_service() {
+    local service_name="$1"
+    run_root systemctl is-active --quiet "$service_name" \
+        || die "${service_name} is not active after startup"
+}
+
 stop_application_services() {
-    sudo systemctl stop openvision-backend openvision-celery openvision-celery-io openvision-celery-beat face-backend 2>/dev/null || true
+    sudo systemctl stop openvision-backend openvision-celery openvision-celery-io openvision-celery-beat "$WHATSAPP_SERVICE" face-backend 2>/dev/null || true
 }
 
 disable_legacy_backend_service() {
@@ -542,7 +712,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/bin/bash ${SCRIPT_DIR}/setup_aws.sh boot-check
-TimeoutStartSec=180
+TimeoutStartSec=600
 
 [Install]
 WantedBy=multi-user.target
@@ -1061,11 +1231,21 @@ validate_ai_for_deploy() {
     die "${provider_name} API validation failed; correct the key/account shown above and rerun setup"
 }
 
+if [ "$ACTION" = "start" ] || [ "$ACTION" = "restart" ]; then
+    ACTION="boot-check"
+fi
+
 if [ "$ACTION" = "check" ]; then
     require_source_tree
     bash -n "$SCRIPT_DIR/setup_aws.sh"
     printf 'Source tree: OK\n'
     printf 'Bash syntax: OK\n'
+    if command -v node >/dev/null 2>&1; then
+        node --check "$WHATSAPP_DIR/server.js"
+        printf 'WhatsApp gateway syntax: OK\n'
+    else
+        printf 'WhatsApp gateway syntax: skipped (Node.js is not installed)\n'
+    fi
     if command -v docker >/dev/null 2>&1; then
         if [ -f "$SCRIPT_DIR/.env" ]; then
             docker_compose config --quiet
@@ -1104,17 +1284,20 @@ if [ "$ACTION" = "stop" ]; then
     stop_application_services
     sudo systemctl stop "$OMNIROUTE_SERVICE" 2>/dev/null || true
     if command -v docker >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/docker-compose.yml" ]; then
-        docker_compose --profile omniroute stop api worker beat pgbouncer omniroute 2>/dev/null || true
+        docker_compose --profile omniroute stop api worker beat whatsapp pgbouncer omniroute 2>/dev/null || true
     fi
-    printf 'OpenVision API, worker services, and its OmniRoute gateway are stopped. PostgreSQL, Redis, Nginx, and unrelated containers were left running.\n'
+    printf 'OpenVision API, worker services, WhatsApp gateway, and OmniRoute gateway are stopped. PostgreSQL, Redis, Nginx, and unrelated containers were left running.\n'
     exit 0
 fi
 
 if [ "$ACTION" = "boot-check" ]; then
+    SERVICE_ACTION="start"
+    [ "$LIFECYCLE_ACTION" = "restart" ] && SERVICE_ACTION="restart"
     require_source_tree
     DEPLOYMENT_MODE="$(sed -n '1p' "$MODE_FILE" 2>/dev/null || true)"
     if [ "$DEPLOYMENT_MODE" = "docker" ]; then
         [ -f "$SCRIPT_DIR/.env" ] || die "Docker environment file is missing"
+        ensure_whatsapp_configuration "$SCRIPT_DIR/.env" "http://whatsapp:8080" docker
         if [ "$(file_env_get "$SCRIPT_DIR/.env" XCHAT_PROVIDER)" = "omniroute" ]; then
             [ -f "$OMNIROUTE_ENV_FILE" ] || die "OmniRoute secrets file is missing; restore it instead of generating replacement encryption secrets"
             docker_compose --profile omniroute up -d --remove-orphans
@@ -1124,6 +1307,14 @@ if [ "$ACTION" = "boot-check" ]; then
             docker_compose up -d --remove-orphans
             wait_for_docker_pgbouncer 60 || die "PgBouncer failed its post-boot health check"
         fi
+        if [ "$SERVICE_ACTION" = "restart" ]; then
+            if [ "$(file_env_get "$SCRIPT_DIR/.env" XCHAT_PROVIDER)" = "omniroute" ]; then
+                docker_compose --profile omniroute restart omniroute whatsapp api worker beat
+            else
+                docker_compose restart whatsapp api worker beat
+            fi
+        fi
+        wait_for_url "http://127.0.0.1:8080/health" 60 || die "WhatsApp gateway failed its post-boot health check"
     elif [ "$DEPLOYMENT_MODE" = "bare" ]; then
         disable_legacy_backend_service
         run_root systemctl start postgresql pgbouncer redis-server nginx
@@ -1133,20 +1324,32 @@ if [ "$ACTION" = "boot-check" ]; then
         fi
         if [ "$(file_env_get "$ENV_FILE" XCHAT_PROVIDER)" = "omniroute" ]; then
             [ -f "$OMNIROUTE_ENV_FILE" ] || die "OmniRoute secrets file is missing; restore it instead of generating replacement encryption secrets"
-            run_root systemctl start "$OMNIROUTE_SERVICE"
+            run_root systemctl "$SERVICE_ACTION" "$OMNIROUTE_SERVICE"
             wait_for_url "http://127.0.0.1:20128/" 60 || die "OmniRoute failed its post-boot health check"
         fi
-        run_root systemctl start openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+        run_root systemctl cat "$WHATSAPP_SERVICE" >/dev/null \
+            || die "WhatsApp service is not installed; rerun setup_aws.sh once"
+        run_root systemctl "$SERVICE_ACTION" "$WHATSAPP_SERVICE"
+        wait_for_url "http://127.0.0.1:8080/health" 60 || die "WhatsApp gateway failed its post-boot health check"
+        run_root systemctl "$SERVICE_ACTION" openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+        require_active_systemd_service "$WHATSAPP_SERVICE"
+        require_active_systemd_service openvision-backend
+        require_active_systemd_service openvision-celery
+        require_active_systemd_service openvision-celery-io
+        require_active_systemd_service openvision-celery-beat
     else
         die "Deployment mode is unknown; run setup_aws.sh once to install OpenVision"
     fi
     wait_for_url "http://127.0.0.1:5001/api/health" 60 || die "OpenVision API failed its post-boot health check"
-    printf 'OpenVision %s deployment is running and healthy.\n' "$DEPLOYMENT_MODE"
+    printf 'OpenVision %s backend deployment and WhatsApp gateway are running and healthy.\n' "$DEPLOYMENT_MODE"
     exit 0
 fi
 
 if [ "$ACTION" = "configure-mail" ]; then
     require_source_tree
+    if [ "$(detected_deployment_mode)" = "docker" ] && [ -f "$SCRIPT_DIR/.env" ]; then
+        ensure_whatsapp_configuration "$SCRIPT_DIR/.env" "http://whatsapp:8080" docker
+    fi
     SMTP_APP_PASSWORD="$(prompt_mail_app_password "")"
     [ -n "$SMTP_APP_PASSWORD" ] || die "A Google App Password is required"
     configure_mail_file "$ENV_FILE" "$SMTP_APP_PASSWORD"
@@ -1172,6 +1375,7 @@ if [ "$ACTION" = "configure-ai" ]; then
     AI_CONFIG_FILE="$ENV_FILE"
     if [ "$AI_RUNTIME_MODE" = "docker" ] && [ -f "$SCRIPT_DIR/.env" ]; then
         AI_CONFIG_FILE="$SCRIPT_DIR/.env"
+        ensure_whatsapp_configuration "$SCRIPT_DIR/.env" "http://whatsapp:8080" docker
     fi
     AI_PROVIDER="$(prompt_xchat_provider "$(existing_xchat_provider "$AI_CONFIG_FILE")")"
     if [ "$AI_PROVIDER" = "omniroute" ]; then
@@ -1205,7 +1409,7 @@ if [ "$ACTION" = "configure-ai" ]; then
     exit 0
 fi
 
-[ "$ACTION" = "setup" ] || die "Unknown command '$ACTION'. Use setup, check, stop, boot-check, configure-mail, configure-ai, omniroute-status, omniroute-password, or omniroute-key."
+[ "$ACTION" = "setup" ] || die "Unknown command '$ACTION'. Use setup, check, start, restart, stop, boot-check, configure-mail, configure-ai, omniroute-status, omniroute-password, or omniroute-key."
 require_source_tree
 [ "$EUID" -ne 0 ] || die "Run this script as the normal deployment user, not with sudo. It requests sudo only where needed."
 
@@ -1265,6 +1469,7 @@ if [[ "$USE_DOCKER" =~ ^[Yy]$ ]]; then
     fi
     grep -q '^MAIL_SMTP_USERNAME=' "$ROOT_ENV" || printf 'MAIL_SMTP_USERNAME=openvisionx@gmail.com\n' >> "$ROOT_ENV"
     grep -q '^MAIL_FROM_ADDRESS=' "$ROOT_ENV" || printf 'MAIL_FROM_ADDRESS=openvisionx@gmail.com\n' >> "$ROOT_ENV"
+    ensure_whatsapp_configuration "$ROOT_ENV" "http://whatsapp:8080" docker
     STT_ENABLED_VALUE="$(prompt_stt_enabled "$(file_env_get "$ROOT_ENV" STT_ENABLED)")"
     configure_stt_file "$ROOT_ENV" "$STT_ENABLED_VALUE"
     AI_PROVIDER="$(prompt_xchat_provider "$(existing_xchat_provider "$ROOT_ENV")")"
@@ -1513,6 +1718,8 @@ source "$SCRIPT_DIR/backend/.venv/bin/activate"
 python -m pip install --upgrade pip wheel setuptools
 python -m pip install -r "$SCRIPT_DIR/backend/requirements.txt"
 
+install_whatsapp_systemd_service
+
 log "Downloading and validating AI model resources"
 python "$SCRIPT_DIR/backend/download_models.py"
 MODEL_FILES=(
@@ -1591,9 +1798,9 @@ log "Installing application-scoped systemd services"
 sudo tee /etc/systemd/system/openvision-backend.service >/dev/null <<UNIT
 [Unit]
 Description=OpenVision API
-After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service
+After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service ${WHATSAPP_SERVICE}
 Requires=pgbouncer.service
-Wants=network-online.target
+Wants=network-online.target ${WHATSAPP_SERVICE}
 
 [Service]
 Type=simple
@@ -1621,9 +1828,9 @@ UNIT
 sudo tee /etc/systemd/system/openvision-celery.service >/dev/null <<UNIT
 [Unit]
 Description=OpenVision Celery Worker
-After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service
+After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service ${WHATSAPP_SERVICE}
 Requires=pgbouncer.service
-Wants=network-online.target
+Wants=network-online.target ${WHATSAPP_SERVICE}
 
 [Service]
 Type=simple
@@ -1654,9 +1861,9 @@ UNIT
 sudo tee /etc/systemd/system/openvision-celery-io.service >/dev/null <<UNIT
 [Unit]
 Description=OpenVision Celery I/O Worker
-After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service
+After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service ${WHATSAPP_SERVICE}
 Requires=pgbouncer.service
-Wants=network-online.target
+Wants=network-online.target ${WHATSAPP_SERVICE}
 
 [Service]
 Type=simple
@@ -1686,9 +1893,9 @@ UNIT
 sudo tee /etc/systemd/system/openvision-celery-beat.service >/dev/null <<UNIT
 [Unit]
 Description=OpenVision Celery Beat Scheduler
-After=network-online.target pgbouncer.service redis-server.service rabbitmq-server.service openvision-celery.service openvision-celery-io.service
+After=network-online.target pgbouncer.service redis-server.service rabbitmq-server.service ${WHATSAPP_SERVICE} openvision-celery.service openvision-celery-io.service
 Requires=pgbouncer.service
-Wants=network-online.target
+Wants=network-online.target ${WHATSAPP_SERVICE}
 
 [Service]
 Type=simple
@@ -1711,9 +1918,15 @@ WantedBy=multi-user.target
 UNIT
 
 sudo systemctl daemon-reload
-sudo systemctl enable pgbouncer openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+sudo systemctl enable pgbouncer "$WHATSAPP_SERVICE" openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
 sudo systemctl is-active --quiet pgbouncer
+sudo systemctl restart "$WHATSAPP_SERVICE"
+wait_for_url "http://127.0.0.1:8080/health" 60 || {
+    sudo journalctl -u "$WHATSAPP_SERVICE" -n 100 --no-pager || true
+    die "WhatsApp gateway did not become healthy"
+}
 sudo systemctl restart openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+sudo systemctl is-active --quiet "$WHATSAPP_SERVICE"
 sudo systemctl is-active --quiet openvision-backend
 sudo systemctl is-active --quiet openvision-celery
 sudo systemctl is-active --quiet openvision-celery-io
@@ -1779,5 +1992,6 @@ else
 fi
 printf 'Frontend:  deployed independently by GitHub Actions to S3/CloudFront\n'
 printf 'Local health: http://127.0.0.1:5001/api/health\n'
-printf 'Services:     sudo systemctl status postgresql pgbouncer openvision-backend openvision-celery openvision-celery-io openvision-celery-beat nginx\n'
+printf 'Services:     sudo systemctl status postgresql pgbouncer %s openvision-backend openvision-celery openvision-celery-io openvision-celery-beat nginx\n' "$WHATSAPP_SERVICE"
 printf 'Application logs: sudo journalctl -u openvision-backend -f\n'
+printf 'WhatsApp logs:    sudo journalctl -u %s -f\n' "$WHATSAPP_SERVICE"

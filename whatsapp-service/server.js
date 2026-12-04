@@ -18,6 +18,8 @@ let Browsers;
 
 const app = express();
 app.use(express.json({ limit: '32kb' }));
+let httpServer = null;
+let shuttingDown = false;
 
 const PORT = parseInt(process.env.SERVER_PORT || '8080', 10);
 const SERVER_HOST = String(process.env.SERVER_HOST || '127.0.0.1').trim();
@@ -351,7 +353,19 @@ app.get('/', (req, res) => {
 });
 
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', instancesCount: instances.size });
+  const connectionCounts = { connected: 0, connecting: 0, disconnected: 0 };
+  for (const inst of instances.values()) {
+    if (inst.state === 'open') connectionCounts.connected += 1;
+    else if (inst.state === 'connecting') connectionCounts.connecting += 1;
+    else connectionCounts.disconnected += 1;
+  }
+  const degraded = connectionCounts.disconnected > 0;
+  res.json({
+    status: degraded ? 'degraded' : 'ok',
+    gateway: 'ready',
+    instancesCount: instances.size,
+    connections: connectionCounts
+  });
 });
 
 // 1. Create or ensure instance exists
@@ -619,15 +633,47 @@ async function startGateway() {
   }
 
   restoreExistingSessions();
-  app.listen(PORT, SERVER_HOST, () => {
+  httpServer = app.listen(PORT, SERVER_HOST, () => {
   console.log(`=============================================`);
   console.log(`  TapInX WhatsApp Baileys Gateway Running   `);
   console.log(`  Listen: ${SERVER_HOST}:${PORT}             `);
-  console.log(`  No Docker, No DB, Native Node.js & PM2    `);
+  console.log(`  Native Node.js gateway                    `);
   console.log(`  Session storage: ${SESSIONS_DIR}          `);
   console.log(`=============================================`);
   });
 }
+
+async function shutdownGateway(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[Shutdown] ${signal} received; closing WhatsApp gateway`);
+
+  const pendingCredentialWrites = [];
+  for (const inst of instances.values()) {
+    inst.stopped = true;
+    inst.generation += 1;
+    if (inst.reconnectTimer) {
+      clearTimeout(inst.reconnectTimer);
+      inst.reconnectTimer = null;
+    }
+    if (inst.credentialWriteQueue) pendingCredentialWrites.push(inst.credentialWriteQueue);
+    try {
+      if (inst.sock) inst.sock.end(new Error('Gateway shutting down'));
+    } catch (_) {}
+  }
+  await Promise.allSettled(pendingCredentialWrites);
+
+  if (httpServer) {
+    await Promise.race([
+      new Promise(resolve => httpServer.close(resolve)),
+      new Promise(resolve => setTimeout(resolve, 5000))
+    ]);
+  }
+  process.exit(0);
+}
+
+process.once('SIGTERM', () => { shutdownGateway('SIGTERM'); });
+process.once('SIGINT', () => { shutdownGateway('SIGINT'); });
 
 startGateway().catch((error) => {
   console.error('[Startup] WhatsApp gateway failed:', error);

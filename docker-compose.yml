@@ -44,6 +44,37 @@ services:
       timeout: 5s
       retries: 5
 
+  whatsapp:
+    build:
+      context: ./whatsapp-service
+      dockerfile: Dockerfile
+    container_name: openvision-whatsapp
+    restart: unless-stopped
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      - NODE_ENV=production
+      - SERVER_HOST=0.0.0.0
+      - SERVER_PORT=8080
+      - WHATSAPP_SESSIONS_DIR=/var/lib/tapinx-whatsapp/sessions
+      - AUTHENTICATION_API_KEY=${EVOLUTION_API_KEY:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - whatsapp_sessions:/var/lib/tapinx-whatsapp/sessions
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
   api:
     build:
       context: .
@@ -115,12 +146,16 @@ services:
       - GUNICORN_THREADS=${GUNICORN_THREADS:-16}
       - PARENT_FACE_INTRA_OP_THREADS=1
       - PARENT_FACE_MAX_REQUEST_BYTES=8000000
+      - EVOLUTION_API_URL=http://whatsapp:8080
+      - EVOLUTION_API_KEY=${EVOLUTION_API_KEY:-}
     volumes:
       - apk_data:/app/backend/static/apks
     depends_on:
       db:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      whatsapp:
         condition: service_healthy
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -144,10 +179,14 @@ services:
       - REPORT_LAMBDA_VENDOR_IDS=${REPORT_LAMBDA_VENDOR_IDS:-}
       - AWS_REGION=${AWS_REGION:-us-east-1}
       - CELERY_CONCURRENCY=1 # Each container handles 1 heavy task at a time for better isolation
+      - EVOLUTION_API_URL=http://whatsapp:8080
+      - EVOLUTION_API_KEY=${EVOLUTION_API_KEY:-}
     depends_on:
       db:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      whatsapp:
         condition: service_healthy
     # Auto-scaling tip: Scale this service with `docker compose up --scale worker=30`
 
@@ -162,13 +201,18 @@ services:
       - DATABASE_URL=postgresql://${DB_USER:-postgres}:${DB_PASSWORD}@db:5432/${DB_NAME:-face_detection}
       - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
       - SECRET_KEY=${SECRET_KEY:?SECRET_KEY is required}
+      - EVOLUTION_API_URL=http://whatsapp:8080
+      - EVOLUTION_API_KEY=${EVOLUTION_API_KEY:-}
     depends_on:
       db:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      whatsapp:
         condition: service_healthy
 
 volumes:
   postgres_data:
   omniroute_data:
   apk_data:
+  whatsapp_sessions:

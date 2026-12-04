@@ -107,9 +107,9 @@ STT_LANGUAGE=
 
 The service starts without loading Whisper into RAM. The first valid voice request loads the CPU/INT8 model lazily, and it is released after the configured idle period or when no active vendor has `xchat_ai`. Inference is limited to one recording at a time for small servers. Browser microphone access requires HTTPS in production (or localhost during development). Choose `n` at the installer's microphone prompt to write `STT_ENABLED=false` and hide the microphone.
 
-The installer waits up to 15 minutes for Ubuntu's package-manager lock instead of failing immediately during `unattended-upgrades`. If a later deployment step fails, it also attempts to restore the OpenVision API, Celery worker, and Celery Beat services automatically.
+The installer waits up to 15 minutes for Ubuntu's package-manager lock instead of failing immediately during `unattended-upgrades`. If a later deployment step fails, it also attempts to restore the OpenVision API, Celery workers, Celery Beat, and WhatsApp gateway automatically.
 
-The AWS installer also enables `openvision-boot-check.service`. On every EC2 boot it idempotently starts the installed bare-metal services or Docker Compose stack and verifies the local API health endpoint. It does not repeat package installation, builds, database provisioning, or secret prompts. Run the same check manually with `bash setup_aws.sh boot-check`.
+The AWS installer also enables `openvision-boot-check.service`. On every EC2 boot it idempotently starts the installed backend services or Docker Compose stack and verifies both the local API and WhatsApp gateway health endpoints. Bare-metal WhatsApp sessions remain in `~/.local/share/tapinx-whatsapp/sessions`, so ordinary restarts do not require tenants to scan their QR codes again. The boot check does not repeat package installation, builds, database provisioning, or secret prompts. Run `bash setup_aws.sh start` for an idempotent manual start, `bash setup_aws.sh restart` to restart all application services, or `bash setup_aws.sh stop` to stop them. These commands do not build or manage the frontend.
 
 ---
 
