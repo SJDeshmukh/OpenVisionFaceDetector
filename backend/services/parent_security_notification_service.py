@@ -13,18 +13,45 @@ _EVENT_COPY = {
     "reset_requested": (
         "Parent face reset requested",
         "We received your request to replace the registered parent face. The current face remains active until the rector reviews it.",
+        "parent_face_reset_requested_template",
     ),
     "reset_approved": (
         "Parent face reset approved",
         "The rector approved your face reset. Sign in to the TapInX Parent Portal and register the replacement face before reviewing leave requests.",
+        "parent_face_reset_approved_template",
     ),
     "reset_rejected": (
         "Parent face reset not approved",
         "The rector did not approve your face reset request. Your existing registered face remains active.",
+        "parent_face_reset_rejected_template",
     ),
     "registration_succeeded": (
         "Parent face registered successfully",
         "Your parent face was registered successfully and is now ready for secure leave approvals.",
+        "parent_face_registration_template",
+    ),
+}
+
+_DEFAULT_WHATSAPP_TEMPLATES = {
+    "reset_requested": (
+        "🔐 *Parent Face Reset Requested*\n\n"
+        "We received your request to replace the registered parent face. The current face remains active until the rector reviews it.\n\n"
+        "*Linked student:* {student_name}\n*Student ID:* {student_id}\n\n_{organization} · Parent Security_"
+    ),
+    "reset_approved": (
+        "🔐 *Parent Face Reset Approved*\n\n"
+        "The rector approved your face reset. Sign in to the TapInX Parent Portal and register the replacement face before reviewing leave requests.\n\n"
+        "*Linked student:* {student_name}\n*Student ID:* {student_id}\n\n_{organization} · Parent Security_"
+    ),
+    "reset_rejected": (
+        "🔐 *Parent Face Reset Not Approved*\n\n"
+        "The rector did not approve your face reset request. Your existing registered face remains active.\n\n"
+        "*Linked student:* {student_name}\n*Student ID:* {student_id}\n\n_{organization} · Parent Security_"
+    ),
+    "registration_succeeded": (
+        "🔐 *Parent Face Registered Successfully*\n\n"
+        "Your parent face was registered successfully and is now ready for secure leave approvals.\n\n"
+        "*Linked student:* {student_name}\n*Student ID:* {student_id}\n\n_{organization} · Parent Security_"
     ),
 }
 
@@ -32,6 +59,14 @@ _EVENT_COPY = {
 def _safe_message_field(value, fallback):
     cleaned = re.sub(r"[\x00-\x1f\x7f*_~`]", " ", str(value or fallback))
     return re.sub(r"\s+", " ", cleaned).strip()[:120] or fallback
+
+
+def _render_whatsapp_template(template, values):
+    """Replace only documented tags; unknown text remains ordinary WhatsApp text."""
+    rendered = str(template or "")[:4000]
+    for key, value in values.items():
+        rendered = rendered.replace("{" + key + "}", str(value))
+    return rendered.strip()
 
 
 def _deliver_parent_security_event(vendor_id, parent_id, event_type):
@@ -63,8 +98,9 @@ def _deliver_parent_security_event(vendor_id, parent_id, event_type):
     finally:
         conn.close()
 
-    subject, message = copy
+    subject, message, template_key = copy
     student = _safe_message_field(item.get("student_name") or item.get("student_number"), "your student")
+    student_id = _safe_message_field(item.get("student_number"), "Not available")
     organization = _safe_message_field(item.get("company_name"), "TapInX")
     body = f"{message}\n\nLinked student: {student}\n\nRegards,\n{organization}"
 
@@ -94,9 +130,23 @@ def _deliver_parent_security_event(vendor_id, parent_id, event_type):
 
             settings = get_or_create_settings(vendor_id)
             if settings and whatsapp_instance_is_connected(vendor_id, settings.get("status")):
-                whatsapp_body = (
-                    f"🔐 *{subject}*\n\n{message}\n\n"
-                    f"*Linked student:* {student}\n\n_TapInX Parent Security_"
+                configured_template = None
+                try:
+                    from services.hostel_alert_service import get_settings as get_hostel_alert_settings
+
+                    configured_template = get_hostel_alert_settings(vendor_id).get(template_key)
+                except Exception:
+                    logger.warning(
+                        "Unable to load configurable parent security WhatsApp template",
+                        exc_info=True,
+                    )
+                whatsapp_body = _render_whatsapp_template(
+                    configured_template or _DEFAULT_WHATSAPP_TEMPLATES[event_type],
+                    {
+                        "student_name": student,
+                        "student_id": student_id,
+                        "organization": organization,
+                    },
                 )
                 send_whatsapp_text(vendor_id, phone, whatsapp_body)
         except Exception:

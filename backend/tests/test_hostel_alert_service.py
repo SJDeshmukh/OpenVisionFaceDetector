@@ -10,10 +10,35 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from services.hostel_alert_service import (
+    get_settings,
     process_due_alerts,
     process_leave_checkout_alert,
     save_settings,
 )
+
+
+def test_parent_security_whatsapp_templates_round_trip(tmp_path):
+    factory = _database(tmp_path)
+    templates = {
+        "parent_leave_request_template": "New leave for {student_name}: {parent_portal_link}",
+        "parent_leave_cancellation_template": "Cancellation for request {request_id}",
+        "parent_face_reset_requested_template": "Requested for {student_name} at {organization}",
+        "parent_face_reset_approved_template": "Approved for {student_id}",
+        "parent_face_reset_rejected_template": "Rejected; existing face stays active for {student_name}",
+        "parent_face_registration_template": "Registration completed for {student_name}",
+    }
+
+    saved = save_settings(1, {
+        "enabled": True,
+        "cutoff_time": "19:00",
+        "escalation_minutes": 60,
+        "timezone": "Asia/Kolkata",
+        **templates,
+    }, connection_factory=factory)
+    loaded = get_settings(1, connection_factory=factory)
+
+    assert {key: saved[key] for key in templates} == templates
+    assert {key: loaded[key] for key in templates} == templates
 
 
 def _database(tmp_path):

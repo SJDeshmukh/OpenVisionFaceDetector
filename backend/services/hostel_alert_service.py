@@ -60,6 +60,12 @@ def ensure_tables(conn):
             leave_checkout_template TEXT,
             leave_return_alert_enabled INTEGER NOT NULL DEFAULT 1,
             leave_return_template TEXT,
+            parent_leave_request_template TEXT,
+            parent_leave_cancellation_template TEXT,
+            parent_face_reset_requested_template TEXT,
+            parent_face_reset_approved_template TEXT,
+            parent_face_reset_rejected_template TEXT,
+            parent_face_registration_template TEXT,
             created_at {timestamp_type} DEFAULT CURRENT_TIMESTAMP,
             updated_at {timestamp_type} DEFAULT CURRENT_TIMESTAMP
         )
@@ -106,6 +112,30 @@ def ensure_tables(conn):
             ALTER TABLE hostel_alert_settings
             ADD COLUMN IF NOT EXISTS leave_return_template TEXT
         """)
+        c.execute("""
+            ALTER TABLE hostel_alert_settings
+            ADD COLUMN IF NOT EXISTS parent_leave_request_template TEXT
+        """)
+        c.execute("""
+            ALTER TABLE hostel_alert_settings
+            ADD COLUMN IF NOT EXISTS parent_leave_cancellation_template TEXT
+        """)
+        c.execute("""
+            ALTER TABLE hostel_alert_settings
+            ADD COLUMN IF NOT EXISTS parent_face_reset_requested_template TEXT
+        """)
+        c.execute("""
+            ALTER TABLE hostel_alert_settings
+            ADD COLUMN IF NOT EXISTS parent_face_reset_approved_template TEXT
+        """)
+        c.execute("""
+            ALTER TABLE hostel_alert_settings
+            ADD COLUMN IF NOT EXISTS parent_face_reset_rejected_template TEXT
+        """)
+        c.execute("""
+            ALTER TABLE hostel_alert_settings
+            ADD COLUMN IF NOT EXISTS parent_face_registration_template TEXT
+        """)
     else:
         c.execute("PRAGMA table_info(hostel_alert_settings)")
         columns = {row[1] if not hasattr(row, "keys") else row["name"] for row in (c.fetchall() or [])}
@@ -139,6 +169,16 @@ def ensure_tables(conn):
                 ALTER TABLE hostel_alert_settings
                 ADD COLUMN leave_return_template TEXT
             """)
+        for column in (
+            "parent_leave_request_template",
+            "parent_leave_cancellation_template",
+            "parent_face_reset_requested_template",
+            "parent_face_reset_approved_template",
+            "parent_face_reset_rejected_template",
+            "parent_face_registration_template",
+        ):
+            if column not in columns:
+                c.execute(f"ALTER TABLE hostel_alert_settings ADD COLUMN {column} TEXT")
     conn.commit()
 
 
@@ -203,6 +243,13 @@ def validate_settings(data):
     gender_filter = str(payload.get("leave_checkout_gender_filter") or "female_only").strip().lower()
     if gender_filter not in {"female_only", "all"}:
         gender_filter = "female_only"
+
+    def message_template(key):
+        value = str(payload.get(key) or "").strip()
+        if len(value) > 4000:
+            raise ValueError("WhatsApp message templates must be 4000 characters or fewer")
+        return value or None
+
     return {
         "enabled": 1 if payload.get("enabled") else 0,
         "owner_phone": owner_phone or None,
@@ -217,6 +264,12 @@ def validate_settings(data):
         "leave_checkout_template": str(payload.get("leave_checkout_template") or "").strip() or None,
         "leave_return_alert_enabled": 1 if payload.get("leave_return_alert_enabled", True) else 0,
         "leave_return_template": str(payload.get("leave_return_template") or "").strip() or None,
+        "parent_leave_request_template": message_template("parent_leave_request_template"),
+        "parent_leave_cancellation_template": message_template("parent_leave_cancellation_template"),
+        "parent_face_reset_requested_template": message_template("parent_face_reset_requested_template"),
+        "parent_face_reset_approved_template": message_template("parent_face_reset_approved_template"),
+        "parent_face_reset_rejected_template": message_template("parent_face_reset_rejected_template"),
+        "parent_face_registration_template": message_template("parent_face_registration_template"),
     }
 
 
@@ -287,8 +340,11 @@ def save_settings(vendor_id, data, connection_factory=None):
                  student_template, parent_template, owner_summary_enabled,
                  leave_checkout_alert_enabled, leave_checkout_gender_filter, leave_checkout_template,
                  leave_return_alert_enabled, leave_return_template,
+                 parent_leave_request_template, parent_leave_cancellation_template,
+                 parent_face_reset_requested_template, parent_face_reset_approved_template,
+                 parent_face_reset_rejected_template, parent_face_registration_template,
                  schedule_revision, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
             ON CONFLICT (vendor_id) DO UPDATE SET
                 schedule_revision = CASE WHEN
                     hostel_alert_settings.enabled <> EXCLUDED.enabled OR
@@ -311,6 +367,12 @@ def save_settings(vendor_id, data, connection_factory=None):
                 leave_checkout_template = EXCLUDED.leave_checkout_template,
                 leave_return_alert_enabled = EXCLUDED.leave_return_alert_enabled,
                 leave_return_template = EXCLUDED.leave_return_template,
+                parent_leave_request_template = EXCLUDED.parent_leave_request_template,
+                parent_leave_cancellation_template = EXCLUDED.parent_leave_cancellation_template,
+                parent_face_reset_requested_template = EXCLUDED.parent_face_reset_requested_template,
+                parent_face_reset_approved_template = EXCLUDED.parent_face_reset_approved_template,
+                parent_face_reset_rejected_template = EXCLUDED.parent_face_reset_rejected_template,
+                parent_face_registration_template = EXCLUDED.parent_face_registration_template,
                 updated_at = CURRENT_TIMESTAMP
         """, (
             vendor_id, normalized["enabled"], normalized["owner_phone"],
@@ -322,6 +384,12 @@ def save_settings(vendor_id, data, connection_factory=None):
             normalized["leave_checkout_template"],
             normalized["leave_return_alert_enabled"],
             normalized["leave_return_template"],
+            normalized["parent_leave_request_template"],
+            normalized["parent_leave_cancellation_template"],
+            normalized["parent_face_reset_requested_template"],
+            normalized["parent_face_reset_approved_template"],
+            normalized["parent_face_reset_rejected_template"],
+            normalized["parent_face_registration_template"],
         ))
         conn.commit()
         return get_settings(vendor_id, connection_factory=connection_factory)

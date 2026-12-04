@@ -373,6 +373,48 @@ def _message_field(value, default="", max_length=180):
     return re.sub(r"\s+", " ", cleaned).strip()[:max_length] or default
 
 
+DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE = (
+    "📣 *New Leave Request Raised*\n\nDear Parent/Guardian,\n"
+    "Your ward *{student_name}* has submitted a leave request.\n\n"
+    "🆔 *Request:* #{request_id}\n📝 *Type:* {leave_type}\n"
+    "📅 *Dates:* {start_date} to {end_date}\n🕒 *Time:* {start_time} to {end_time}\n"
+    "📄 *Reason:* {reason}\n\n"
+    "Open TapInX to review the request, follow its approval status, and approve it when it reaches the parent stage:\n"
+    "{parent_portal_link}\n\n"
+    "Sign in using the student's email address and your registered mobile number.\n\n"
+    "_TapInX Attendance & Leave Portal · Powered by OpenVisionX_"
+)
+
+DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE = (
+    "🚫 *Leave Cancellation Requested*\n\nDear Parent/Guardian,\n"
+    "Your ward *{student_name}* has requested to cancel a leave.\n\n"
+    "🆔 *Request:* #{request_id}\n📝 *Original Leave:* {leave_type}\n"
+    "📅 *Dates:* {start_date} to {end_date}\n"
+    "📄 *Cancellation Reason:* {cancellation_reason}\n\n"
+    "Open TapInX to review and approve or reject this cancellation request:\n"
+    "{parent_portal_link}\n\n"
+    "Sign in using the student's email address and your registered mobile number.\n\n"
+    "_TapInX Attendance & Leave Portal · Powered by OpenVisionX_"
+)
+
+
+def _render_configured_message(template, values):
+    rendered = str(template or "")[:4000]
+    for key, value in values.items():
+        rendered = rendered.replace("{" + key + "}", str(value))
+    return rendered.strip()
+
+
+def _parent_message_template(vendor_id, setting_key, default):
+    try:
+        from services.hostel_alert_service import get_settings as get_hostel_alert_settings
+
+        return get_hostel_alert_settings(vendor_id).get(setting_key) or default
+    except Exception:
+        logger.warning("Unable to load configured parent WhatsApp template", exc_info=True)
+        return default
+
+
 def _parent_portal_leave_link(vendor_id):
     """Build a trusted public parent-portal link without accepting request input."""
     # The apex domain currently serves the API; the web dashboard is hosted on
@@ -504,19 +546,21 @@ def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update
             parent_phone = _linked_parent_phone(c, vendor_id, person_id, custom_data)
             if not parent_phone:
                 return {"status": "skipped", "reason": "No linked parent WhatsApp number"}
-            message = (
-                "📣 *New Leave Request Raised*\n\n"
-                "Dear Parent/Guardian,\n"
-                f"Your ward *{_message_field(student_name, 'Student', 100)}* has submitted a leave request.\n\n"
-                f"🆔 *Request:* #{int(leave_request_id)}\n"
-                f"📝 *Type:* {_message_field(str(leave_type or 'Leave').replace('_', ' ').title(), 'Leave', 80)}\n"
-                f"📅 *Dates:* {_message_field(start_date, '-', 20)} to {_message_field(end_date, '-', 20)}\n"
-                f"🕒 *Time:* {_message_field(start_time, '10:00', 20)} to {_message_field(end_time, '18:00', 20)}\n"
-                f"📄 *Reason:* {_message_field(reason, 'Not provided')}\n\n"
-                "Open TapInX to review the request, follow its approval status, and approve it when it reaches the parent stage:\n"
-                f"{_parent_portal_leave_link(vendor_id)}\n\n"
-                "Sign in using the student's email address and your registered mobile number.\n\n"
-                "_TapInX Attendance & Leave Portal · Powered by OpenVisionX_"
+            message = _render_configured_message(
+                _parent_message_template(
+                    vendor_id, "parent_leave_request_template", DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE,
+                ),
+                {
+                    "student_name": _message_field(student_name, "Student", 100),
+                    "request_id": int(leave_request_id),
+                    "leave_type": _message_field(str(leave_type or "Leave").replace("_", " ").title(), "Leave", 80),
+                    "start_date": _message_field(start_date, "-", 20),
+                    "end_date": _message_field(end_date, "-", 20),
+                    "start_time": _message_field(start_time, "10:00", 20),
+                    "end_time": _message_field(end_time, "18:00", 20),
+                    "reason": _message_field(reason, "Not provided"),
+                    "parent_portal_link": _parent_portal_leave_link(vendor_id),
+                },
             )
             result = send_whatsapp_text(vendor_id, parent_phone, message)
             return {
@@ -529,18 +573,21 @@ def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update
             parent_phone = _linked_parent_phone(c, vendor_id, person_id, custom_data)
             if not parent_phone:
                 return {"status": "skipped", "reason": "No linked parent WhatsApp number"}
-            message = (
-                "🚫 *Leave Cancellation Requested*\n\n"
-                "Dear Parent/Guardian,\n"
-                f"Your ward *{_message_field(student_name, 'Student', 100)}* has requested to cancel a leave.\n\n"
-                f"🆔 *Request:* #{int(leave_request_id)}\n"
-                f"📝 *Original Leave:* {_message_field(str(leave_type or 'Leave').replace('_', ' ').title(), 'Leave', 80)}\n"
-                f"📅 *Dates:* {_message_field(start_date, '-', 20)} to {_message_field(end_date, '-', 20)}\n"
-                f"📄 *Cancellation Reason:* {_message_field(cancellation_reason, 'Not provided')}\n\n"
-                "Open TapInX to review and approve or reject this cancellation request:\n"
-                f"{_parent_portal_leave_link(vendor_id)}\n\n"
-                "Sign in using the student's email address and your registered mobile number.\n\n"
-                "_TapInX Attendance & Leave Portal · Powered by OpenVisionX_"
+            message = _render_configured_message(
+                _parent_message_template(
+                    vendor_id,
+                    "parent_leave_cancellation_template",
+                    DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE,
+                ),
+                {
+                    "student_name": _message_field(student_name, "Student", 100),
+                    "request_id": int(leave_request_id),
+                    "leave_type": _message_field(str(leave_type or "Leave").replace("_", " ").title(), "Leave", 80),
+                    "start_date": _message_field(start_date, "-", 20),
+                    "end_date": _message_field(end_date, "-", 20),
+                    "cancellation_reason": _message_field(cancellation_reason, "Not provided"),
+                    "parent_portal_link": _parent_portal_leave_link(vendor_id),
+                },
             )
             result = send_whatsapp_text(vendor_id, parent_phone, message)
             return {

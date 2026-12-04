@@ -11,10 +11,19 @@ const DEFAULT_STUDENT_TEMPLATE = '⚠️ *Hostel Entry Reminder*\n\nHello {stude
 const DEFAULT_PARENT_TEMPLATE = '⚠️ *Hostel Attendance Alert*\n\nDear Parent/Guardian, {student_name} has not recorded hostel entry as of {current_time} on {date}. Please contact the student or hostel administrator.';
 const DEFAULT_LEAVE_CHECKOUT_TEMPLATE = '🚪 *Hostel Departure Notification*\n\nDear Parent/Guardian, your ward *{student_name}* has checked out (departed) from the hostel on approved *{leave_type}* at *{exit_time}* on *{date}*.\n\nReason: {reason}\nExpected Return: {expected_return}\n\n_TapInX Hostel Safety Monitoring._';
 const DEFAULT_LEAVE_RETURN_TEMPLATE = '🏡 *Hostel Arrival Notification*\n\nDear Parent/Guardian, your ward *{student_name}* has safely arrived and checked in back at the hostel from *{leave_type}* at *{arrival_time}* on *{date}*.\n\n_TapInX Hostel Safety Monitoring._';
+const DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE = '📣 *New Leave Request Raised*\n\nDear Parent/Guardian,\nYour ward *{student_name}* has submitted a leave request.\n\n🆔 *Request:* #{request_id}\n📝 *Type:* {leave_type}\n📅 *Dates:* {start_date} to {end_date}\n🕒 *Time:* {start_time} to {end_time}\n📄 *Reason:* {reason}\n\nOpen TapInX to review the request, follow its approval status, and approve it when it reaches the parent stage:\n{parent_portal_link}\n\nSign in using the student\'s email address and your registered mobile number.\n\n_TapInX Attendance & Leave Portal · Powered by OpenVisionX_';
+const DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE = '🚫 *Leave Cancellation Requested*\n\nDear Parent/Guardian,\nYour ward *{student_name}* has requested to cancel a leave.\n\n🆔 *Request:* #{request_id}\n📝 *Original Leave:* {leave_type}\n📅 *Dates:* {start_date} to {end_date}\n📄 *Cancellation Reason:* {cancellation_reason}\n\nOpen TapInX to review and approve or reject this cancellation request:\n{parent_portal_link}\n\nSign in using the student\'s email address and your registered mobile number.\n\n_TapInX Attendance & Leave Portal · Powered by OpenVisionX_';
+const DEFAULT_PARENT_FACE_RESET_REQUESTED_TEMPLATE = '🔐 *Parent Face Reset Requested*\n\nWe received your request to replace the registered parent face. The current face remains active until the rector reviews it.\n\n*Linked student:* {student_name}\n*Student ID:* {student_id}\n\n_{organization} · Parent Security_';
+const DEFAULT_PARENT_FACE_RESET_APPROVED_TEMPLATE = '🔐 *Parent Face Reset Approved*\n\nThe rector approved your face reset. Sign in to the TapInX Parent Portal and register the replacement face before reviewing leave requests.\n\n*Linked student:* {student_name}\n*Student ID:* {student_id}\n\n_{organization} · Parent Security_';
+const DEFAULT_PARENT_FACE_RESET_REJECTED_TEMPLATE = '🔐 *Parent Face Reset Not Approved*\n\nThe rector did not approve your face reset request. Your existing registered face remains active.\n\n*Linked student:* {student_name}\n*Student ID:* {student_id}\n\n_{organization} · Parent Security_';
+const DEFAULT_PARENT_FACE_REGISTRATION_TEMPLATE = '🔐 *Parent Face Registered Successfully*\n\nYour parent face was registered successfully and is now ready for secure leave approvals.\n\n*Linked student:* {student_name}\n*Student ID:* {student_id}\n\n_{organization} · Parent Security_';
 
 const TEMPLATE_FIELDS = ['{student_name}', '{date}', '{cutoff_time}', '{current_time}'];
 const LEAVE_CHECKOUT_TEMPLATE_FIELDS = ['{student_name}', '{date}', '{exit_time}', '{leave_type}', '{reason}', '{expected_return}'];
 const LEAVE_RETURN_TEMPLATE_FIELDS = ['{student_name}', '{date}', '{arrival_time}', '{leave_type}'];
+const PARENT_SECURITY_TEMPLATE_FIELDS = ['{student_name}', '{student_id}', '{organization}'];
+const PARENT_LEAVE_REQUEST_FIELDS = ['{student_name}', '{request_id}', '{leave_type}', '{start_date}', '{end_date}', '{start_time}', '{end_time}', '{reason}', '{parent_portal_link}'];
+const PARENT_LEAVE_CANCELLATION_FIELDS = ['{student_name}', '{request_id}', '{leave_type}', '{start_date}', '{end_date}', '{cancellation_reason}', '{parent_portal_link}'];
 
 const MESSAGE_EDITOR_ACCENTS = {
   emerald: {
@@ -48,6 +57,12 @@ const defaults = {
   leave_checkout_template: DEFAULT_LEAVE_CHECKOUT_TEMPLATE,
   leave_return_alert_enabled: 1,
   leave_return_template: DEFAULT_LEAVE_RETURN_TEMPLATE,
+  parent_leave_request_template: DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE,
+  parent_leave_cancellation_template: DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE,
+  parent_face_reset_requested_template: DEFAULT_PARENT_FACE_RESET_REQUESTED_TEMPLATE,
+  parent_face_reset_approved_template: DEFAULT_PARENT_FACE_RESET_APPROVED_TEMPLATE,
+  parent_face_reset_rejected_template: DEFAULT_PARENT_FACE_RESET_REJECTED_TEMPLATE,
+  parent_face_registration_template: DEFAULT_PARENT_FACE_REGISTRATION_TEMPLATE,
 };
 
 const normalizeSettings = (value = {}) => ({
@@ -62,6 +77,12 @@ const normalizeSettings = (value = {}) => ({
   leave_checkout_template: value.leave_checkout_template || DEFAULT_LEAVE_CHECKOUT_TEMPLATE,
   leave_return_alert_enabled: value.leave_return_alert_enabled === undefined || value.leave_return_alert_enabled ? 1 : 0,
   leave_return_template: value.leave_return_template || DEFAULT_LEAVE_RETURN_TEMPLATE,
+  parent_leave_request_template: value.parent_leave_request_template || DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE,
+  parent_leave_cancellation_template: value.parent_leave_cancellation_template || DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE,
+  parent_face_reset_requested_template: value.parent_face_reset_requested_template || DEFAULT_PARENT_FACE_RESET_REQUESTED_TEMPLATE,
+  parent_face_reset_approved_template: value.parent_face_reset_approved_template || DEFAULT_PARENT_FACE_RESET_APPROVED_TEMPLATE,
+  parent_face_reset_rejected_template: value.parent_face_reset_rejected_template || DEFAULT_PARENT_FACE_RESET_REJECTED_TEMPLATE,
+  parent_face_registration_template: value.parent_face_registration_template || DEFAULT_PARENT_FACE_REGISTRATION_TEMPLATE,
 });
 
 const comparableSettings = (value) => JSON.stringify(normalizeSettings(value));
@@ -75,7 +96,16 @@ const previewTemplate = (template) => String(template || '')
   .replaceAll('{arrival_time}', '06:15 PM')
   .replaceAll('{leave_type}', 'Night Out')
   .replaceAll('{reason}', 'Family function at home')
-  .replaceAll('{expected_return}', '22 Sep 2026');
+  .replaceAll('{expected_return}', '22 Sep 2026')
+  .replaceAll('{student_id}', 'ENG2026001')
+  .replaceAll('{organization}', 'TapInX Hostel')
+  .replaceAll('{request_id}', '1042')
+  .replaceAll('{start_date}', '21 Sep 2026')
+  .replaceAll('{end_date}', '22 Sep 2026')
+  .replaceAll('{start_time}', '05:30 PM')
+  .replaceAll('{end_time}', '08:00 PM')
+  .replaceAll('{cancellation_reason}', 'Plans changed')
+  .replaceAll('{parent_portal_link}', 'https://www.tapinx.in/parent-login');
 
 const formatClock = (value) => {
   const [hours = 0, minutes = 0] = String(value || '00:00').split(':').map(Number);
@@ -521,6 +551,68 @@ export default function HostelAlerts() {
             onReset={() => update('leave_return_template', DEFAULT_LEAVE_RETURN_TEMPLATE)}
             accent="teal"
             fields={LEAVE_RETURN_TEMPLATE_FIELDS}
+          />
+          <div className="pt-2">
+            <h3 className="text-base font-bold text-slate-900">Parent leave workflow messages</h3>
+            <p className="mt-1 text-sm text-slate-500">Sent to the linked parent when a student submits a leave or asks to cancel one.</p>
+          </div>
+          <MessageEditor
+            title="New leave request"
+            description="Sent to the linked parent as soon as the student submits a new leave request."
+            value={settings.parent_leave_request_template}
+            onChange={(value) => update('parent_leave_request_template', value)}
+            onReset={() => update('parent_leave_request_template', DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE)}
+            accent="emerald"
+            fields={PARENT_LEAVE_REQUEST_FIELDS}
+          />
+          <MessageEditor
+            title="Leave cancellation request"
+            description="Sent to the linked parent when the student asks to cancel an approved or pending leave."
+            value={settings.parent_leave_cancellation_template}
+            onChange={(value) => update('parent_leave_cancellation_template', value)}
+            onReset={() => update('parent_leave_cancellation_template', DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE)}
+            accent="fuchsia"
+            fields={PARENT_LEAVE_CANCELLATION_FIELDS}
+          />
+          <div className="pt-2">
+            <h3 className="text-base font-bold text-slate-900">Parent face security messages</h3>
+            <p className="mt-1 text-sm text-slate-500">Sent to the registered parent during face-reset and replacement-registration events.</p>
+          </div>
+          <MessageEditor
+            title="Parent face reset requested"
+            description="Sent after a parent asks the rector for permission to replace the registered face."
+            value={settings.parent_face_reset_requested_template}
+            onChange={(value) => update('parent_face_reset_requested_template', value)}
+            onReset={() => update('parent_face_reset_requested_template', DEFAULT_PARENT_FACE_RESET_REQUESTED_TEMPLATE)}
+            accent="indigo"
+            fields={PARENT_SECURITY_TEMPLATE_FIELDS}
+          />
+          <MessageEditor
+            title="Parent face reset approved"
+            description="Sent after the rector approves the reset and the parent must register a replacement face."
+            value={settings.parent_face_reset_approved_template}
+            onChange={(value) => update('parent_face_reset_approved_template', value)}
+            onReset={() => update('parent_face_reset_approved_template', DEFAULT_PARENT_FACE_RESET_APPROVED_TEMPLATE)}
+            accent="emerald"
+            fields={PARENT_SECURITY_TEMPLATE_FIELDS}
+          />
+          <MessageEditor
+            title="Parent face reset rejected"
+            description="Sent after the rector rejects the reset and the existing registered face remains active."
+            value={settings.parent_face_reset_rejected_template}
+            onChange={(value) => update('parent_face_reset_rejected_template', value)}
+            onReset={() => update('parent_face_reset_rejected_template', DEFAULT_PARENT_FACE_RESET_REJECTED_TEMPLATE)}
+            accent="fuchsia"
+            fields={PARENT_SECURITY_TEMPLATE_FIELDS}
+          />
+          <MessageEditor
+            title="Parent face registration completed"
+            description="Sent after the replacement parent face has been securely registered."
+            value={settings.parent_face_registration_template}
+            onChange={(value) => update('parent_face_registration_template', value)}
+            onReset={() => update('parent_face_registration_template', DEFAULT_PARENT_FACE_REGISTRATION_TEMPLATE)}
+            accent="teal"
+            fields={PARENT_SECURITY_TEMPLATE_FIELDS}
           />
         </div>
       </section>

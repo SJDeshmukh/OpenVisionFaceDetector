@@ -112,6 +112,27 @@ def test_raised_leave_alert_goes_to_linked_parent_with_portal_link(tmp_path, mon
     assert "9000000001" not in message
 
 
+def test_raised_leave_alert_uses_tenant_configured_template(tmp_path, monkeypatch):
+    db_path = tmp_path / "configured-parent-leave-whatsapp.db"
+    _create_database(db_path)
+    sent = []
+    _configure_enabled_dispatch(monkeypatch, db_path, sent)
+    monkeypatch.setattr(
+        whatsapp,
+        "_parent_message_template",
+        lambda vendor_id, key, default: (
+            "Custom alert for {student_name}: request {request_id} ({leave_type}) {parent_portal_link}"
+            if vendor_id == 7 and key == "parent_leave_request_template" else default
+        ),
+    )
+
+    result = whatsapp.dispatch_leave_event_notification(7, 101, "raised")
+
+    assert result["status"] == "sent"
+    assert sent[0][2].startswith("Custom alert for Student One: request 101 (Home Leave)")
+    assert "https://www.tapinx.in/parent-login?vendor=7" in sent[0][2]
+
+
 def test_raised_leave_alert_uses_safe_default_for_invalid_portal_url(monkeypatch):
     monkeypatch.setenv("TAPINX_PORTAL_URL", "file:///etc/passwd")
     assert whatsapp._parent_portal_leave_link(7) == (
