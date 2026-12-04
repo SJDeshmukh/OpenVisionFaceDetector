@@ -14,6 +14,11 @@ import { confirmDialog, showAlert } from '../lib/dialogService';
 const wait = (duration) => new Promise(resolve => window.setTimeout(resolve, duration));
 const ENROLLMENT_CAPTURE_FRAME_COUNT = 7;
 const DECISION_CAPTURE_FRAME_COUNT = 3;
+const RETRYABLE_UPLOAD_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+const isRetryableUploadError = error => (
+  !error?.response || RETRYABLE_UPLOAD_STATUSES.has(Number(error.response.status))
+);
 
 const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }) => {
   const videoRef = useRef(null);
@@ -22,12 +27,102 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [capturedFrames, setCapturedFrames] = useState([]);
+  const [pendingUpload, setPendingUpload] = useState(null);
   const [verificationState, setVerificationState] = useState('idle');
   const [cameraPrompt, setCameraPrompt] = useState('Center your face inside the oval');
   const defaultFrameCount = purpose === 'enrollment'
     ? ENROLLMENT_CAPTURE_FRAME_COUNT
     : DECISION_CAPTURE_FRAME_COUNT;
   const [requiredFrameCount, setRequiredFrameCount] = useState(defaultFrameCount);
+
+  const enrollmentWasSaved = async () => {
+    try {
+      const response = await axios.get(`${API_URL}/leave/parent/face-status`);
+      return Boolean(response.data?.face_registered);
+    } catch {
+      return false;
+    }
+  };
+
+  const finishVerifiedCapture = async () => {
+    setPendingUpload(null);
+    setVerificationState('verified');
+    setCameraPrompt('Verified securely');
+    setStatus('All frames verified securely');
+    if (purpose === 'enrollment') await onComplete();
+    await wait(1500);
+    onCancel();
+  };
+
+  const uploadEnrollment = async (upload, { automaticRetry = true } = {}) => {
+    const attempts = automaticRetry ? 2 : 1;
+    let lastError;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        return await axios.post(`${API_URL}/leave/parent/register-face`, {
+          student_number: studentNumber,
+          challenge_id: upload.challengeId,
+          captured_frames: upload.frames,
+        });
+      } catch (uploadError) {
+        lastError = uploadError;
+        if (attempt + 1 >= attempts || !isRetryableUploadError(uploadError)) throw uploadError;
+        setCameraPrompt('Connection interrupted — retrying the saved frames');
+        setStatus('Your seven verified frames are safe in this window. Retrying upload…');
+        await wait(1200);
+      }
+    }
+    throw lastError;
+  };
+
+  const keepUploadForRetry = (upload, uploadError) => {
+    setPendingUpload(upload);
+    setVerificationState('upload_pending');
+    setCameraPrompt('Frames saved securely — retry the upload');
+    setStatus(`Upload interrupted · ${upload.frames.length}/${upload.frames.length} verified frames are ready`);
+    const serverMessage = uploadError?.response?.data?.error;
+    setError(serverMessage || 'The connection was interrupted after capture. Your verified frames are still available—retry the upload without showing your face again.');
+  };
+
+  const retryPendingUpload = async () => {
+    if (busy || !pendingUpload) return;
+    setBusy(true);
+    setError('');
+    setVerificationState('verifying');
+    setCameraPrompt('Uploading your saved verified frames…');
+    setStatus('Retrying secure upload—no new capture is needed');
+    try {
+      if (pendingUpload.expiresAt && Date.parse(pendingUpload.expiresAt) <= Date.now()) {
+        if (await enrollmentWasSaved()) {
+          await finishVerifiedCapture();
+          return;
+        }
+        setPendingUpload(null);
+        setVerificationState('rejected');
+        setCameraPrompt('Secure window expired — start a new capture');
+        setError('The secure five-minute upload window expired. For your protection, please capture the seven frames again.');
+        setStatus('Saved frames expired before upload completed');
+        return;
+      }
+
+      await uploadEnrollment(pendingUpload, { automaticRetry: false });
+      await finishVerifiedCapture();
+    } catch (uploadError) {
+      if (await enrollmentWasSaved()) {
+        await finishVerifiedCapture();
+      } else if (isRetryableUploadError(uploadError)) {
+        keepUploadForRetry(pendingUpload, uploadError);
+      } else {
+        setPendingUpload(null);
+        setVerificationState('rejected');
+        setCameraPrompt('Capture could not be accepted');
+        setError(uploadError.response?.data?.error || uploadError.message || 'Face verification failed');
+        setStatus('The saved capture cannot be reused. Please start a new capture.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -113,8 +208,10 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
 
   const capture = async () => {
     if (busy) return;
+    let completedEnrollment = null;
     setBusy(true);
     setError('');
+    setPendingUpload(null);
     setCapturedFrames([]);
     setVerificationState('capturing');
     try {
@@ -168,26 +265,29 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
       setStatus('Finalizing liveness and anti-spoofing verification…');
 
       if (purpose === 'enrollment') {
-        await axios.post(`${API_URL}/leave/parent/register-face`, {
-          student_number: studentNumber,
-          challenge_id: challenge.challenge_id,
-          captured_frames: frames,
-          face_image: frames[0],
-        });
+        completedEnrollment = {
+          challengeId: challenge.challenge_id,
+          expiresAt: challenge.expires_at,
+          frames,
+        };
+        setPendingUpload(completedEnrollment);
+        await uploadEnrollment(completedEnrollment);
       } else {
         await onComplete({ challengeId: challenge.challenge_id, frames });
       }
-      setVerificationState('verified');
-      setCameraPrompt('Verified securely');
-      setStatus('All frames verified securely');
-      if (purpose === 'enrollment') await onComplete();
-      await wait(1500);
-      onCancel();
+      await finishVerifiedCapture();
     } catch (captureError) {
-      setVerificationState('rejected');
-      setCameraPrompt('Center your face inside the oval and try again');
-      setError(captureError.response?.data?.error || captureError.message || 'Face verification failed');
-      setStatus('Capture was not accepted. Follow the oval guide and try again.');
+      if (completedEnrollment && await enrollmentWasSaved()) {
+        await finishVerifiedCapture();
+      } else if (completedEnrollment && isRetryableUploadError(captureError)) {
+        keepUploadForRetry(completedEnrollment, captureError);
+      } else {
+        setPendingUpload(null);
+        setVerificationState('rejected');
+        setCameraPrompt('Center your face inside the oval and try again');
+        setError(captureError.response?.data?.error || captureError.message || 'Face verification failed');
+        setStatus('Capture was not accepted. Follow the oval guide and try again.');
+      }
     } finally {
       setBusy(false);
     }
@@ -248,12 +348,17 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
                   <ShieldCheck size={15} /> Liveness and anti-spoofing verified
                 </p>
               )}
+              {verificationState === 'upload_pending' && (
+                <p className="mt-3 flex items-center justify-center gap-2 text-center text-xs font-semibold text-amber-300">
+                  <RefreshCw size={15} /> Frames are kept only in this window until the secure upload completes
+                </p>
+              )}
             </div>
           )}
           {error && <p role="alert" className="mt-3 rounded-xl border border-red-400/20 bg-red-400/10 px-4 py-3 text-sm text-red-200">{error}</p>}
-          <button onClick={capture} disabled={busy || Boolean(error && !streamRef.current)} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold hover:bg-violet-500 disabled:opacity-60">
-            {busy ? <Loader2 className="animate-spin" size={18} /> : <Camera size={18} />}
-            {busy ? 'Capturing securely…' : error ? 'Try Again' : 'Start Live Capture'}
+          <button onClick={pendingUpload ? retryPendingUpload : capture} disabled={busy || Boolean(error && !streamRef.current && !pendingUpload)} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold hover:bg-violet-500 disabled:opacity-60">
+            {busy ? <Loader2 className="animate-spin" size={18} /> : pendingUpload ? <RefreshCw size={18} /> : <Camera size={18} />}
+            {busy ? (pendingUpload ? 'Uploading saved frames…' : 'Capturing securely…') : pendingUpload ? 'Retry Secure Upload' : error ? 'Try Again' : 'Start Live Capture'}
           </button>
         </div>
       </section>

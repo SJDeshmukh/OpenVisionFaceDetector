@@ -326,7 +326,23 @@ def _verify_parent_capture(
     if is_web:
         _require_trusted_parent_origin()
     if challenge_id:
-        action = _consume_parent_face_challenge(
+        # Validate first, then run the CPU-heavy models, and consume the
+        # challenge only after inference succeeds. A crashed worker or a
+        # transient model failure therefore does not destroy the browser's
+        # still-valid in-memory capture. The final conditional UPDATE remains
+        # the single-use gate if two submissions race.
+        item = _valid_parent_face_challenge(
+            cursor,
+            challenge_id=challenge_id,
+            vendor_id=vendor_id,
+            parent_id=parent["id"],
+            purpose=purpose,
+            leave_request_id=leave_request_id,
+        )
+        action = str(item.get("action") or "")
+        conn.commit()
+        capture = get_parent_face_inference().analyze_capture(frames, action)
+        _consume_parent_face_challenge(
             conn,
             cursor,
             challenge_id=challenge_id,
@@ -335,7 +351,7 @@ def _verify_parent_capture(
             purpose=purpose,
             leave_request_id=leave_request_id,
         )
-        return get_parent_face_inference().analyze_capture(frames, action)
+        return capture
     # Backward-compatible Android path. It remains server-authoritative: local
     # templates, liveness flags and similarity scores are deliberately ignored.
     frame = get_parent_face_inference().analyze_frame(frames[0])
