@@ -496,6 +496,41 @@ const statusTone = (status) => {
   return 'border-amber-200 bg-amber-50 text-amber-700';
 };
 
+const ParentDecisionFeedback = ({ feedback }) => {
+  if (!feedback) return null;
+  const approved = feedback.action === 'approved';
+  const cancellation = feedback.isCancellation;
+  const title = cancellation
+    ? (approved ? 'Cancellation approved' : 'Cancellation rejected')
+    : (approved ? 'Leave approved' : 'Leave rejected');
+  const message = cancellation
+    ? (approved
+      ? 'The cancellation is confirmed. The student can submit a new request for these dates.'
+      : 'The original leave remains active and its approval history has been updated.')
+    : (approved
+      ? 'Your approval was recorded securely. The request status and approval hierarchy are now updated.'
+      : 'Your rejection was recorded securely. The student can now see the updated status.');
+
+  return (
+    <div className="parent-decision-overlay" role="status" aria-live="assertive" aria-atomic="true">
+      <section className="parent-decision-feedback" data-decision={feedback.action}>
+        <div className="parent-decision-burst" aria-hidden="true">
+          {Array.from({ length: 8 }, (_, index) => <span key={index} />)}
+          <div className="parent-decision-icon">
+            {approved ? <Check size={55} strokeWidth={2.8} /> : <X size={50} strokeWidth={2.8} />}
+          </div>
+        </div>
+        <p className="parent-decision-kicker">Decision completed</p>
+        <h2>{title}</h2>
+        <p>{message}</p>
+        <div className="parent-decision-secure">
+          <ShieldCheck size={15} /> Face verified · Decision saved
+        </div>
+      </section>
+    </div>
+  );
+};
+
 const ApprovalHierarchy = ({ request }) => {
   const stages = [...(request.approval_steps || [])]
     .sort((first, second) => Number(first.sequence) - Number(second.sequence));
@@ -539,6 +574,7 @@ const ParentPortal = () => {
   const [error, setError] = useState('');
   const [capture, setCapture] = useState(null);
   const [decision, setDecision] = useState(null);
+  const [decisionFeedback, setDecisionFeedback] = useState(null);
   const [attendanceDate, setAttendanceDate] = useState(() => inputDate());
   const [attendanceData, setAttendanceData] = useState(null);
   const [attendanceLoading, setAttendanceLoading] = useState(false);
@@ -661,6 +697,11 @@ const ParentPortal = () => {
       captured_face: result.frames[0],
     }, {
       onUploadProgress: result.onUploadProgress,
+    });
+    setDecisionFeedback({
+      action: decision.action,
+      requestId: decision.request.id,
+      isCancellation: Number(decision.request.is_cancellation || 0) === 1,
     });
     await load();
   };
@@ -816,7 +857,12 @@ const ParentPortal = () => {
           </div>
         )}
       </div>
-      {capture && <FaceCapture purpose={capture.purpose} requestId={capture.requestId} studentNumber={user?.student_number} onComplete={finishCapture} onCancel={() => { if (!decision) setCapture(null); else { setCapture(null); setDecision(null); } }} />}
+      <ParentDecisionFeedback feedback={decisionFeedback} />
+      {capture && <FaceCapture purpose={capture.purpose} requestId={capture.requestId} studentNumber={user?.student_number} onComplete={finishCapture} onCancel={() => {
+        setCapture(null);
+        setDecision(null);
+        setDecisionFeedback(null);
+      }} />}
     </main>
   );
 };
