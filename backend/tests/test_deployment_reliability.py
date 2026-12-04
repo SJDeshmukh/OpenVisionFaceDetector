@@ -35,3 +35,20 @@ def test_backend_startup_is_not_coupled_to_whatsapp_gateway():
     assert "${WHATSAPP_SERVICE}" not in backend_unit
     assert "--threads 192" not in backend_unit
     assert "gunicorn_config.py" in backend_unit
+
+
+def test_bare_setup_preserves_the_installed_database_name():
+    source = SETUP.read_text(encoding="utf-8")
+
+    assert 'APP_DB_NAME="${POSTGRES_DB_NAME:-}"' in source
+    assert 'APP_DB_NAME="${EXISTING_DATABASE_URL##*/}"' in source
+    assert 'env_set POSTGRES_DB_NAME "$APP_DB_NAME"' in source
+    assert 'dbname=${APP_DB_NAME}' in source
+    assert '/${APP_DB_NAME}"' in source
+
+    # A setup rerun must not silently replace the database selected by the
+    # installed backend with the historical face_detection default.
+    assert (
+        'DATABASE_URL "postgresql://openvision_app:${DB_PASSWORD}'
+        '@127.0.0.1:${PGBOUNCER_PORT}/face_detection"'
+    ) not in source

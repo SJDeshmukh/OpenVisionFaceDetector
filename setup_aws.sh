@@ -22,6 +22,7 @@
 # Bare-metal environment overrides:
 #   DEPLOY_DOMAIN=tapinx.in    Public DNS name (default: tapinx.in)
 #   API_ORIGIN_DOMAIN=api.tapinx.in  CloudFront API origin (default: api.<DEPLOY_DOMAIN>)
+#   POSTGRES_DB_NAME=face_db   PostgreSQL database to preserve/use (default: existing URL, then face_detection)
 #   ENABLE_SSL=auto|yes|no     Provision Let's Encrypt when DNS resolves here
 #   MIGRATE_SQLITE=0|1         Import a legacy SQLite database (default: 0)
 
@@ -42,6 +43,25 @@ ENABLE_SSL="${ENABLE_SSL:-auto}"
 MIGRATE_SQLITE="${MIGRATE_SQLITE:-0}"
 ENABLE_AMQP="${ENABLE_AMQP:-0}"
 ENV_FILE="$SCRIPT_DIR/backend/.env"
+# Preserve the database already selected by an installed deployment. A setup
+# rerun must never silently repoint production at a different, possibly empty,
+# database merely because an installer default changed.
+APP_DB_NAME="${POSTGRES_DB_NAME:-}"
+if [ -z "$APP_DB_NAME" ] && [ -f "$ENV_FILE" ]; then
+    APP_DB_NAME="$(sed -n 's/^POSTGRES_DB_NAME=//p' "$ENV_FILE" | tail -n 1)"
+fi
+if [ -z "$APP_DB_NAME" ] && [ -f "$ENV_FILE" ]; then
+    EXISTING_DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' "$ENV_FILE" | tail -n 1)"
+    if [[ "$EXISTING_DATABASE_URL" == postgres://* || "$EXISTING_DATABASE_URL" == postgresql://* ]]; then
+        APP_DB_NAME="${EXISTING_DATABASE_URL##*/}"
+        APP_DB_NAME="${APP_DB_NAME%%\?*}"
+    fi
+fi
+APP_DB_NAME="${APP_DB_NAME:-face_detection}"
+[[ "$APP_DB_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || {
+    printf 'ERROR: POSTGRES_DB_NAME must contain only letters, digits, and underscores, and cannot start with a digit.\n' >&2
+    exit 1
+}
 RUN_USER="$(id -un)"
 RUN_GROUP="$(id -gn)"
 MODE_FILE="$SCRIPT_DIR/.openvision-deployment-mode"
@@ -181,12 +201,12 @@ wait_for_local_pgbouncer() {
         if [ -n "$db_password" ]; then
             if PGPASSWORD="$db_password" psql -qAt \
                 -h 127.0.0.1 -p "$PGBOUNCER_PORT" \
-                -U openvision_app -d face_detection \
+                -U openvision_app -d "$APP_DB_NAME" \
                 -c 'SELECT 1' 2>/dev/null | grep -qx 1; then
                 return 0
             fi
         elif pg_isready -q -h 127.0.0.1 -p "$PGBOUNCER_PORT" \
-            -U openvision_app -d face_detection; then
+            -U openvision_app -d "$APP_DB_NAME"; then
             return 0
         fi
         sleep 2
@@ -1755,11 +1775,13 @@ else
     sudo -u postgres psql -v ON_ERROR_STOP=1 \
         -c "SET password_encryption = 'scram-sha-256'; CREATE ROLE openvision_app WITH LOGIN PASSWORD '${DB_PASSWORD}'" >/dev/null
 fi
-if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='face_detection'" | grep -q 1; then
-    sudo -u postgres createdb --owner=openvision_app face_detection
+if ! sudo -u postgres psql -v db_name="$APP_DB_NAME" -tAc \
+    "SELECT 1 FROM pg_database WHERE datname = :'db_name'" | grep -q 1; then
+    sudo -u postgres createdb --owner=openvision_app "$APP_DB_NAME"
 fi
-sudo -u postgres psql -v ON_ERROR_STOP=1 -c "ALTER DATABASE face_detection OWNER TO openvision_app" >/dev/null
-sudo -u postgres psql -v ON_ERROR_STOP=1 -d face_detection <<'SQL' >/dev/null
+sudo -u postgres psql -v ON_ERROR_STOP=1 -v db_name="$APP_DB_NAME" \
+    -c 'ALTER DATABASE :"db_name" OWNER TO openvision_app' >/dev/null
+sudo -u postgres psql -v ON_ERROR_STOP=1 -d "$APP_DB_NAME" <<'SQL' >/dev/null
 ALTER SCHEMA public OWNER TO openvision_app;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO openvision_app;
 GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO openvision_app;
@@ -1777,7 +1799,7 @@ sudo chmod 0640 /etc/pgbouncer/userlist.txt
 sudo chown root:postgres /etc/pgbouncer/userlist.txt
 sudo tee /etc/pgbouncer/pgbouncer.ini >/dev/null <<PGBOUNCER
 [databases]
-face_detection = host=127.0.0.1 port=5432 dbname=face_detection
+${APP_DB_NAME} = host=127.0.0.1 port=5432 dbname=${APP_DB_NAME}
 
 [pgbouncer]
 listen_addr = 0.0.0.0
@@ -1825,7 +1847,8 @@ PUBLIC_IP="$(curl -fsS --max-time 10 https://api.ipify.org || hostname -I | awk 
 
 env_set SECRET_KEY "$SECRET_KEY"
 env_set DB_PASSWORD "$DB_PASSWORD"
-env_set DATABASE_URL "postgresql://openvision_app:${DB_PASSWORD}@127.0.0.1:${PGBOUNCER_PORT}/face_detection"
+env_set POSTGRES_DB_NAME "$APP_DB_NAME"
+env_set DATABASE_URL "postgresql://openvision_app:${DB_PASSWORD}@127.0.0.1:${PGBOUNCER_PORT}/${APP_DB_NAME}"
 env_set DB_MIN_CONN "1"
 env_set DB_MAX_CONN "8"
 env_set DB_POOL_WAIT_SECONDS "5"
@@ -1910,7 +1933,7 @@ log "Initializing and validating the PostgreSQL schema"
         python -c "import sys; from migrate_to_postgres import run_safe_migration; sys.exit(0 if run_safe_migration() else 1)"
     fi
 )
-PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -U openvision_app -d face_detection -tAc \
+PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -U openvision_app -d "$APP_DB_NAME" -tAc \
     "SELECT CASE WHEN to_regclass('public.vendors') IS NOT NULL THEN 1 ELSE 0 END" | grep -q 1 \
     || die "PostgreSQL schema validation failed: vendors table is missing"
 
