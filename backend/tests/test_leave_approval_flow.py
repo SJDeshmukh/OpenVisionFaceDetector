@@ -44,6 +44,49 @@ def test_parent_face_rate_limit_falls_back_to_ip_for_unverified_request(monkeypa
         )
 
 
+def test_parent_registration_capture_validates_then_consumes_challenge(monkeypatch):
+    calls = []
+
+    class Connection:
+        def commit(self):
+            calls.append("commit")
+
+    class Inference:
+        def analyze_capture(self, frames, action):
+            calls.append(("analyze", frames, action))
+            return type("Capture", (), {
+                "quality": {"sufficient": True},
+                "embedding": [1.0],
+                "live_score": 0.99,
+                "moire_score": 0.01,
+            })()
+
+    def validate(cursor, *, challenge_id, vendor_id, parent_id, purpose, leave_request_id=None):
+        calls.append(("validate", challenge_id, vendor_id, parent_id, purpose, leave_request_id))
+        return {"action": "straight_face"}
+
+    def consume(conn, cursor, **kwargs):
+        calls.append(("consume", kwargs))
+
+    monkeypatch.setattr(leave_routes, "_parent_token_platform", lambda: "web")
+    monkeypatch.setattr(leave_routes, "_require_trusted_parent_origin", lambda: None)
+    monkeypatch.setattr(leave_routes, "_valid_parent_face_challenge", validate)
+    monkeypatch.setattr(leave_routes, "_consume_parent_face_challenge", consume)
+    monkeypatch.setattr(leave_routes, "get_parent_face_inference", lambda: Inference())
+
+    capture = leave_routes._verify_parent_capture(
+        Connection(), object(),
+        data={"challenge_id": "challenge-1", "captured_frames": ["frame-1", "frame-2"]},
+        parent={"id": 20}, vendor_id=1, purpose="enrollment", primary_key="face_image",
+    )
+
+    assert capture.live_score == 0.99
+    assert calls[0] == ("validate", "challenge-1", 1, 20, "enrollment", None)
+    assert calls[1] == "commit"
+    assert calls[2] == ("analyze", ["frame-1", "frame-2"], "straight_face")
+    assert calls[3][0] == "consume"
+
+
 def _connection_factory(db_path):
     def connect():
         conn = sqlite3.connect(db_path)

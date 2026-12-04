@@ -457,7 +457,6 @@ def _verify_parent_capture(
             parent_id=parent["id"],
             purpose=purpose,
             leave_request_id=leave_request_id,
-            commit=purpose != "enrollment",
         )
         action = str(item.get("action") or "")
         conn.commit()
