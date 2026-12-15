@@ -155,6 +155,89 @@ run_root() {
     fi
 }
 
+postgres_psql() {
+    if [ "$EUID" -eq 0 ]; then
+        runuser -u postgres -- psql "$@"
+    else
+        sudo -u postgres psql "$@"
+    fi
+}
+
+repair_postgres_object_ownership() {
+    log "Verifying PostgreSQL application object ownership"
+    postgres_psql -v ON_ERROR_STOP=1 -d "$APP_DB_NAME" <<'SQL' >/dev/null
+ALTER SCHEMA public OWNER TO openvision_app;
+
+-- A restored database can contain application objects created by the legacy
+-- postgres owner. GRANT is not sufficient for CREATE OR REPLACE FUNCTION,
+-- ALTER TABLE, or trigger maintenance, so transfer every non-extension object
+-- in the application schema to the dedicated runtime role.
+DO $ownership$
+DECLARE
+    item RECORD;
+BEGIN
+    FOR item IN
+        SELECT n.nspname, c.relname, c.relkind
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          LEFT JOIN pg_depend extension_dependency
+            ON extension_dependency.classid = 'pg_class'::regclass
+           AND extension_dependency.objid = c.oid
+           AND extension_dependency.deptype = 'e'
+         WHERE n.nspname = 'public'
+           AND c.relkind IN ('r', 'p', 'S', 'v', 'm', 'f')
+           AND extension_dependency.objid IS NULL
+           AND pg_get_userbyid(c.relowner) <> 'openvision_app'
+    LOOP
+        EXECUTE format(
+            'ALTER %s %I.%I OWNER TO openvision_app',
+            CASE item.relkind
+                WHEN 'S' THEN 'SEQUENCE'
+                WHEN 'v' THEN 'VIEW'
+                WHEN 'm' THEN 'MATERIALIZED VIEW'
+                WHEN 'f' THEN 'FOREIGN TABLE'
+                ELSE 'TABLE'
+            END,
+            item.nspname,
+            item.relname
+        );
+    END LOOP;
+
+    FOR item IN
+        SELECT routine.oid, routine.prokind
+          FROM pg_proc routine
+          JOIN pg_namespace n ON n.oid = routine.pronamespace
+          LEFT JOIN pg_depend extension_dependency
+            ON extension_dependency.classid = 'pg_proc'::regclass
+           AND extension_dependency.objid = routine.oid
+           AND extension_dependency.deptype = 'e'
+         WHERE n.nspname = 'public'
+           AND routine.prokind IN ('f', 'p')
+           AND extension_dependency.objid IS NULL
+           AND pg_get_userbyid(routine.proowner) <> 'openvision_app'
+    LOOP
+        IF item.prokind = 'p' THEN
+            EXECUTE format(
+                'ALTER PROCEDURE %s OWNER TO openvision_app',
+                item.oid::regprocedure
+            );
+        ELSE
+            EXECUTE format(
+                'ALTER FUNCTION %s OWNER TO openvision_app',
+                item.oid::regprocedure
+            );
+        END IF;
+    END LOOP;
+END
+$ownership$;
+
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO openvision_app;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO openvision_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO openvision_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO openvision_app;
+SQL
+}
+
 on_error() {
     local exit_code=$?
     trap - ERR
@@ -1500,6 +1583,7 @@ if [ "$ACTION" = "boot-check" ]; then
         disable_legacy_backend_service
         run_root systemctl start postgresql pgbouncer redis-server nginx
         wait_for_local_pgbouncer 60 || die "PgBouncer failed its post-boot health check"
+        repair_postgres_object_ownership
         if [[ "$(file_env_get "$ENV_FILE" CELERY_BROKER_URL)" == amqp://* ]] || [[ "$(file_env_get "$ENV_FILE" CELERY_BROKER_URL)" == pyamqp://* ]]; then
             run_root systemctl start rabbitmq-server
         fi
@@ -1781,13 +1865,7 @@ if ! sudo -u postgres psql -v db_name="$APP_DB_NAME" -tAc \
 fi
 sudo -u postgres psql -v ON_ERROR_STOP=1 -v db_name="$APP_DB_NAME" \
     -c 'ALTER DATABASE :"db_name" OWNER TO openvision_app' >/dev/null
-sudo -u postgres psql -v ON_ERROR_STOP=1 -d "$APP_DB_NAME" <<'SQL' >/dev/null
-ALTER SCHEMA public OWNER TO openvision_app;
-GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO openvision_app;
-GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO openvision_app;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO openvision_app;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO openvision_app;
-SQL
+repair_postgres_object_ownership
 
 log "Configuring PgBouncer as the only application database entry point"
 PGBOUNCER_AUTH_SECRET="$(sudo -u postgres psql -tAc "SELECT rolpassword FROM pg_authid WHERE rolname='openvision_app'" | tr -d '[:space:]')"

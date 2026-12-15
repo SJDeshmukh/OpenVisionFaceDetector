@@ -4,6 +4,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 SETUP = ROOT / "setup_aws.sh"
+DB_FACTORY = ROOT / "backend" / "db_factory.py"
 
 
 def test_setup_script_is_valid_bash():
@@ -52,3 +53,31 @@ def test_bare_setup_preserves_the_installed_database_name():
         'DATABASE_URL "postgresql://openvision_app:${DB_PASSWORD}'
         '@127.0.0.1:${PGBOUNCER_PORT}/face_detection"'
     ) not in source
+
+
+def test_setup_transfers_restored_database_objects_to_application_role():
+    source = SETUP.read_text(encoding="utf-8")
+
+    assert "repair_postgres_object_ownership()" in source
+    assert source.count("repair_postgres_object_ownership") >= 3
+    assert "ALTER SCHEMA public OWNER TO openvision_app" in source
+    assert "ALTER FUNCTION %s OWNER TO openvision_app" in source
+    assert "ALTER PROCEDURE %s OWNER TO openvision_app" in source
+    assert "ALTER %s %I.%I OWNER TO openvision_app" in source
+    assert "extension_dependency.deptype = 'e'" in source
+    assert "pg_get_userbyid(c.relowner) <> 'openvision_app'" in source
+    assert "pg_get_userbyid(routine.proowner) <> 'openvision_app'" in source
+
+
+def test_postgres_schema_queries_recover_with_savepoints():
+    source = DB_FACTORY.read_text(encoding="utf-8")
+    schema_loop = source.split(
+        "for query_index, q in enumerate(queries):",
+        1,
+    )[1].split("# --- Migrations:", 1)[0]
+
+    assert 'savepoint = f"schema_query_{query_index}"' in schema_loop
+    assert 'cur.execute(f"SAVEPOINT {savepoint}")' in schema_loop
+    assert 'cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")' in schema_loop
+    assert "conn.rollback()" in schema_loop
+    assert "conn.commit()" in schema_loop

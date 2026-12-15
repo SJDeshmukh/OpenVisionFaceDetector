@@ -821,19 +821,29 @@ def _init_pg_schema_on_conn(conn):
         ,"DROP INDEX IF EXISTS uq_student_enrollment_scope_status"
         ,"CREATE UNIQUE INDEX IF NOT EXISTS uq_student_enrollment_active_scope ON student_enrollments(vendor_id, person_id, academic_session_id, program_id, year_of_study, COALESCE(semester, 0), LOWER(TRIM(division))) WHERE status = 'ACTIVE'"
     ]
-    for q in queries:
+    # Keep each DDL statement isolated. PostgreSQL marks the entire transaction
+    # as aborted after one failed statement, so merely catching the exception
+    # causes every later schema query to fail. Savepoints let us roll back only
+    # the failing statement while retaining successful schema work.
+    for query_index, q in enumerate(queries):
+        savepoint = f"schema_query_{query_index}"
         try:
+            cur.execute(f"SAVEPOINT {savepoint}")
             cur.execute(q)
+            cur.execute(f"RELEASE SAVEPOINT {savepoint}")
         except Exception as e:
-            # If a table already exists or something similar, it might fail if not using IF NOT EXISTS
-            # but Postgres IF NOT EXISTS should be fine.
             logger.warning(f"Error executing schema query: {e}")
-            if getattr(conn, "_is_pg", False): conn.rollback()
-            cur = conn.cursor()
+            try:
+                cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+            except Exception:
+                # If the connection itself failed, reset the transaction so a
+                # later migration is never executed in an aborted transaction.
+                conn.rollback()
+                cur = conn.cursor()
     
     # COMMIT early: Ensure tables are created before starting migrations
-    if getattr(conn, "_is_pg", False):
-        conn.commit()
+    conn.commit()
     cur = conn.cursor()
     
     # --- Migrations: Add columns and update data individually for robustness ---
