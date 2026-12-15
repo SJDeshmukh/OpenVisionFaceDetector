@@ -4,11 +4,13 @@ import os
 import re
 import json
 import hashlib
+import html
 import secrets
 import logging
 import numpy as np
 from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from services.auth_service import authenticate_vendor_access, generate_token_with_claims, hash_password, verify_token, require_auth, login_email_from_profile
+from services.login_identity_service import is_valid_login_email
 from services.mobile_face_template import (
     decode_face_template as _decode_face_template,
     encode_face_template as _encode_face_template,
@@ -1056,6 +1058,158 @@ Regards,
 
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()
+
+
+def _send_student_leave_approved_email_async(vendor_id, request_id):
+    """Email the student once the complete approval workflow has succeeded."""
+    import threading
+
+    def _worker():
+        conn = None
+        try:
+            conn = get_db_connection()
+            c = conn.cursor()
+            c.execute(
+                """SELECT lr.student_id, lr.leave_type, lr.reason, lr.start_date,
+                          lr.end_date, lr.start_time, lr.end_time, lr.final_status,
+                          f.name AS student_name, f.custom_data,
+                          v.company_name AS vendor_name
+                   FROM leave_requests lr
+                   LEFT JOIN faces f ON f.id = lr.student_id AND f.vendor_id = lr.vendor_id
+                   LEFT JOIN vendors v ON v.id = lr.vendor_id
+                   WHERE lr.id = ? AND lr.vendor_id = ?""",
+                (request_id, vendor_id),
+            )
+            row = c.fetchone()
+            if not row:
+                return
+            leave = get_row_dict(row)
+            if str(leave.get("final_status") or "").strip().lower() != "approved":
+                return
+
+            c.execute(
+                """SELECT username FROM system_users
+                   WHERE vendor_id = ? AND person_id = ?
+                     AND role IN ('user', 'student')
+                   ORDER BY username LIMIT 1""",
+                (vendor_id, leave.get("student_id")),
+            )
+            account = c.fetchone()
+            student_email = account[0] if account else ""
+            if not is_valid_login_email(student_email):
+                student_email = login_email_from_profile(leave.get("custom_data"))
+            if not is_valid_login_email(student_email):
+                logger.warning(
+                    "No valid student email for approved leave request %s (vendor %s)",
+                    request_id,
+                    vendor_id,
+                )
+                return
+
+            student_name = str(leave.get("student_name") or "Student").strip()
+            vendor_name = str(leave.get("vendor_name") or "TapInX").strip()
+            leave_type = str(leave.get("leave_type") or "Leave").replace("_", " ").title()
+            start_date = _leave_date_value(leave.get("start_date"))
+            end_date = _leave_date_value(leave.get("end_date"))
+            start_time = _leave_time_value(leave.get("start_time"), "10:00")
+            end_time = _leave_time_value(leave.get("end_time"), "18:00")
+            reason = str(leave.get("reason") or "Not provided").strip()
+            subject = f"Leave Approved · Request #{request_id} · {leave_type}"
+
+            # A stable subject and delivery type make the completion notification
+            # idempotent if a caller retries after the workflow has committed.
+            c.execute(
+                """SELECT 1 FROM vendor_email_logs
+                   WHERE vendor_id = ? AND recipient = ? AND subject = ?
+                     AND email_type = 'leave_completion_notification' AND status = 'sent'
+                   LIMIT 1""",
+                (vendor_id, student_email, subject),
+            )
+            if c.fetchone():
+                return
+        except Exception:
+            logger.exception(
+                "Unable to prepare student approval email for request %s",
+                request_id,
+            )
+            return
+        finally:
+            if conn is not None:
+                conn.close()
+
+        portal_url = (
+            os.environ.get("TAPINX_PORTAL_URL")
+            or os.environ.get("FRONTEND_URL")
+            or "https://tapinx.in"
+        ).strip().rstrip("/")
+        if "openvisionx.in" in portal_url:
+            portal_url = "https://tapinx.in"
+        portal_link = f"{portal_url}/?redirect=/leave-management%3Ftab%3Dhistory"
+
+        text_body = f"""Hello {student_name},
+
+Your leave approval cycle is complete and your leave has been approved.
+
+Request ID: #{request_id}
+Leave Type: {leave_type}
+Departure: {start_date} at {start_time}
+Expected Return: {end_date} at {end_time}
+Reason: {reason}
+
+View your leave history:
+{portal_link}
+
+Regards,
+{vendor_name} Leave Management System
+"""
+        safe = {key: html.escape(value) for key, value in {
+            "student_name": student_name,
+            "vendor_name": vendor_name,
+            "leave_type": leave_type,
+            "start_date": start_date,
+            "end_date": end_date,
+            "start_time": start_time,
+            "end_time": end_time,
+            "reason": reason,
+            "portal_link": portal_link,
+        }.items()}
+        html_body = f"""
+        <div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;padding:24px;border:1px solid #dbeafe;border-radius:12px;background:#ffffff">
+          <h2 style="margin:0 0 8px;color:#166534">Leave Approved</h2>
+          <p style="color:#475569">Hello <strong>{safe['student_name']}</strong>,</p>
+          <p style="color:#334155">Your complete approval cycle has finished and your leave is approved.</p>
+          <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:16px;color:#334155">
+            <p><strong>Request:</strong> #{request_id}</p>
+            <p><strong>Leave type:</strong> {safe['leave_type']}</p>
+            <p><strong>Departure:</strong> {safe['start_date']} at {safe['start_time']}</p>
+            <p><strong>Expected return:</strong> {safe['end_date']} at {safe['end_time']}</p>
+            <p><strong>Reason:</strong> {safe['reason']}</p>
+          </div>
+          <p style="margin-top:24px"><a href="{safe['portal_link']}" style="background:#16a34a;color:#fff;padding:11px 18px;text-decoration:none;border-radius:8px;font-weight:bold">View Leave History</a></p>
+          <p style="margin-top:24px;color:#64748b;font-size:12px">Sent automatically by {safe['vendor_name']} through TapInX.</p>
+        </div>
+        """
+        try:
+            from services.email_service import send_email
+            send_email(
+                subject=subject,
+                text_body=text_body,
+                recipient=student_email,
+                html_body=html_body,
+                vendor_id=vendor_id,
+                email_type="leave_completion_notification",
+            )
+            logger.info(
+                "Student leave approval email sent for request %s",
+                request_id,
+            )
+        except Exception:
+            logger.exception(
+                "Unable to send student approval email for request %s",
+                request_id,
+            )
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def _send_cancellation_email_async(vendor_id, request_id):
@@ -2447,6 +2601,8 @@ def parent_approve_request():
             nxt_st = current_stage(new_steps)
             if nxt_st and nxt_st.get("actor_type") == "staff":
                 _send_leave_stage_email_async(vendor_id, request_id, nxt_st)
+            elif nxt_st is None:
+                _send_student_leave_approved_email_async(vendor_id, request_id)
         return jsonify({"status": "success", "similarity": similarity, "method": verification_method})
     finally:
         conn.close()
@@ -2816,6 +2972,8 @@ def admin_approve_request():
                 _send_leave_stage_email_async(vendor_id, request_id, nxt_st)
             elif nxt_st and nxt_st.get("actor_type") == "parent":
                 _notify_parent_when_current(conn, vendor_id, request_row)
+            elif nxt_st is None:
+                _send_student_leave_approved_email_async(vendor_id, request_id)
         try:
             from services.evolution_whatsapp_service import notify_leave_event_async
             notify_leave_event_async(vendor_id, request_id, action)

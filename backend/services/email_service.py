@@ -76,7 +76,10 @@ def send_email(subject, text_body, recipient, attachments=None, html_body=None, 
                 features_str = str(row[0] or "")
                 # Parent face-reset approval is part of the parent/leave security
                 # workflow, even when general email alerts are not enabled.
-                is_leave_alert = (email_type == "leave_stage_notification")
+                is_leave_alert = email_type in {
+                    "leave_stage_notification",
+                    "leave_completion_notification",
+                }
                 is_parent_face_reset = (email_type == "parent_face_reset")
                 has_perm = (
                     "email_notifications" in features_str
