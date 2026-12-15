@@ -1516,10 +1516,6 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
     }
 
     private void sendStreamFrame(Bitmap originalBitmap) {
-        if (webrtcManager != null) {
-            webrtcManager.onNewFrame(originalBitmap);
-        }
-
         // --- Restored: Direct upload for Dashboard visibility ---
         // Resize for speed (e.g., 320px width)
         int width = 320;
@@ -1598,6 +1594,9 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
             // --- Streaming Logic ---
             long currentTime = System.currentTimeMillis();
+            if (webrtcManager != null) {
+                webrtcManager.onNewFrame(finalProcessed);
+            }
             if (currentTime - lastStreamTime > 1000) { // 1 FPS
                 lastStreamTime = currentTime;
                 sendStreamFrame(finalProcessed);

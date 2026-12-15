@@ -520,11 +520,12 @@ export default function PrivacyPolicy() {
                   <li>Capturing a clear reference face photo during employee/student enrollment.</li>
                   <li>Scanning faces during live check-in and check-out attendance verification.</li>
                   <li>Real-time anti-spoofing and liveness analysis.</li>
+                  <li>Providing a short, administrator-requested live view of an active attendance terminal.</li>
                 </ul>
                 <div className="rounded-xl bg-amber-50/80 p-3.5 border border-amber-200 text-xs text-amber-950 font-medium flex items-start gap-2">
                   <Info size={16} className="text-amber-700 flex-shrink-0 mt-0.5" />
                   <span>
-                    <strong>Important Notice:</strong> Camera access is active only while the camera preview or attendance scanning interface is visible on screen. TapInX does not perform covert, background, or general surveillance video recording.
+                    <strong>Important Notice:</strong> Camera access is active only while the camera preview or attendance scanning interface is visible on screen. An authorised live view displays a persistent notification on the device, ends automatically, and is audit logged. TapInX does not perform covert background recording.
                   </span>
                 </div>
               </div>

@@ -172,3 +172,52 @@ def list_active_devices():
     return jsonify({"devices": active_list})
 
 
+@streaming_bp.route("/stream/live-sessions", methods=["GET"])
+@vendor_required
+@require_feature("cameras", "live_attendance")
+def list_live_feed_sessions():
+    """Return a tenant-scoped audit trail; never exposes signalling payloads."""
+    from app import get_db_connection
+
+    if g.user_role not in {
+        "super_admin", "vendor", "vendor_admin", "admin", "owner", "rector", "hod"
+    }:
+        return jsonify({"error": "Live-feed permission required"}), 403
+    vendor_id = request.vendor_id
+    if g.user_role == "super_admin":
+        try:
+            vendor_id = int(request.args.get("vendor_id"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "A valid vendor_id is required"}), 400
+    try:
+        limit = max(1, min(int(request.args.get("limit", 50)), 100))
+    except (TypeError, ValueError):
+        limit = 50
+    conn = get_db_connection()
+    try:
+        c = conn.cursor()
+        c.execute(
+            """SELECT id, device_id, viewer_username, viewer_role, status,
+                      requested_at, accepted_at, connected_at, ended_at,
+                      expires_at, end_reason, connection_type
+                 FROM live_feed_sessions
+                WHERE vendor_id = ?
+                ORDER BY requested_at DESC
+                LIMIT ?""",
+            (vendor_id, limit),
+        )
+        rows = c.fetchall()
+        columns = [item[0] for item in c.description]
+        sessions = []
+        for row in rows:
+            item = dict(row) if hasattr(row, "keys") else dict(zip(columns, row))
+            for key in ("requested_at", "accepted_at", "connected_at", "ended_at", "expires_at"):
+                value = item.get(key)
+                if value is not None and hasattr(value, "isoformat"):
+                    item[key] = value.isoformat()
+            sessions.append(item)
+        return jsonify({"sessions": sessions})
+    finally:
+        conn.close()
+
+
