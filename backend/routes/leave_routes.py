@@ -37,6 +37,11 @@ from services.staff_navigation_service import (
 from services.attendance_query_service import build_operational_date_filter, resolve_operational_date
 from services.attendance_shift_service import load_person_shift_policy
 from services.manual_attendance_action_service import normalize_manual_action
+from services.leave_time_validation import (
+    parse_leave_date,
+    resolve_leave_timezone,
+    validate_leave_start_time,
+)
 from storage import compact_image_data_url, presigned_url_for_key
 from utils import get_db_connection, log_audit, parse_db_datetime, require_feature
 from middleware.handlers import get_client_ip, rate_limit
@@ -1292,13 +1297,27 @@ def create_leave_request():
     if not all([student_id, leave_type, reason, start_date, end_date]):
         return jsonify({"error": "Missing required fields"}), 400
 
-    if start_date > end_date:
+    try:
+        parsed_start_date = parse_leave_date(start_date, "Start date")
+        parsed_end_date = parse_leave_date(end_date, "End date")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    if parsed_start_date > parsed_end_date:
         return jsonify({"error": "Start date cannot be after end date"}), 400
         
     conn = get_db_connection()
     c = conn.cursor()
     try:
         is_pg = getattr(conn, "_is_pg", False)
+        try:
+            validate_leave_start_time(
+                parsed_start_date,
+                start_time,
+                resolve_leave_timezone(c, vendor_id),
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc), "error_code": "LEAVE_START_TIME_PASSED"}), 400
         import logging
         logger = logging.getLogger(__name__)
         logger.info(f"Creating leave request for student_id={student_id}, vendor_id={vendor_id}")
@@ -1568,13 +1587,27 @@ def update_leave_request(request_id):
     if not all([new_leave_type, new_reason, new_start_date, new_end_date]):
         return jsonify({"error": "Missing required fields"}), 400
 
-    if new_start_date > new_end_date:
+    try:
+        parsed_start_date = parse_leave_date(new_start_date, "Start date")
+        parsed_end_date = parse_leave_date(new_end_date, "End date")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    if parsed_start_date > parsed_end_date:
         return jsonify({"error": "Start date cannot be after end date"}), 400
 
     conn = get_db_connection()
     c = conn.cursor()
     try:
         is_pg = getattr(conn, "_is_pg", False)
+        try:
+            validate_leave_start_time(
+                parsed_start_date,
+                new_start_time,
+                resolve_leave_timezone(c, vendor_id),
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc), "error_code": "LEAVE_START_TIME_PASSED"}), 400
 
         # 1. Fetch existing request
         if is_pg:

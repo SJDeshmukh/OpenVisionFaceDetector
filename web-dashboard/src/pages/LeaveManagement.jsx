@@ -30,6 +30,33 @@ import { getBusinessTerminology, usesStudentRecords, isHostelVertical } from '..
 import PageLoader from '../components/PageLoader';
 import { confirmDialog } from '../lib/dialogService';
 
+const localDateValue = (value = new Date()) => {
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, '0');
+  const day = String(value.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const nextAvailableTime = () => {
+  const value = new Date();
+  value.setSeconds(0, 0);
+  value.setMinutes(value.getMinutes() + 1);
+  // No same-day minute remains after 23:59; submit validation gives the user
+  // the clearer instruction to select a future date.
+  return localDateValue(value) === localDateValue()
+    ? `${String(value.getHours()).padStart(2, '0')}:${String(value.getMinutes()).padStart(2, '0')}`
+    : '23:59';
+};
+
+const isSameDayStartTimeInvalid = (startDate, startTime) => {
+  if (!startDate || !startTime || startDate !== localDateValue()) return false;
+  const [hours, minutes] = startTime.split(':').map(Number);
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes)) return true;
+  const requested = new Date();
+  requested.setHours(hours, minutes, 0, 0);
+  return requested <= new Date();
+};
+
 const LeaveManagement = () => {
   const { user, staffSession, loginAsStaff, logoutStaff } = useAuth();
   const terminology = getBusinessTerminology(user?.vertical);
@@ -100,6 +127,15 @@ const LeaveManagement = () => {
     if (!editingLeave) return;
     if (editFormData.start_date && editFormData.end_date && editFormData.start_date > editFormData.end_date) {
       alert("Error: Start date cannot be after end date.");
+      return;
+    }
+    if (isSameDayStartTimeInvalid(editFormData.start_date, editFormData.start_time)) {
+      showToast({
+        type: 'error',
+        title: 'Choose a Later Start Time',
+        message: 'For a leave starting today, choose a start time later than the current time.',
+        duration: 5000,
+      });
       return;
     }
     setEditSubmitting(true);
@@ -360,6 +396,15 @@ const LeaveManagement = () => {
         title: 'Invalid Date Range',
         message: 'Start date cannot be after end date.',
         duration: 4000,
+      });
+      return;
+    }
+    if (isSameDayStartTimeInvalid(formData.start_date, formData.start_time)) {
+      showToast({
+        type: 'error',
+        title: 'Choose a Later Start Time',
+        message: 'For a leave starting today, choose a start time later than the current time.',
+        duration: 5000,
       });
       return;
     }
@@ -1008,9 +1053,11 @@ const LeaveManagement = () => {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">{isStudentFlow ? "Reporting Time (Start)" : "Start Time (Optional)"}</label>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">{isStudentFlow ? "Reporting Time (Start)" : "Start Time"}</label>
                     <input
                       type="time"
+                      required
+                      min={formData.start_date === localDateValue() ? nextAvailableTime() : undefined}
                       className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500"
                       value={formData.start_time}
                       onChange={(e) => setFormData({...formData, start_time: e.target.value})}
@@ -1565,6 +1612,8 @@ const LeaveManagement = () => {
                   <label className="block text-xs font-bold text-slate-600 uppercase mb-1.5">Out Time</label>
                   <input
                     type="time"
+                    required
+                    min={editFormData.start_date === localDateValue() ? nextAvailableTime() : undefined}
                     value={editFormData.start_time}
                     onChange={(e) => setEditFormData({ ...editFormData, start_time: e.target.value })}
                     className="w-full p-2.5 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-sm"
