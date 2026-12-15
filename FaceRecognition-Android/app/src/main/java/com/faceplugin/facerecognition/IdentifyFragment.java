@@ -939,8 +939,9 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                 finalPersonId, localUid, name, timestamp, optimisticStatus, retryImageJpeg, false, explicitStatus);
         final boolean optimisticActionStillCurrent = !explicitStatus
                 || isCurrentManualAction(requestedStatus, manualActionRevisionAtDispatch);
+        final boolean waitForHostelServerGreeting = isHostelBusinessSelected();
         final boolean optimisticFeedbackShown = pendingQueueId > 0
-                && triggerUiEffects && optimisticActionStillCurrent;
+                && triggerUiEffects && optimisticActionStillCurrent && !waitForHostelServerGreeting;
         if (optimisticFeedbackShown) {
             appearanceTracker.mark(eventTrackKey, optimisticStatus, System.currentTimeMillis());
             enqueueAttendanceFeedback(name, optimisticStatus, false);
@@ -983,7 +984,10 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                         // again only when the server reconciles it to a different
                         // status, or when local feedback could not be shown.
                         if (triggerUiEffects && serverResultNeedsFeedback) {
-                            enqueueAttendanceFeedback(name, status, false);
+                            String voiceEvent = greeting.getVoiceEvent();
+                            String confirmedMessage = voiceEvent != null && !voiceEvent.trim().isEmpty()
+                                    ? greeting.getText() : null;
+                            enqueueAttendanceFeedback(name, status, false, confirmedMessage);
                         }
                     } else if (Boolean.FALSE.equals(greeting.getAccepted()) && isFinalAttendanceRejection(greeting.getReason())) {
                         try {
@@ -1145,11 +1149,17 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
             speakAlreadyMarked(feedback.name, feedback.status);
         } else {
             playAttendanceSound(feedback.status);
-            speakAttendanceGreeting(feedback.name, feedback.status);
+            if (feedback.message != null && !feedback.message.trim().isEmpty()) {
+                speakAttendanceMessage(feedback.message);
+            } else {
+                speakAttendanceGreeting(feedback.name, feedback.status);
+            }
             showStatusOverlay(feedback.status);
             showAttendanceToast(feedback.name, feedback.status);
             if (statusText != null) {
-                statusText.setText(feedback.name + " " + friendlyAttendanceStatus(feedback.status));
+                statusText.setText(feedback.message != null && !feedback.message.trim().isEmpty()
+                        ? feedback.message
+                        : feedback.name + " " + friendlyAttendanceStatus(feedback.status));
             }
         }
 
@@ -1242,6 +1252,20 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
             String greeting = AttendanceVoiceMessage.success(name, status);
             tts.speak(greeting, TextToSpeech.QUEUE_FLUSH, null, "attendance_greeting");
         } catch (Exception ignored) {}
+    }
+
+    private boolean isHostelBusinessSelected() {
+        try {
+            android.content.SharedPreferences prefs = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+            String value = prefs.getString("selected_business_type_code", null);
+            if (value == null || value.trim().isEmpty()) {
+                value = prefs.getString("selected_business_type", "");
+            }
+            String normalized = value == null ? "" : value.trim().toLowerCase(Locale.US);
+            return normalized.contains("hostel") || normalized.contains("residential");
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private void announceAttendanceSavedOffline(List<String> names, List<String> statuses) {

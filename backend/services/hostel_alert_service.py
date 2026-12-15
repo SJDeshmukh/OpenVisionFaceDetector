@@ -7,6 +7,11 @@ import logging
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from services.student_lifecycle_service import is_active_hostel_resident
+from services.hostel_leave_voice_service import (
+    DEFAULT_DEPARTURE_VOICE,
+    DEFAULT_RETURN_VOICE,
+    validate_voice_template,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -35,7 +40,6 @@ DEFAULT_LEAVE_RETURN_TEMPLATE = (
     "from *{leave_type}* at *{arrival_time}* on *{date}*.\n\n"
     "_TapInX Hostel Safety Monitoring._"
 )
-
 PARENT_NOTIFICATION_EVENTS = (
     "leave_request",
     "leave_cancellation",
@@ -71,6 +75,10 @@ def ensure_tables(conn):
             leave_checkout_template TEXT,
             leave_return_alert_enabled INTEGER NOT NULL DEFAULT 1,
             leave_return_template TEXT,
+            leave_checkout_voice_enabled INTEGER NOT NULL DEFAULT 1,
+            leave_checkout_voice_template TEXT NOT NULL DEFAULT 'Safe journey, {{student_name}}.',
+            leave_return_voice_enabled INTEGER NOT NULL DEFAULT 1,
+            leave_return_voice_template TEXT NOT NULL DEFAULT 'Welcome back, {{student_name}}.',
             parent_leave_request_template TEXT,
             parent_leave_cancellation_template TEXT,
             parent_face_reset_requested_template TEXT,
@@ -125,6 +133,10 @@ def ensure_tables(conn):
             ALTER TABLE hostel_alert_settings
             ADD COLUMN IF NOT EXISTS leave_return_template TEXT
         """)
+        c.execute("ALTER TABLE hostel_alert_settings ADD COLUMN IF NOT EXISTS leave_checkout_voice_enabled INTEGER NOT NULL DEFAULT 1")
+        c.execute("ALTER TABLE hostel_alert_settings ADD COLUMN IF NOT EXISTS leave_checkout_voice_template TEXT NOT NULL DEFAULT 'Safe journey, {student_name}.'")
+        c.execute("ALTER TABLE hostel_alert_settings ADD COLUMN IF NOT EXISTS leave_return_voice_enabled INTEGER NOT NULL DEFAULT 1")
+        c.execute("ALTER TABLE hostel_alert_settings ADD COLUMN IF NOT EXISTS leave_return_voice_template TEXT NOT NULL DEFAULT 'Welcome back, {student_name}.'")
         c.execute("""
             ALTER TABLE hostel_alert_settings
             ADD COLUMN IF NOT EXISTS parent_leave_request_template TEXT
@@ -190,6 +202,14 @@ def ensure_tables(conn):
                 ALTER TABLE hostel_alert_settings
                 ADD COLUMN leave_return_template TEXT
             """)
+        for column, definition in (
+            ("leave_checkout_voice_enabled", "INTEGER NOT NULL DEFAULT 1"),
+            ("leave_checkout_voice_template", "TEXT NOT NULL DEFAULT 'Safe journey, {student_name}.'"),
+            ("leave_return_voice_enabled", "INTEGER NOT NULL DEFAULT 1"),
+            ("leave_return_voice_template", "TEXT NOT NULL DEFAULT 'Welcome back, {student_name}.'"),
+        ):
+            if column not in columns:
+                c.execute(f"ALTER TABLE hostel_alert_settings ADD COLUMN {column} {definition}")
         for column in (
             "parent_leave_request_template",
             "parent_leave_cancellation_template",
@@ -379,6 +399,10 @@ def validate_settings(data):
         "leave_checkout_template": str(payload.get("leave_checkout_template") or "").strip() or None,
         "leave_return_alert_enabled": 1 if payload.get("leave_return_alert_enabled", True) else 0,
         "leave_return_template": str(payload.get("leave_return_template") or "").strip() or None,
+        "leave_checkout_voice_enabled": 1 if payload.get("leave_checkout_voice_enabled", True) else 0,
+        "leave_checkout_voice_template": validate_voice_template(payload.get("leave_checkout_voice_template"), DEFAULT_DEPARTURE_VOICE),
+        "leave_return_voice_enabled": 1 if payload.get("leave_return_voice_enabled", True) else 0,
+        "leave_return_voice_template": validate_voice_template(payload.get("leave_return_voice_template"), DEFAULT_RETURN_VOICE),
         "parent_leave_request_template": message_template("parent_leave_request_template"),
         "parent_leave_cancellation_template": message_template("parent_leave_cancellation_template"),
         "parent_face_reset_requested_template": message_template("parent_face_reset_requested_template"),
@@ -461,12 +485,14 @@ def save_settings(vendor_id, data, connection_factory=None):
                  student_template, parent_template, owner_summary_enabled,
                  leave_checkout_alert_enabled, leave_checkout_gender_filter, leave_checkout_template,
                  leave_return_alert_enabled, leave_return_template,
+                 leave_checkout_voice_enabled, leave_checkout_voice_template,
+                 leave_return_voice_enabled, leave_return_voice_template,
                  parent_leave_request_template, parent_leave_cancellation_template,
                  parent_face_reset_requested_template, parent_face_reset_approved_template,
                  parent_face_reset_rejected_template, parent_face_registration_template,
                  parent_message_enabled, parent_message_templates_i18n,
                  schedule_revision, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
             ON CONFLICT (vendor_id) DO UPDATE SET
                 schedule_revision = CASE WHEN
                     hostel_alert_settings.enabled <> EXCLUDED.enabled OR
@@ -489,6 +515,10 @@ def save_settings(vendor_id, data, connection_factory=None):
                 leave_checkout_template = EXCLUDED.leave_checkout_template,
                 leave_return_alert_enabled = EXCLUDED.leave_return_alert_enabled,
                 leave_return_template = EXCLUDED.leave_return_template,
+                leave_checkout_voice_enabled = EXCLUDED.leave_checkout_voice_enabled,
+                leave_checkout_voice_template = EXCLUDED.leave_checkout_voice_template,
+                leave_return_voice_enabled = EXCLUDED.leave_return_voice_enabled,
+                leave_return_voice_template = EXCLUDED.leave_return_voice_template,
                 parent_leave_request_template = EXCLUDED.parent_leave_request_template,
                 parent_leave_cancellation_template = EXCLUDED.parent_leave_cancellation_template,
                 parent_face_reset_requested_template = EXCLUDED.parent_face_reset_requested_template,
@@ -508,6 +538,10 @@ def save_settings(vendor_id, data, connection_factory=None):
             normalized["leave_checkout_template"],
             normalized["leave_return_alert_enabled"],
             normalized["leave_return_template"],
+            normalized["leave_checkout_voice_enabled"],
+            normalized["leave_checkout_voice_template"],
+            normalized["leave_return_voice_enabled"],
+            normalized["leave_return_voice_template"],
             normalized["parent_leave_request_template"],
             normalized["parent_leave_cancellation_template"],
             normalized["parent_face_reset_requested_template"],

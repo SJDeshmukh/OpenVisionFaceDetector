@@ -15,6 +15,8 @@ public class GreetingResponse {
     private boolean duplicate;
     @com.google.gson.annotations.SerializedName("event_id")
     private String eventId;
+    @com.google.gson.annotations.SerializedName("voice_event")
+    private String voiceEvent;
 
     public boolean isSpeak() {
         return speak;
@@ -80,6 +82,8 @@ public class GreetingResponse {
     public void setDuplicate(boolean duplicate) { this.duplicate = duplicate; }
     public String getEventId() { return eventId; }
     public void setEventId(String eventId) { this.eventId = eventId; }
+    public String getVoiceEvent() { return voiceEvent; }
+    public void setVoiceEvent(String voiceEvent) { this.voiceEvent = voiceEvent; }
 
     @com.google.gson.annotations.SerializedName("person_id")
     private Object personId;

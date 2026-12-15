@@ -38,6 +38,7 @@ from services.manual_attendance_action_service import (
     validate_manual_action,
 )
 from services.leave_return_service import complete_leave_on_hostel_entry
+from services.hostel_leave_voice_service import resolve_hostel_leave_voice
 from services.attendance_action_mode_service import resolve_action_mode_at
 from services.attendance_shift_service import (
     choose_shift_policy,
@@ -1245,6 +1246,17 @@ def person_event(valid_data: PersonEventSchema):
                 parse_db_datetime(event_timestamp),
                 new_status,
             )
+            leave_voice_event, leave_voice_text = resolve_hostel_leave_voice(
+                c,
+                vendor_id_to_check,
+                person_id,
+                name,
+                parse_db_datetime(event_timestamp),
+                new_status,
+                completed_leave_id,
+            )
+        else:
+            leave_voice_event, leave_voice_text = None, None
         conn.commit()
         if vendor_id_to_check: cache_delete_vendor_prefix(vendor_id_to_check)
         if vendor_id_to_check and socketio:
@@ -1328,7 +1340,8 @@ def person_event(valid_data: PersonEventSchema):
         conn.close()
         return jsonify({
             "speak": True,
-            "text": f"{name}: {new_status.title()}",
+            "text": leave_voice_text or f"{name}: {new_status.title()}",
+            "voice_event": leave_voice_event,
             "status": new_status,
             "timestamp": event_timestamp,
             "latest_status": latest_status,

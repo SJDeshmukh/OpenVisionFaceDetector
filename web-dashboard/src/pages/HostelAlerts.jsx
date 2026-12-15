@@ -11,6 +11,8 @@ const DEFAULT_STUDENT_TEMPLATE = '⚠️ *Hostel Entry Reminder*\n\nHello {stude
 const DEFAULT_PARENT_TEMPLATE = '⚠️ *Hostel Attendance Alert*\n\nDear Parent/Guardian, {student_name} has not recorded hostel entry as of {current_time} on {date}. Please contact the student or hostel administrator.';
 const DEFAULT_LEAVE_CHECKOUT_TEMPLATE = '🚪 *Hostel Departure Notification*\n\nDear Parent/Guardian, your ward *{student_name}* has checked out (departed) from the hostel on approved *{leave_type}* at *{exit_time}* on *{date}*.\n\nReason: {reason}\nExpected Return: {expected_return}\n\n_TapInX Hostel Safety Monitoring._';
 const DEFAULT_LEAVE_RETURN_TEMPLATE = '🏡 *Hostel Arrival Notification*\n\nDear Parent/Guardian, your ward *{student_name}* has safely arrived and checked in back at the hostel from *{leave_type}* at *{arrival_time}* on *{date}*.\n\n_TapInX Hostel Safety Monitoring._';
+const DEFAULT_LEAVE_CHECKOUT_VOICE = 'Safe journey, {student_name}.';
+const DEFAULT_LEAVE_RETURN_VOICE = 'Welcome back, {student_name}.';
 const DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE = '📣 *New Leave Request Raised*\n\nDear Parent/Guardian,\nYour ward *{student_name}* has submitted a leave request.\n\n🆔 *Request:* #{request_id}\n📝 *Type:* {leave_type}\n📅 *Dates:* {start_date} to {end_date}\n🕒 *Time:* {start_time} to {end_time}\n📄 *Reason:* {reason}\n\nOpen TapInX to review the request, follow its approval status, and approve it when it reaches the parent stage:\n{parent_portal_link}\n\nSign in using the student\'s email address and your registered mobile number.\n\n_TapInX Attendance & Leave Portal · Powered by OpenVisionX_';
 const DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE = '🚫 *Leave Cancellation Requested*\n\nDear Parent/Guardian,\nYour ward *{student_name}* has requested to cancel a leave.\n\n🆔 *Request:* #{request_id}\n📝 *Original Leave:* {leave_type}\n📅 *Dates:* {start_date} to {end_date}\n📄 *Cancellation Reason:* {cancellation_reason}\n\nOpen TapInX to review and approve or reject this cancellation request:\n{parent_portal_link}\n\nSign in using the student\'s email address and your registered mobile number.\n\n_TapInX Attendance & Leave Portal · Powered by OpenVisionX_';
 const DEFAULT_PARENT_FACE_RESET_REQUESTED_TEMPLATE = '🔐 *Parent Face Reset Requested*\n\nWe received your request to replace the registered parent face. The current face remains active until the rector reviews it.\n\n*Linked student:* {student_name}\n*Student ID:* {student_id}\n\n_{organization} · Parent Security_';
@@ -67,6 +69,10 @@ const defaults = {
   leave_checkout_template: DEFAULT_LEAVE_CHECKOUT_TEMPLATE,
   leave_return_alert_enabled: 1,
   leave_return_template: DEFAULT_LEAVE_RETURN_TEMPLATE,
+  leave_checkout_voice_enabled: 1,
+  leave_checkout_voice_template: DEFAULT_LEAVE_CHECKOUT_VOICE,
+  leave_return_voice_enabled: 1,
+  leave_return_voice_template: DEFAULT_LEAVE_RETURN_VOICE,
   parent_leave_request_template: DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE,
   parent_leave_cancellation_template: DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE,
   parent_face_reset_requested_template: DEFAULT_PARENT_FACE_RESET_REQUESTED_TEMPLATE,
@@ -89,6 +95,10 @@ const normalizeSettings = (value = {}) => ({
   leave_checkout_template: value.leave_checkout_template || DEFAULT_LEAVE_CHECKOUT_TEMPLATE,
   leave_return_alert_enabled: value.leave_return_alert_enabled === undefined || value.leave_return_alert_enabled ? 1 : 0,
   leave_return_template: value.leave_return_template || DEFAULT_LEAVE_RETURN_TEMPLATE,
+  leave_checkout_voice_enabled: value.leave_checkout_voice_enabled === undefined || value.leave_checkout_voice_enabled ? 1 : 0,
+  leave_checkout_voice_template: value.leave_checkout_voice_template || DEFAULT_LEAVE_CHECKOUT_VOICE,
+  leave_return_voice_enabled: value.leave_return_voice_enabled === undefined || value.leave_return_voice_enabled ? 1 : 0,
+  leave_return_voice_template: value.leave_return_voice_template || DEFAULT_LEAVE_RETURN_VOICE,
   parent_leave_request_template: value.parent_leave_request_template || DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE,
   parent_leave_cancellation_template: value.parent_leave_cancellation_template || DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE,
   parent_face_reset_requested_template: value.parent_face_reset_requested_template || DEFAULT_PARENT_FACE_RESET_REQUESTED_TEMPLATE,
@@ -410,6 +420,8 @@ export default function HostelAlerts() {
         owner_summary_enabled: Boolean(settings.owner_summary_enabled),
         leave_checkout_alert_enabled: Boolean(settings.leave_checkout_alert_enabled),
         leave_return_alert_enabled: Boolean(settings.leave_return_alert_enabled),
+        leave_checkout_voice_enabled: Boolean(settings.leave_checkout_voice_enabled),
+        leave_return_voice_enabled: Boolean(settings.leave_return_voice_enabled),
         escalation_minutes: Number(settings.escalation_minutes),
       });
       const normalized = normalizeSettings(response.data?.settings);
@@ -595,6 +607,39 @@ export default function HostelAlerts() {
             onChange={(value) => update('leave_return_alert_enabled', value ? 1 : 0)}
             label="Leave return notifications"
           />
+        </div>
+      </section>
+
+      {/* Mobile kiosk leave greetings */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:p-6">
+        <div>
+          <h2 className="font-bold text-slate-900">Mobile leave greetings</h2>
+          <p className="mt-1 text-sm text-slate-500">Short messages spoken only after the server confirms an approved-leave departure or return. Use <code>{'{student_name}'}</code> to include the resident’s name.</p>
+        </div>
+        <div className="mt-5 grid gap-4 md:grid-cols-2">
+          {[
+            { key: 'leave_checkout_voice', title: 'Departure greeting', fallback: DEFAULT_LEAVE_CHECKOUT_VOICE, icon: LogOut },
+            { key: 'leave_return_voice', title: 'Return greeting', fallback: DEFAULT_LEAVE_RETURN_VOICE, icon: LogIn },
+          ].map(({ key, title, fallback, icon: Icon }) => (
+            <div key={key} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="flex items-center gap-2 text-sm font-semibold text-slate-800"><Icon size={17} className="text-indigo-600" /> {title}</span>
+                <Toggle checked={Boolean(settings[`${key}_enabled`])} onChange={(value) => update(`${key}_enabled`, value ? 1 : 0)} label={title} />
+              </div>
+              <input
+                type="text"
+                maxLength={80}
+                disabled={!settings[`${key}_enabled`]}
+                value={settings[`${key}_template`] || ''}
+                onChange={(event) => update(`${key}_template`, event.target.value)}
+                className="mt-3 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-50 disabled:cursor-not-allowed disabled:opacity-60"
+              />
+              <div className="mt-2 flex items-center justify-between gap-3 text-[11px] text-slate-400">
+                <button type="button" onClick={() => update(`${key}_template`, fallback)} className="cursor-pointer font-semibold text-indigo-600 hover:text-indigo-800">Reset default</button>
+                <span>{String(settings[`${key}_template`] || '').length}/80</span>
+              </div>
+            </div>
+          ))}
         </div>
       </section>
 
