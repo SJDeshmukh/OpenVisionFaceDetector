@@ -429,25 +429,6 @@ class ActiveSession(Base):
     last_active = Column(DateTime)
     created_at = Column(DateTime, default=datetime.utcnow)
 
-class LiveFeedSession(Base):
-    """Auditable, short-lived authorization for one viewer and one kiosk."""
-    __tablename__ = 'live_feed_sessions'
-    id = Column(String(36), primary_key=True)
-    vendor_id = Column(Integer, ForeignKey('vendors.id'), nullable=False)
-    device_id = Column(String(255), nullable=False)
-    viewer_username = Column(String(255), nullable=False)
-    viewer_role = Column(String(50), nullable=False)
-    status = Column(String(32), nullable=False, default='requested')
-    requested_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-    accepted_at = Column(DateTime)
-    connected_at = Column(DateTime)
-    ended_at = Column(DateTime)
-    expires_at = Column(DateTime, nullable=False)
-    end_reason = Column(String(255))
-    viewer_ip = Column(String(255))
-    device_ip = Column(String(255))
-    connection_type = Column(String(32))
-
 class Invoice(Base):
     __tablename__ = 'invoices'
     id = Column(Integer, primary_key=True, autoincrement=True)

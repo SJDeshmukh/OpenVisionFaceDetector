@@ -1,7 +1,6 @@
 import { API_URL } from '../config';
 import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { useNavigate } from 'react-router-dom';
 import {
   Plus,
   Wifi,
@@ -16,7 +15,6 @@ import {
 
 const Cameras = () => {
   const { user } = useAuth();
-  const navigate = useNavigate();
   const [cameras, setCameras] = useState([]);
   const [liveImages, setLiveImages] = useState({});
   const camerasRef = useRef([]);
@@ -118,7 +116,7 @@ const Cameras = () => {
 
                   <div className="absolute top-3 left-3 bg-black/60 px-2 py-1 rounded text-xs text-white font-mono flex items-center">
                     <div className="w-2 h-2 bg-red-500 rounded-full mr-2 animate-pulse"></div>
-                    PREVIEW
+                    REC
                   </div>
                 </div>
               ) : (
@@ -158,7 +156,7 @@ const Cameras = () => {
               </div>
 
               <div className="flex space-x-2 border-t border-slate-100 pt-4">
-                <button onClick={() => navigate(`/live-attendance?device=${encodeURIComponent(cam.device_id)}`)} className="flex-1 py-2 bg-slate-50 text-slate-600 rounded-lg text-sm font-medium hover:bg-slate-100 transition-colors">
+                <button className="flex-1 py-2 bg-slate-50 text-slate-600 rounded-lg text-sm font-medium hover:bg-slate-100 transition-colors">
                   View Feed
                 </button>
                 <button className="p-2 text-slate-400 hover:text-blue-600 transition-colors rounded-lg hover:bg-slate-50">

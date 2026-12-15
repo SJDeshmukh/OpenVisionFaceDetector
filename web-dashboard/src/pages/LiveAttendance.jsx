@@ -1,10 +1,9 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
 import { getBusinessTerminology } from '../lib/businessTerminology';
 import { useSocket } from '../context/SocketContext';
-import { useSearchParams } from 'react-router-dom';
 import { 
   Video, 
   User, 
@@ -18,8 +17,6 @@ import {
 
 const LiveAttendance = () => {
   const { user } = useAuth();
-  const { socket } = useSocket();
-  const [searchParams] = useSearchParams();
   const terminology = getBusinessTerminology(user?.vertical);
   const [liveImage, setLiveImage] = useState(null);
   const [logs, setLogs] = useState([]);
@@ -33,110 +30,6 @@ const LiveAttendance = () => {
   const publishVideoRef = useRef(null);
   const publishCanvasRef = useRef(null);
   const lastFrameTimeRef = useRef(0);
-  const remoteVideoRef = useRef(null);
-  const peerConnectionRef = useRef(null);
-  const liveSessionRef = useRef(null);
-  const pendingIceCandidatesRef = useRef([]);
-  const liveRequestTimerRef = useRef(null);
-  const [liveFeedStatus, setLiveFeedStatus] = useState('idle');
-  const [liveFeedError, setLiveFeedError] = useState('');
-
-  const closeViewerPeer = useCallback(() => {
-    const peer = peerConnectionRef.current;
-    peerConnectionRef.current = null;
-    pendingIceCandidatesRef.current = [];
-    if (peer) {
-      peer.ontrack = null;
-      peer.onicecandidate = null;
-      peer.onconnectionstatechange = null;
-      try { peer.close(); } catch (_) {}
-    }
-    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
-  }, []);
-
-  const stopLiveFeed = useCallback((reason = 'viewer_stopped', notifyServer = true) => {
-    if (liveRequestTimerRef.current) {
-      clearTimeout(liveRequestTimerRef.current);
-      liveRequestTimerRef.current = null;
-    }
-    const sessionId = liveSessionRef.current;
-    if (notifyServer && sessionId && socket?.connected) {
-      socket.emit('live_feed_stop', { session_id: sessionId, reason });
-    }
-    liveSessionRef.current = null;
-    closeViewerPeer();
-    setLiveFeedStatus('idle');
-  }, [socket, closeViewerPeer]);
-
-  const createViewerPeer = useCallback(async (sessionId, iceServers) => {
-    closeViewerPeer();
-    const peer = new RTCPeerConnection({
-      iceServers: Array.isArray(iceServers) && iceServers.length
-        ? iceServers
-        : [{ urls: 'stun:stun.l.google.com:19302' }]
-    });
-    peerConnectionRef.current = peer;
-    peer.addTransceiver('video', { direction: 'recvonly' });
-    peer.ontrack = (event) => {
-      const [stream] = event.streams;
-      if (remoteVideoRef.current && stream) {
-        remoteVideoRef.current.srcObject = stream;
-        remoteVideoRef.current.play().catch(() => {});
-      }
-    };
-    peer.onicecandidate = (event) => {
-      if (!event.candidate || liveSessionRef.current !== sessionId) return;
-      socket?.emit('live_feed_signal', {
-        session_id: sessionId,
-        type: 'candidate',
-        signal: event.candidate.toJSON()
-      });
-    };
-    peer.onconnectionstatechange = () => {
-      if (liveSessionRef.current !== sessionId) return;
-      if (peer.connectionState === 'connected') setLiveFeedStatus('live');
-      if (['failed', 'closed'].includes(peer.connectionState)) {
-        setLiveFeedError('The live connection ended. Please try again.');
-        stopLiveFeed('connection_failed');
-      }
-      if (peer.connectionState === 'disconnected') setLiveFeedStatus('reconnecting');
-    };
-    const offer = await peer.createOffer();
-    await peer.setLocalDescription(offer);
-    socket?.emit('live_feed_signal', {
-      session_id: sessionId,
-      type: 'offer',
-      signal: { type: offer.type, sdp: offer.sdp }
-    });
-    setLiveFeedStatus('connecting');
-  }, [socket, closeViewerPeer, stopLiveFeed]);
-
-  const startLiveFeed = useCallback(() => {
-    if (!socket?.connected || !selectedDeviceId || liveSessionRef.current) return;
-    setLiveFeedError('');
-    setLiveFeedStatus('requesting');
-    socket.timeout(10000).emit('live_feed_request', {
-      vendor_id: user?.vendor_id,
-      device_id: selectedDeviceId
-    }, (timeoutError, response, statusCode) => {
-      if (timeoutError) {
-        setLiveFeedStatus('idle');
-        setLiveFeedError('The device did not respond. Confirm that it is online and try again.');
-        return;
-      }
-      if (!response || response.error || (statusCode && statusCode >= 400)) {
-        setLiveFeedStatus('idle');
-        setLiveFeedError(response?.error || 'The live feed could not be started.');
-        return;
-      }
-      liveSessionRef.current = response.session_id;
-      setLiveFeedStatus('waiting_for_device');
-      liveRequestTimerRef.current = setTimeout(() => {
-        setLiveFeedError('The attendance device is online but did not accept the live request.');
-        stopLiveFeed('device_response_timeout');
-      }, 15000);
-    });
-  }, [socket, selectedDeviceId, user?.vendor_id, stopLiveFeed]);
 
   // Clock
   useEffect(() => {
@@ -257,6 +150,7 @@ const LiveAttendance = () => {
   }, []);
 
 // Poll Logs + Socket push
+const { socket } = useSocket();
 useEffect(() => {
   if (!user || !socket) return;
   const handleFrameUpdate = (ev) => {
@@ -278,74 +172,6 @@ useEffect(() => {
     socket.off('frame_update', handleFrameUpdate);
   };
 }, [user, socket]);
-
-  useEffect(() => {
-    if (!socket) return;
-    const handleStatus = async (event) => {
-      if (!event || event.session_id !== liveSessionRef.current) return;
-      if (event.status === 'accepted') {
-        if (liveRequestTimerRef.current) {
-          clearTimeout(liveRequestTimerRef.current);
-          liveRequestTimerRef.current = null;
-        }
-        try {
-          await createViewerPeer(event.session_id, event.ice_servers);
-        } catch (_) {
-          setLiveFeedError('A secure video connection could not be created.');
-          stopLiveFeed('viewer_setup_failed');
-        }
-      } else if (event.status === 'live') {
-        setLiveFeedStatus('live');
-      } else if (event.status === 'connecting') {
-        setLiveFeedStatus('connecting');
-      } else if (['ended', 'rejected', 'failed'].includes(event.status)) {
-        if (event.status !== 'ended' || event.reason !== 'viewer_stopped') {
-          setLiveFeedError(event.reason === 'device_busy'
-            ? 'This device is already being viewed.'
-            : 'The live feed has ended.');
-        }
-        stopLiveFeed(event.reason || event.status, false);
-      }
-    };
-    const handleSignal = async (event) => {
-      if (!event || event.session_id !== liveSessionRef.current || event.sender !== 'device') return;
-      const peer = peerConnectionRef.current;
-      if (!peer) return;
-      try {
-        if (event.type === 'answer') {
-          await peer.setRemoteDescription(event.signal);
-          const queued = pendingIceCandidatesRef.current.splice(0);
-          for (const candidate of queued) await peer.addIceCandidate(candidate);
-        } else if (event.type === 'candidate') {
-          const candidate = new RTCIceCandidate(event.signal);
-          if (peer.remoteDescription) await peer.addIceCandidate(candidate);
-          else pendingIceCandidatesRef.current.push(candidate);
-        }
-      } catch (_) {
-        setLiveFeedError('The live feed connection could not be completed.');
-        stopLiveFeed('signalling_failed');
-      }
-    };
-    socket.on('live_feed_status', handleStatus);
-    socket.on('live_feed_signal', handleSignal);
-    return () => {
-      socket.off('live_feed_status', handleStatus);
-      socket.off('live_feed_signal', handleSignal);
-    };
-  }, [socket, createViewerPeer, stopLiveFeed]);
-
-  useEffect(() => () => {
-    const sessionId = liveSessionRef.current;
-    if (sessionId && socket?.connected) {
-      socket.emit('live_feed_stop', { session_id: sessionId, reason: 'viewer_left_page' });
-    }
-    liveSessionRef.current = null;
-    closeViewerPeer();
-  }, [socket, closeViewerPeer]);
-
-  useEffect(() => {
-    if (liveSessionRef.current) stopLiveFeed('device_changed');
-  }, [selectedDeviceId]);
 
   const fetchLogs = async () => {
     try {
@@ -373,12 +199,8 @@ useEffect(() => {
       });
       const list = res?.data?.devices || [];
       setDevices(list);
-      if (list.length > 0) {
-        const requestedDevice = searchParams.get('device');
-        const initialDevice = list.some(item => String(item.device_id) === requestedDevice)
-          ? requestedDevice
-          : list[0].device_id;
-        setSelectedDeviceId(current => current || initialDevice);
+      if (!selectedDeviceId && list.length > 0) {
+        setSelectedDeviceId(list[0].device_id);
       }
     } catch (e) {}
   };
@@ -388,7 +210,7 @@ useEffect(() => {
     fetchActiveDevices();
     const t = setInterval(fetchActiveDevices, 5000);
     return () => clearInterval(t);
-  }, [user, searchParams]);
+  }, [user]);
 
   useEffect(() => {
     if (!user || !socket) return;
@@ -445,13 +267,6 @@ useEffect(() => {
               >
                 {isPublishing ? 'Stop Camera' : 'Use This Camera'}
               </button>
-              <button
-                onClick={() => liveFeedStatus === 'idle' ? startLiveFeed() : stopLiveFeed()}
-                disabled={!selectedDeviceId || !socket?.connected}
-                className={`px-3 py-1.5 rounded-lg text-sm font-semibold border disabled:opacity-50 ${liveFeedStatus === 'idle' ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700' : 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'}`}
-              >
-                {liveFeedStatus === 'idle' ? 'Start Live Feed' : 'Stop Live Feed'}
-              </button>
               <div className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium ${isConnected ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
                 {isConnected ? <Wifi size={16} /> : <WifiOff size={16} />}
                 {isConnected ? 'Online' : 'Offline'}
@@ -460,9 +275,7 @@ useEffect(() => {
           </div>
 
           <div className="flex-1 bg-slate-900 rounded-xl overflow-hidden relative group min-h-0">
-             {liveFeedStatus !== 'idle' ? (
-               <video ref={remoteVideoRef} autoPlay playsInline muted className="w-full h-full object-contain" />
-             ) : isConnected && liveImage ? (
+             {isConnected && liveImage ? (
                <img src={liveImage} alt="Live" className="w-full h-full object-contain" />
              ) : (
                <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-600">
@@ -474,17 +287,12 @@ useEffect(() => {
              {/* Overlay Info */}
              <div className="absolute top-4 left-4 bg-black/50 backdrop-blur-md text-white px-3 py-1.5 rounded-lg text-sm font-mono flex items-center gap-2">
                <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse"></div>
-               {liveFeedStatus === 'live' ? 'LIVE' : liveFeedStatus === 'idle' ? 'PREVIEW' : liveFeedStatus.replaceAll('_', ' ').toUpperCase()}
+               LIVE
              </div>
              
              <div className="absolute top-4 right-4 bg-black/50 backdrop-blur-md text-white px-3 py-1.5 rounded-lg text-sm font-mono">
                {currentTime.toLocaleTimeString()}
              </div>
-             {liveFeedError && (
-               <div className="absolute bottom-4 left-4 right-4 rounded-lg border border-red-400/50 bg-red-950/90 px-4 py-3 text-sm text-red-100">
-                 {liveFeedError}
-               </div>
-             )}
           </div>
         </div>
       </div>
