@@ -78,6 +78,6 @@ public class LoginResponse {
     public String getVertical() { return vertical; }
     public Boolean getHasBulkAttendance() { return hasBulkAttendance; }
     public String getFacultyDisplayName() { return facultyDisplayName; }
-    public String getKioskPin() { return (kioskPin != null && !kioskPin.isEmpty()) ? kioskPin : "8888"; }
+    public String getKioskPin() { return kioskPin; }
     public Boolean getIsKiosk() { return isKiosk != null && isKiosk; }
 }

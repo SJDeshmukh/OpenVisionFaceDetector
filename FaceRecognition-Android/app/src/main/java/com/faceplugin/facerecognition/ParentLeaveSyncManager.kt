@@ -20,7 +20,7 @@ object ParentLeaveSyncManager {
     @Suppress("DEPRECATION")
     fun enqueueDecision(context: Context, body: JsonObject) {
         try {
-            val prefs = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+            val prefs = SecurePreferences.get(context)
             val currentRaw = prefs.getString(PREFS_KEY, "[]") ?: "[]"
             val array = try {
                 JsonParser().parse(currentRaw).asJsonArray
@@ -53,7 +53,7 @@ object ParentLeaveSyncManager {
         Thread {
             var syncedCount = 0
             try {
-                val prefs = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+                val prefs = SecurePreferences.get(context)
                 val currentRaw = prefs.getString(PREFS_KEY, "[]") ?: "[]"
                 val array = try {
                     JsonParser().parse(currentRaw).asJsonArray

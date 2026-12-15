@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.util.Base64;
 import com.faceplugin.facerecognition.MyGlobal;
 import com.faceplugin.facerecognition.BuildConfig;
+import com.faceplugin.facerecognition.SecurePreferences;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -58,7 +59,7 @@ public class RetrofitClient {
             // Try to recover token from SharedPreferences if null (e.g. process death)
             if (authToken == null && MyGlobal.context != null) {
                 try {
-                    android.content.SharedPreferences prefs = MyGlobal.context.getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE);
+                    android.content.SharedPreferences prefs = SecurePreferences.get(MyGlobal.context);
                     authToken = prefs.getString("token", null);
                 } catch (Exception ignored) {}
             }
@@ -104,8 +105,7 @@ public class RetrofitClient {
         }
         if (authToken == null && MyGlobal.context != null) {
             try {
-                android.content.SharedPreferences prefs = MyGlobal.context.getSharedPreferences(
-                        "app_prefs", android.content.Context.MODE_PRIVATE);
+                android.content.SharedPreferences prefs = SecurePreferences.get(MyGlobal.context);
                 authToken = prefs.getString("token", null);
             } catch (Exception ignored) {}
         }

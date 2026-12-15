@@ -18,7 +18,7 @@ class FacultyProfileFragment : Fragment() {
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
     ): View {
         val ctx   = requireContext()
-        val prefs = ctx.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(ctx)
         val name  = prefs.getString("faculty_display_name", null) ?: prefs.getString("username", "Faculty")
         val isLight = prefs.getBoolean("theme_light", false)
 
@@ -108,23 +108,23 @@ class FacultyProfileFragment : Fragment() {
 
     private fun applyTheme(light: Boolean) {
         val ctx = requireContext()
-        ctx.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        SecurePreferences.get(ctx)
             .edit().putBoolean("theme_light", light).apply()
         requireActivity().recreate()
     }
 
     private fun resolveTextColor(ctx: Context): Int {
-        val isLight = ctx.getSharedPreferences("app_prefs", Context.MODE_PRIVATE).getBoolean("theme_light", false)
+        val isLight = SecurePreferences.get(ctx).getBoolean("theme_light", false)
         return if (isLight) 0xFF1A1A2E.toInt() else 0xFFFFFFFF.toInt()
     }
 
     private fun resolveSubtextColor(ctx: Context): Int {
-        val isLight = ctx.getSharedPreferences("app_prefs", Context.MODE_PRIVATE).getBoolean("theme_light", false)
+        val isLight = SecurePreferences.get(ctx).getBoolean("theme_light", false)
         return if (isLight) 0xFF4A4A6A.toInt() else 0xCCFFFFFF.toInt()
     }
 
     private fun logout() {
-        val prefs = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(requireContext())
         prefs.edit()
             .remove("token").remove("role").remove("username")
             .remove("faculty_display_name").remove("vendor_id")

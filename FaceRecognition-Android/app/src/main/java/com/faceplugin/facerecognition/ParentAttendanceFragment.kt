@@ -33,7 +33,7 @@ class ParentAttendanceFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
-        val prefs = requireActivity().getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(requireActivity())
         val savedStudentId = prefs.getString("student_id", "") ?: ""
         val savedMobile = prefs.getString("parent_mobile_number", "") ?: ""
         val etDate = root.findViewById<EditText>(R.id.et_date)
@@ -327,7 +327,7 @@ class ParentAttendanceFragment : Fragment() {
                     return
                 }
 
-                val prefs = requireActivity().getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+                val prefs = SecurePreferences.get(requireActivity())
                 val savedMobile = prefs.getString("parent_mobile_number", "") ?: ""
 
                 val resBody = response.body()!!
@@ -410,7 +410,7 @@ class ParentAttendanceFragment : Fragment() {
 
     private fun joinSocket(studentNumber: String) {
         try {
-            val prefs = requireActivity().getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+            val prefs = SecurePreferences.get(requireActivity())
             val serverUrl = prefs.getString("server_url", RetrofitClient.getBaseUrl())
             val token = prefs.getString("token", null) ?: return
             val options = IO.Options()

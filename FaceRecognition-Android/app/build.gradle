@@ -101,6 +101,8 @@ android {
         release {
             minifyEnabled true
             shrinkResources true
+            debuggable false
+            jniDebuggable false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (releaseSigningConfigured) {
                 signingConfig signingConfigs.release
@@ -130,6 +132,8 @@ dependencies {
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     implementation 'androidx.preference:preference:1.2.0'
     implementation 'androidx.preference:preference-ktx:1.2.0'
+    // Keystore-backed encryption for credentials, tokens, kiosk settings and cached sessions.
+    implementation 'androidx.security:security-crypto:1.1.0'
     implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
 
     // Current stable CameraX release with Android 16 and 16 KB page-size support.
@@ -176,15 +180,15 @@ dependencies {
     implementation 'com.google.firebase:firebase-messaging-ktx'
 }
 
-tasks.configureEach { task ->
-    if (task.name == "bundleTapinxPlaystoreRelease" || task.name == "assembleTapinxPlaystoreRelease") {
-        task.doFirst {
-            if (!releaseSigningConfigured) {
-                throw new GradleException(
-                    "Release signing is not configured. Create keystore.properties from " +
-                    "keystore.properties.example or set the ANDROID_KEYSTORE_* environment variables."
-                )
-            }
-        }
+gradle.taskGraph.whenReady { graph ->
+    def releaseArtifactRequested = graph.allTasks.any { task ->
+        (task.name.startsWith("bundle") || task.name.startsWith("assemble")) &&
+                task.name.endsWith("Release")
+    }
+    if (releaseArtifactRequested && !releaseSigningConfigured) {
+        throw new GradleException(
+            "Release signing is not configured. Create keystore.properties from " +
+            "keystore.properties.example or set the ANDROID_KEYSTORE_* environment variables."
+        )
     }
 }

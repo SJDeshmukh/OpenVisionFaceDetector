@@ -116,7 +116,7 @@ class ParentActivity : AppCompatActivity() {
 
                 if (!registered) {
                     // Face was reset by admin! Clear local cached credentials & force registration first
-                    getSharedPreferences("app_prefs", Context.MODE_PRIVATE).edit()
+                    SecurePreferences.get(applicationContext).edit()
                         .putBoolean("face_registered", false)
                         .remove("parent_face_template")
                         .apply()
@@ -211,7 +211,7 @@ class ParentActivity : AppCompatActivity() {
             override fun onResponse(call: Call<JsonObject>, response: Response<JsonObject>) {}
             override fun onFailure(call: Call<JsonObject>, t: Throwable) {}
         })
-        getSharedPreferences("app_prefs", MODE_PRIVATE).edit().apply {
+        SecurePreferences.get(applicationContext).edit().apply {
             remove("parent_student_number"); remove("parent_mobile_number")
             remove("student_id"); remove("face_registered")
             remove("parent_face_template"); remove("token")

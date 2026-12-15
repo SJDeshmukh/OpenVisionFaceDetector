@@ -159,7 +159,7 @@ class ParentHomeFragment : Fragment() {
     // ── TapInX: check-in/out daily view ─────────────────────────────────────
 
     private fun setupTapInXHome() {
-        val prefs = requireActivity().getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(requireActivity())
         val studentId = prefs.getString("student_id", "") ?: ""
 
         val etDate = root.findViewById<EditText>(R.id.et_home_date)
@@ -430,7 +430,7 @@ class ParentHomeFragment : Fragment() {
 
     private fun joinSocket(studentNumber: String) {
         try {
-            val prefs = requireActivity().getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+            val prefs = SecurePreferences.get(requireActivity())
             val serverUrl = prefs.getString("server_url", RetrofitClient.getBaseUrl())
             val token = prefs.getString("token", null) ?: return
             val options = IO.Options().apply {

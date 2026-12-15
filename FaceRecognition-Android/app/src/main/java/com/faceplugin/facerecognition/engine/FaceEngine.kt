@@ -6,6 +6,7 @@ import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
 import android.util.Log
+import com.faceplugin.facerecognition.BuildConfig
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 
@@ -30,12 +31,14 @@ object FaceEngine {
     @Volatile private var detector: FaceDetector? = null
     @Volatile private var liveness: LivenessDetector? = null
     @Volatile private var extractor: EmbeddingExtractor? = null
+    @Volatile private var appFilesDir: java.io.File? = null
     @Volatile var isInitialized = false
         private set
 
     /** Call once from SplashActivity on a background thread. */
     @Synchronized
     fun init(context: Context) {
+        appFilesDir = context.applicationContext.filesDir
         if (isInitialized) return
         var debugMsg = "Starting init...\n"
         try {
@@ -54,12 +57,14 @@ object FaceEngine {
             debugMsg += android.util.Log.getStackTraceString(e) + "\n"
             Log.e(TAG, "FaceEngine init failed", e)
         }
-        try {
-            val f = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "face_engine_init.txt")
-            val fos = java.io.FileOutputStream(f, true)
-            fos.write(debugMsg.toByteArray())
-            fos.close()
-        } catch(ignored: Throwable) {}
+        if (BuildConfig.DEBUG) {
+            try {
+                val f = java.io.File(context.filesDir, "face_engine_init.txt")
+                val fos = java.io.FileOutputStream(f, true)
+                fos.write(debugMsg.toByteArray())
+                fos.close()
+            } catch(ignored: Throwable) {}
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -72,12 +77,14 @@ object FaceEngine {
         return try {
             detector?.detect(bitmap) ?: emptyList()
         } catch (e: Throwable) {
-            try {
-                val f = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "face_engine_detect.txt")
-                val fos = java.io.FileOutputStream(f, true)
-                fos.write(("Detect FAILED: ${e.message}\n" + android.util.Log.getStackTraceString(e)).toByteArray())
-                fos.close()
-            } catch(ignored: Throwable) {}
+            if (BuildConfig.DEBUG) {
+                try {
+                    val f = java.io.File(contextForDebug(), "face_engine_detect.txt")
+                    val fos = java.io.FileOutputStream(f, true)
+                    fos.write(("Detect FAILED: ${e.message}\n" + android.util.Log.getStackTraceString(e)).toByteArray())
+                    fos.close()
+                } catch(ignored: Throwable) {}
+            }
             Log.e(TAG, "detectFaces error", e)
             emptyList()
         }
@@ -214,8 +221,8 @@ object FaceEngine {
 
             // --- DEBUG ONLY ---
             try {
-                if (Math.random() < 0.05) { // Save ~5% of frames
-                    val file = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "face_debug_frame.jpg")
+                if (BuildConfig.DEBUG && Math.random() < 0.05) { // Save ~5% of frames in debug builds only
+                    val file = java.io.File(contextForDebug(), "face_debug_frame.jpg")
                     val fos = java.io.FileOutputStream(file)
                     finalBmp.compress(Bitmap.CompressFormat.JPEG, 90, fos)
                     fos.close()
@@ -230,6 +237,10 @@ object FaceEngine {
             android.util.Log.e(TAG, "yuv2Bitmap error", e)
             null
         }
+    }
+
+    private fun contextForDebug(): java.io.File {
+        return appFilesDir ?: throw IllegalStateException("Face engine is not initialized")
     }
 
     fun close() {

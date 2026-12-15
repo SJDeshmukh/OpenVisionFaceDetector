@@ -175,7 +175,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         try {
-            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+            val prefs = SecurePreferences.get(applicationContext)
             val sAnchorLat = prefs.getString("anchor_lat", null)?.toDoubleOrNull()
             val sAnchorLng = prefs.getString("anchor_lng", null)?.toDoubleOrNull()
             val sAnchorRad = prefs.getString("anchor_radius", null)?.toDoubleOrNull()
@@ -187,7 +187,7 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {}
 
         try {
-            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+            val prefs = SecurePreferences.get(applicationContext)
             val serverUrl = prefs.getString("server_url", null)
             if (!serverUrl.isNullOrBlank()) {
                 RetrofitClient.setBaseUrl(serverUrl)
@@ -216,7 +216,7 @@ class MainActivity : AppCompatActivity() {
         val btnLogout = findViewById<ImageButton>(R.id.btn_logout)
 
         // Adjust visibility based on role
-        val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         val role = prefs.getString("role", "user")
         val isKioskUser = prefs.getBoolean("is_kiosk", false)
         val canManagePeople = role.equals("vendor_admin", true) ||
@@ -272,7 +272,7 @@ class MainActivity : AppCompatActivity() {
             showGeofenceDetailsDialog()
         }
         try {
-            val dn = getSharedPreferences("app_prefs", MODE_PRIVATE).getString("device_name", null)
+            val dn = SecurePreferences.get(applicationContext).getString("device_name", null)
             val tvPlace = findViewById<TextView>(R.id.tv_device_name)
             if (!dn.isNullOrBlank() && tvPlace != null) {
                 tvPlace.text = "— $dn"
@@ -335,14 +335,14 @@ class MainActivity : AppCompatActivity() {
             // long-poll request occupying a backend worker thread per kiosk.
             options.transports = arrayOf("websocket")
             options.path = "/socket.io"
-            val authToken = getSharedPreferences("app_prefs", MODE_PRIVATE).getString("token", null)
+            val authToken = SecurePreferences.get(applicationContext).getString("token", null)
             if (!authToken.isNullOrBlank()) {
                 options.query = "token=${URLEncoder.encode(authToken, "UTF-8")}"
             }
             mSocket = IO.socket(serverUrl, options)
 
             mSocket?.on(Socket.EVENT_CONNECT) {
-                val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                val prefs = SecurePreferences.get(applicationContext)
                 val vendorId = prefs.getInt("vendor_id", -1)
                 if (vendorId != -1) {
                     val data = JSONObject()
@@ -355,7 +355,7 @@ class MainActivity : AppCompatActivity() {
                 if (args.isNotEmpty()) {
                     val data = args[0] as? JSONObject
                     if (data != null) {
-                        val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                        val prefs = SecurePreferences.get(applicationContext)
                         val myVendorId = prefs.getInt("vendor_id", -1)
                         val targetVendorId = data.optInt("vendor_id", -1)
                         val targetDid = data.optString("device_id", "")
@@ -384,7 +384,7 @@ class MainActivity : AppCompatActivity() {
                         val newName = obj.optString("device_name", "")
                         val myDid = android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ANDROID_ID)
                         if (targetDid == myDid && newName.isNotBlank()) {
-                            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                            val prefs = SecurePreferences.get(applicationContext)
                             prefs.edit().putString("device_name", newName).apply()
                             runOnUiThread {
                                 val tvPlace = findViewById<TextView>(R.id.tv_device_name)
@@ -398,7 +398,7 @@ class MainActivity : AppCompatActivity() {
             mSocket?.on("force_logout_mobile") { args ->
                 if (args.isNotEmpty()) {
                     val data = args[0] as JSONObject
-                    val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                    val prefs = SecurePreferences.get(applicationContext)
                     val myVendorId = prefs.getInt("vendor_id", -1)
                     val targetVendorId = data.optInt("vendor_id", -1)
                     if (myVendorId != -1 && myVendorId == targetVendorId) {
@@ -458,7 +458,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val payload = args.firstOrNull() as? JSONObject ?: return@on
                     val targetVendorId = payload.optInt("vendor_id", -1)
-                    val myVendorId = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                    val myVendorId = SecurePreferences.get(applicationContext)
                         .getInt("vendor_id", -1)
                     if (targetVendorId == -1 || targetVendorId != myVendorId) {
                         return@on
@@ -539,7 +539,7 @@ class MainActivity : AppCompatActivity() {
             mSocket?.on("attendance_updated") { args ->
                 try {
                     val payload = args.firstOrNull() as? JSONObject ?: return@on
-                    val myVendorId = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                    val myVendorId = SecurePreferences.get(applicationContext)
                         .getInt("vendor_id", -1)
                     val targetVendorId = payload.optInt("vendor_id", -1)
                     val personId = payload.optString("person_id", "")
@@ -584,7 +584,7 @@ class MainActivity : AppCompatActivity() {
             mSocket?.on("attendance_state_sync_required") { args ->
                 try {
                     val payload = args.firstOrNull() as? JSONObject
-                    val myVendorId = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                    val myVendorId = SecurePreferences.get(applicationContext)
                         .getInt("vendor_id", -1)
                     val targetVendorId = payload?.optInt("vendor_id", -1) ?: -1
                     if (targetVendorId == myVendorId) {
@@ -663,7 +663,7 @@ class MainActivity : AppCompatActivity() {
                         val dnElement = obj?.get("device_name")
                         val dn = if (dnElement != null && dnElement.isJsonPrimitive) dnElement.asString else null
                         if (!dn.isNullOrBlank()) {
-                            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                            val prefs = SecurePreferences.get(applicationContext)
                             prefs.edit().putString("device_name", dn).apply()
                             runOnUiThread {
                                 val tvPlace = findViewById<TextView>(R.id.tv_device_name)
@@ -906,7 +906,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun fetchCooldownSettings() {
         try {
-            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+            val prefs = SecurePreferences.get(applicationContext)
             val token = prefs.getString("token", null)
             if (token.isNullOrBlank()) return
             val requestStartedAt = System.currentTimeMillis()
@@ -1029,7 +1029,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun clearAuthState() {
-        val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         val editor = prefs.edit()
         editor.remove("role")
         editor.remove("token")
@@ -1088,7 +1088,7 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(applicationContext, displayMsg, Toast.LENGTH_LONG).show()
 
                 // 7. Route to LoginActivity
-                val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                val prefs = SecurePreferences.get(applicationContext)
                 var selectedCode = prefs.getString("selected_business_type_code", null)
                 if (selectedCode.isNullOrBlank()) {
                     selectedCode = prefs.getString("selected_business_type", null)
@@ -1126,7 +1126,7 @@ class MainActivity : AppCompatActivity() {
     private fun syncFacesFromBackend() {
         android.util.Log.e("AppCrash", "Starting syncFacesFromBackend")
         try {
-            val syncPrefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+            val syncPrefs = SecurePreferences.get(applicationContext)
             val syncCursor = if (syncPrefs.contains("face_sync_cursor")) syncPrefs.getLong("face_sync_cursor", 0L) else null
             RetrofitClient.getService().downloadFaces(syncCursor, false).enqueue(object : Callback<SyncResponse> {
                 override fun onResponse(call: Call<SyncResponse>, response: Response<SyncResponse>) {
@@ -1139,7 +1139,7 @@ class MainActivity : AppCompatActivity() {
                             val serverIds = faces.mapNotNull { it.id }.toSet() // Track what's currently on server
 
                             val signature = facesSignature(faces)
-                            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                            val prefs = SecurePreferences.get(applicationContext)
                             val lastSig = prefs.getString("last_faces_signature", null)
                             if (fullSync && lastSig != null && lastSig == signature && DBManager.personList.size == faces.size) {
                                 Thread {
@@ -1327,7 +1327,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun sendHeartbeat() {
         try {
-            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+            val prefs = SecurePreferences.get(applicationContext)
             val token = prefs.getString("token", null)
             if (token.isNullOrBlank()) return
 
@@ -1373,7 +1373,7 @@ class MainActivity : AppCompatActivity() {
 
                             // Cache anchor locally for zero-latency local geofence checking
                             try {
-                                val prefsEdit = getSharedPreferences("app_prefs", MODE_PRIVATE).edit()
+                                val prefsEdit = SecurePreferences.get(applicationContext).edit()
                                 if (anchorLat != null && anchorLng != null && anchorRadius != null && anchorRadius!! > 0.0) {
                                     prefsEdit.putString("anchor_lat", anchorLat.toString())
                                     prefsEdit.putString("anchor_lng", anchorLng.toString())
@@ -1434,7 +1434,7 @@ class MainActivity : AppCompatActivity() {
 
                 // If still null, check persisted prefs
                 if (bestLoc == null) {
-                    val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                    val prefs = SecurePreferences.get(applicationContext)
                     val sLat = prefs.getString("last_valid_lat", null)?.toDoubleOrNull()
                     val sLng = prefs.getString("last_valid_lng", null)?.toDoubleOrNull()
                     if (sLat != null && sLng != null) {
@@ -1519,7 +1519,7 @@ class MainActivity : AppCompatActivity() {
                 } else null
 
                 if (!assigned.isNullOrBlank()) {
-                    val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                    val prefs = SecurePreferences.get(applicationContext)
                     prefs.edit().putString("device_name", assigned).apply()
                     val tvPlace = findViewById<TextView>(R.id.tv_device_name)
                     if (tvPlace != null) tvPlace.text = "— $assigned"
@@ -1553,7 +1553,7 @@ class MainActivity : AppCompatActivity() {
                         obj.addProperty("slot_name", selected)
                         RetrofitClient.getService().assignMobileDeviceSlot(obj).enqueue(object : Callback<com.google.gson.JsonObject> {
                             override fun onResponse(call: Call<com.google.gson.JsonObject>, resp2: Response<com.google.gson.JsonObject>) {
-                                val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                                val prefs = SecurePreferences.get(applicationContext)
                                 prefs.edit().putString("device_name", selected).apply()
                                 val tvPlace = findViewById<TextView>(R.id.tv_device_name)
                                 if (tvPlace != null) tvPlace.text = "— $selected"
@@ -1653,7 +1653,7 @@ class MainActivity : AppCompatActivity() {
     private fun promptKioskPin(onSuccess: () -> Unit) {
         val input = android.widget.EditText(this)
         input.inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
-        input.hint = "Enter PIN (Default: 8888)"
+        input.hint = "Enter your SuperAdmin PIN"
         input.setPadding(48, 32, 48, 32)
 
         androidx.appcompat.app.AlertDialog.Builder(this)
@@ -1662,8 +1662,10 @@ class MainActivity : AppCompatActivity() {
             .setView(input)
             .setPositiveButton("Unlock") { dialog, _ ->
                 val entered = input.text.toString().trim()
-                val masterPin = getSharedPreferences("app_prefs", MODE_PRIVATE).getString("kiosk_pin", "8888") ?: "8888"
-                if (entered == masterPin) {
+                val masterPin = SecurePreferences.get(applicationContext).getString("kiosk_pin", null)
+                if (masterPin.isNullOrBlank()) {
+                    Toast.makeText(this, "Kiosk PIN is not configured. Contact SuperAdmin.", Toast.LENGTH_LONG).show()
+                } else if (entered == masterPin) {
                     dialog.dismiss()
                     onSuccess.invoke()
                 } else {
@@ -1728,7 +1730,7 @@ class MainActivity : AppCompatActivity() {
 
             // Fallback to persisted location in app_prefs if available
             if (latestDeviceLocation == null) {
-                val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                val prefs = SecurePreferences.get(applicationContext)
                 val sLat = prefs.getString("last_valid_lat", null)?.toDoubleOrNull()
                 val sLng = prefs.getString("last_valid_lng", null)?.toDoubleOrNull()
                 if (sLat != null && sLng != null) {
@@ -1796,7 +1798,7 @@ class MainActivity : AppCompatActivity() {
         lastKnownLng = loc.longitude
 
         try {
-            getSharedPreferences("app_prefs", MODE_PRIVATE).edit()
+            SecurePreferences.get(applicationContext).edit()
                 .putString("last_valid_lat", loc.latitude.toString())
                 .putString("last_valid_lng", loc.longitude.toString())
                 .apply()
@@ -1918,7 +1920,7 @@ class MainActivity : AppCompatActivity() {
             anchorLng = null
             anchorRadius = if (enabled && !obj.isNull("geofence_radius")) obj.optDouble("geofence_radius") else null
             geofenceServerConfirmed = !resetPending
-            getSharedPreferences("app_prefs", MODE_PRIVATE).edit()
+            SecurePreferences.get(applicationContext).edit()
                 .remove("anchor_lat")
                 .remove("anchor_lng")
                 .remove("anchor_radius")
@@ -1943,7 +1945,7 @@ class MainActivity : AppCompatActivity() {
         anchorRadius = if (!obj.isNull("geofence_radius")) obj.optDouble("geofence_radius") else null
         geofenceServerConfirmed = true
 
-        val editor = getSharedPreferences("app_prefs", MODE_PRIVATE).edit()
+        val editor = SecurePreferences.get(applicationContext).edit()
         if (anchorLat != null && anchorLng != null && anchorRadius != null && anchorRadius!! > 0.0) {
             editor.putString("anchor_lat", anchorLat.toString())
             editor.putString("anchor_lng", anchorLng.toString())

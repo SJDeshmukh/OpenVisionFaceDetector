@@ -54,7 +54,7 @@ class ParentLeaveDetailActivity : AppCompatActivity() {
             try {
                 val json = JSONObject(leaveDataStr)
                 leaveRequestId = json.optInt("id", -1)
-                studentNumber = getSharedPreferences("app_prefs", Context.MODE_PRIVATE).getString("parent_student_number", "") ?: ""
+                studentNumber = SecurePreferences.get(applicationContext).getString("parent_student_number", "") ?: ""
                 
                 tvStudentName.text = "Resident ID: $studentNumber"
                 tvReason.text = json.optString("reason", "No Reason Provided")
@@ -83,7 +83,7 @@ class ParentLeaveDetailActivity : AppCompatActivity() {
 
         // Upfront guard: leave approval requires a registered parent face. If none
         // is present locally, send the parent to the one-time registration screen.
-        val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         val faceRegistered = prefs.getBoolean("face_registered", false)
         val hasTemplate = prefs.getString("parent_face_template", "")?.isNotEmpty() == true
         if (!faceRegistered && !hasTemplate) {
@@ -160,7 +160,7 @@ class ParentLeaveDetailActivity : AppCompatActivity() {
     }
 
     private fun verifyAndSubmit(liveEmbedding: ByteArray, bitmap: Bitmap) {
-        val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         val savedTemplateB64 = prefs.getString("parent_face_template", "") ?: ""
         
         if (savedTemplateB64.isEmpty()) {

@@ -18,6 +18,13 @@ class OpenVisionApplication : Application() {
         super.onCreate()
         instance = this
         MyGlobal.context = applicationContext
+        // Migrate legacy plaintext preferences before any Activity, worker or
+        // messaging service can read session state.
+        SecurePreferences.get(applicationContext)
+        if (!BuildConfig.DEBUG) {
+            listOf("face_engine_init.txt", "face_engine_detect.txt", "face_debug_frame.jpg", "face_debug_logs.txt")
+                .forEach { name -> runCatching { java.io.File(filesDir, name).delete() } }
+        }
         SettingsActivity.applyEngineDefaults(applicationContext)
 
         // Local ONNX models are initialized lazily:

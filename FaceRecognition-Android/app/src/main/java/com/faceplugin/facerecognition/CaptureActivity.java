@@ -111,7 +111,7 @@ public class CaptureActivity extends AppCompatActivity implements CaptureView.Vi
         isVerification = getIntent().getBooleanExtra("is_verification", false);
 
         // --- Socket.IO & WebRTC Init ---
-        android.content.SharedPreferences sharedPref = getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+        android.content.SharedPreferences sharedPref = SecurePreferences.get(getApplicationContext());
         String serverUrl = sharedPref.getString("server_url", null);
         if (serverUrl == null || serverUrl.isEmpty()) {
             serverUrl = RetrofitClient.getBaseUrl();
@@ -635,7 +635,7 @@ public class CaptureActivity extends AppCompatActivity implements CaptureView.Vi
                 String base64Image = "data:image/jpeg;base64," + encoded;
 
                 // Get Vendor ID
-                android.content.SharedPreferences prefs = context.getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE);
+                android.content.SharedPreferences prefs = SecurePreferences.get(context);
                 int vendorId = prefs.getInt("vendor_id", -1);
                 Integer vendorIdObj = (vendorId != -1) ? vendorId : null;
 

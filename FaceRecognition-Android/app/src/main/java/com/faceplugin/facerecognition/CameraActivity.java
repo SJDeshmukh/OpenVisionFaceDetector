@@ -115,7 +115,7 @@ public class CameraActivity extends AppCompatActivity implements TextToSpeech.On
         }
 
         // --- Socket.IO Init ---
-        android.content.SharedPreferences sharedPref = getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+        android.content.SharedPreferences sharedPref = SecurePreferences.get(getApplicationContext());
         String serverUrl = sharedPref.getString("server_url", null);
         if (serverUrl == null || serverUrl.isEmpty()) {
             serverUrl = RetrofitClient.getBaseUrl();
@@ -321,7 +321,7 @@ public class CameraActivity extends AppCompatActivity implements TextToSpeech.On
         String timestamp = sdf.format(new Date());
         
         // Enforce that attendance marking is restricted to designated kiosk/user accounts
-        android.content.SharedPreferences prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+        android.content.SharedPreferences prefs = SecurePreferences.get(getApplicationContext());
         String currentRole = prefs.getString("role", null);
         if (currentRole == null || currentRole.trim().isEmpty()) {
             currentRole = prefs.getString("offline_saved_role", "user");
@@ -430,7 +430,7 @@ public class CameraActivity extends AppCompatActivity implements TextToSpeech.On
                 String base64Image = "data:image/jpeg;base64," + encoded;
 
                 String deviceId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
-                int vendorId = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE).getInt("vendor_id", 0);
+                int vendorId = SecurePreferences.get(context).getInt("vendor_id", 0);
                 String deviceName = "Mobile " + (deviceId != null && deviceId.length() > 8 ? deviceId.substring(0, 8) : "Device");
 
                 JSONObject data = new JSONObject();

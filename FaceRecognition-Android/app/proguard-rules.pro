@@ -2,8 +2,12 @@
 # TapInX / OpenVision ProGuard / R8 Obfuscation & Shrinking Rules
 # ============================================================================
 
-# Preserve line numbers and source file names for crash reporting
--keepattributes SourceFile,LineNumberTable
+# Keep line numbers for de-obfuscation with the private mapping file, but do not
+# publish original source file names or package structure in production APKs.
+-keepattributes LineNumberTable
+-renamesourcefileattribute SourceFile
+-repackageclasses 'x'
+-adaptclassstrings
 -keepattributes *Annotation*
 -keepattributes Signature
 -keepattributes InnerClasses,EnclosingMethod
@@ -74,3 +78,14 @@
 -keep class com.google.android.gms.** { *; }
 -dontwarn com.google.firebase.**
 -dontwarn com.google.android.gms.**
+
+# Release builds must not leak operational details, model names, identifiers or
+# API failures through logcat. Debug builds do not run R8 and keep their logs.
+-assumenosideeffects class android.util.Log {
+    public static *** v(...);
+    public static *** d(...);
+    public static *** i(...);
+    public static *** w(...);
+    public static *** e(...);
+    public static *** wtf(...);
+}

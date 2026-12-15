@@ -3,6 +3,7 @@ package com.faceplugin.facerecognition.engine
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import com.faceplugin.facerecognition.BuildConfig
 import kotlin.math.max
 import kotlin.math.min
 
@@ -43,7 +44,7 @@ class FaceDetector(context: Context) {
         val origW = bitmap.width
         val origH = bitmap.height
 
-        // -- Letterbox resize to INPUT_SIZE × INPUT_SIZE -----------------------
+        // -- Letterbox resize to INPUT_SIZE Ã— INPUT_SIZE -----------------------
         val scale = min(INPUT_SIZE.toFloat() / origW, INPUT_SIZE.toFloat() / origH)
         val newW  = (origW * scale).toInt()
         val newH  = (origH * scale).toInt()
@@ -97,7 +98,7 @@ class FaceDetector(context: Context) {
             val kpsArr: FloatArray?
 
             if (scoreArrNamed != null && bboxArrNamed != null) {
-                // Named outputs found — use them directly
+                // Named outputs found â€” use them directly
                 scoreArr = scoreArrNamed
                 bboxArr  = bboxArrNamed
                 kpsArr   = kpsArrNamed
@@ -184,6 +185,7 @@ class FaceDetector(context: Context) {
     // -- Debug helpers ----------------------------------------------------------
 
     private fun writeDebugToInternalStorage(msg: String) {
+        if (!BuildConfig.DEBUG) return
         try {
             val f = java.io.File(ctx.filesDir, "face_debug_logs.txt")
             java.io.FileWriter(f, true).use { it.write(msg) }

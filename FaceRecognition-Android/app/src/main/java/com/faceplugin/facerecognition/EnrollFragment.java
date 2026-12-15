@@ -216,7 +216,7 @@ public class EnrollFragment extends Fragment {
     private void applyCachedRegistrationConfigOrDefault() {
         try {
             if (!isAdded()) return;
-            android.content.SharedPreferences prefs = requireContext().getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE);
+            android.content.SharedPreferences prefs = SecurePreferences.get(requireContext());
             String cached = prefs.getString("cached_registration_config", null);
             if (cached != null && !cached.isEmpty()) {
                 JsonArray config = new JsonParser().parse(cached).getAsJsonArray();
@@ -316,7 +316,7 @@ public class EnrollFragment extends Fragment {
             String localUid = dbManager.insertLocalPerson(name, faceImage, templates, phone, department, designation, shift, dynamicData.toString());
 
             if (NetworkUtils.INSTANCE.isOnline(requireContext().getApplicationContext()) &&
-                    "true".equalsIgnoreCase(requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE).getString("cloud_sync", "true"))) {
+                    "true".equalsIgnoreCase(SecurePreferences.get(requireContext()).getString("cloud_sync", "true"))) {
                 Toast.makeText(getContext(), "Registered locally; syncing to cloud", Toast.LENGTH_SHORT).show();
                 syncToBackend(name, templates, faceImage, phone, department, designation, shift, dynamicData, localUid);
             } else {
@@ -565,7 +565,7 @@ public class EnrollFragment extends Fragment {
     private int getDefaultCompanyId() {
         int companyId = 1;
         if (getContext() != null) {
-            android.content.SharedPreferences prefs = getContext().getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE);
+            android.content.SharedPreferences prefs = SecurePreferences.get(getContext());
             companyId = prefs.getInt("company_id", 1);
         }
         return companyId;
@@ -612,7 +612,7 @@ public class EnrollFragment extends Fragment {
 
     private void fetchRegistrationConfig() {
         if (!isAdded()) return;
-        android.content.SharedPreferences prefs = requireContext().getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE);
+        android.content.SharedPreferences prefs = SecurePreferences.get(requireContext());
         int vendorId = prefs.getInt("vendor_id", -1);
         if (vendorId == -1) {
             vendorId = prefs.getInt("selected_vendor_id", -1);

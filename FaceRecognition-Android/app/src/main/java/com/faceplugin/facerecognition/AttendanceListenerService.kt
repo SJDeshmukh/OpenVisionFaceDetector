@@ -53,7 +53,7 @@ class AttendanceListenerService : Service() {
         // Show silent persistent notification (required to run in foreground)
         startForeground(NOTIF_ID_MONITOR, buildMonitorNotification())
 
-        val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         val token = prefs.getString("token", null)
         val role  = prefs.getString("role", null)
         studentNumber = prefs.getString("student_id", null)

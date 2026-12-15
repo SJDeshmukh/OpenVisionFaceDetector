@@ -216,8 +216,7 @@ public class UserAdapter extends RecyclerView.Adapter<UserAdapter.UserViewHolder
                             if (face == null) {
                                 String imageUrl = dbManager.getPersonImageUrl(localUid);
                                 if (imageUrl != null && !imageUrl.isEmpty()) {
-                                    String token = holder.itemView.getContext().getApplicationContext()
-                                            .getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE)
+                                    String token = SecurePreferences.get(holder.itemView.getContext())
                                             .getString("token", null);
                                     if (token != null && !token.isEmpty()) RetrofitClient.setAuthToken(token);
                                     byte[] bytes = RetrofitClient.downloadImage(imageUrl, 5 * 1024 * 1024);

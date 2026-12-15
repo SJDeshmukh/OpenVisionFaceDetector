@@ -43,7 +43,7 @@ class BusinessSelectActivity : AppCompatActivity() {
 
         recycler.layoutManager = LinearLayoutManager(this, LinearLayoutManager.VERTICAL, false)
 
-        val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         var initialUrl = prefs.getString("server_url", null)
         if (initialUrl == legacyLocalUrl || initialUrl == legacyLocalUrl2) {
             initialUrl = RetrofitClient.getBaseUrl()
@@ -81,7 +81,7 @@ class BusinessSelectActivity : AppCompatActivity() {
             val chosenLabel = selectedItem?.label
             val chosenAllowParentLogin = selectedItem?.allowParentLogin
 
-            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+            val prefs = SecurePreferences.get(applicationContext)
             val editor = prefs.edit()
             if (!chosenValue.isNullOrBlank()) {
                 editor.putString("selected_business_type_code", chosenValue)

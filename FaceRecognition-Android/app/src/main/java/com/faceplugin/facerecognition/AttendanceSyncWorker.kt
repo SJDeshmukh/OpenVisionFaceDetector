@@ -46,7 +46,7 @@ class AttendanceSyncWorker(appContext: Context, params: WorkerParameters) : Work
             }
 
             try {
-                val prefs = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+                val prefs = SecurePreferences.get(context)
                 val baseUrl = prefs.getString("server_url", RetrofitClient.getBaseUrl())
                 val token = prefs.getString("token", null)?.takeIf { it.isNotBlank() }
                     ?: prefs.getString("offline_saved_token", null)?.takeIf { it.isNotBlank() }

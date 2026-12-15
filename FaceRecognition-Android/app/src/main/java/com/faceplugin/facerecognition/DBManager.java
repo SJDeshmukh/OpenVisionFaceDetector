@@ -24,7 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
      public static CopyOnWriteArrayList<Person> personList = new CopyOnWriteArrayList<Person>();
 
     public DBManager(Context context) {
-        super(context, "mydb" , null, 21);
+        super(context, "mydb" , null, 22);
     }
 
     @Override
@@ -188,6 +188,29 @@ import java.util.concurrent.CopyOnWriteArrayList;
             try { db.execSQL("ALTER TABLE attendance_queue ADD COLUMN previous_status text"); } catch (Exception ignored) {}
             try { db.execSQL("ALTER TABLE attendance_queue ADD COLUMN previous_timestamp text"); } catch (Exception ignored) {}
         }
+        if (oldVersion < 22) {
+            // Encrypt all existing face templates/photos and queued attendance
+            // frames inside the SQLite upgrade transaction.
+            encryptExistingColumn(db, "person", "face");
+            encryptExistingColumn(db, "person", "templates");
+            encryptExistingColumn(db, "attendance_queue", "image");
+            encryptExistingColumn(db, "faculty_attendance_queue", "image");
+        }
+    }
+
+    private static void encryptExistingColumn(SQLiteDatabase db, String table, String column) {
+        try (Cursor cursor = db.rawQuery(
+                "SELECT rowid, " + column + " FROM " + table + " WHERE " + column + " IS NOT NULL", null)) {
+            while (cursor.moveToNext()) {
+                byte[] value = cursor.getBlob(1);
+                if (value == null || value.length == 0 || SecureBlobCipher.isEncrypted(value)) continue;
+                ContentValues encrypted = new ContentValues();
+                encrypted.put(column, SecureBlobCipher.encrypt(value));
+                if (db.update(table, encrypted, "rowid = ?", new String[]{String.valueOf(cursor.getLong(0))}) != 1) {
+                    throw new IllegalStateException("Unable to encrypt existing " + table + "." + column);
+                }
+            }
+        }
     }
 
     public long insertPendingImage(int lectureId, String imagePath, String timestamp) {
@@ -245,7 +268,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
         if (image != null) {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             image.compress(Bitmap.CompressFormat.JPEG, 60, bos);
-            cv.put("image", bos.toByteArray());
+            cv.put("image", SecureBlobCipher.encrypt(bos.toByteArray()));
         }
         
         db.insert("faculty_attendance_queue", null, cv);
@@ -267,7 +290,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
                 rec.addProperty("status",      c.getString(5));
                 rec.addProperty("confidence",  c.getFloat(6));
                 
-                byte[] imgBlob = c.getBlob(7);
+                byte[] imgBlob = SecureBlobCipher.decrypt(c.getBlob(7));
                 if (imgBlob != null && imgBlob.length > 0) {
                     String b64 = "data:image/jpeg;base64," + android.util.Base64.encodeToString(imgBlob, android.util.Base64.NO_WRAP);
                     rec.addProperty("image", b64);
@@ -371,8 +394,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
         // A metadata/template-only cloud sync must retain the existing photo.
         // New remote rows may intentionally have no photo to keep a 500+ person
         // sync response small; recognition only requires the template.
-        if (faceJpg != null || !exists) contentValues.put("face", faceJpg);
-        if (templates != null || !exists) contentValues.put("templates", templates);
+        if (faceJpg != null || !exists) contentValues.put("face", SecureBlobCipher.encrypt(faceJpg));
+        if (templates != null || !exists) contentValues.put("templates", SecureBlobCipher.encrypt(templates));
         contentValues.put("phone", phone);
         contentValues.put("department", department);
         contentValues.put("designation", designation);
@@ -411,7 +434,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
         try {
             SQLiteDatabase db = this.getWritableDatabase();
             ContentValues cv = new ContentValues();
-            cv.put("templates", templates);
+            cv.put("templates", SecureBlobCipher.encrypt(templates));
             db.update("person", cv, "local_uid = ?", new String[]{localUid});
         } catch (Exception ignored) {}
     }
@@ -559,8 +582,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
         SQLiteDatabase db = this.getWritableDatabase();
         ContentValues contentValues = new ContentValues();
-        contentValues.put("face", faceJpg);
-        contentValues.put("templates", templates);
+        contentValues.put("face", SecureBlobCipher.encrypt(faceJpg));
+        contentValues.put("templates", SecureBlobCipher.encrypt(templates));
         contentValues.put("synced", synced ? 1 : 0);
 
         db.update("person", contentValues, "local_uid = ?", new String[]{localUid});
@@ -620,7 +643,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             face.compress(Bitmap.CompressFormat.JPEG, 80, output);
             ContentValues values = new ContentValues();
-            values.put("face", output.toByteArray());
+            values.put("face", SecureBlobCipher.encrypt(output.toByteArray()));
             this.getWritableDatabase().update("person", values, "local_uid = ?", new String[]{localUid});
             output.close();
         } catch (Exception | OutOfMemoryError ignored) {}
@@ -922,7 +945,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
         while(res.isAfterLast() == false){
             String name = res.getString(res.getColumnIndexOrThrow("name"));
             byte[] templates = null;
-            try { templates = res.getBlob(res.getColumnIndexOrThrow("templates")); } catch (Exception ignored) {}
+            try { templates = SecureBlobCipher.decrypt(res.getBlob(res.getColumnIndexOrThrow("templates"))); } catch (Exception ignored) {}
             
             /* 
                In server-side detection mode (AttendX), templates might be null 
@@ -1040,7 +1063,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
         try {
             res = db.rawQuery("select face from person where local_uid = ? limit 1", new String[]{localUid});
             if (res.moveToFirst()) {
-                byte[] faceJpg = res.getBlob(0);
+                byte[] faceJpg = SecureBlobCipher.decrypt(res.getBlob(0));
                 if (faceJpg != null) {
                     return BitmapFactory.decodeByteArray(faceJpg, 0, faceJpg.length);
                 }
@@ -1060,7 +1083,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
         try {
             res = db.rawQuery("select face from person where local_uid = ? limit 1", new String[]{localUid});
             if (!res.moveToFirst()) return null;
-            byte[] faceJpg = res.getBlob(0);
+            byte[] faceJpg = SecureBlobCipher.decrypt(res.getBlob(0));
             if (faceJpg == null || faceJpg.length == 0) return null;
 
             BitmapFactory.Options bounds = new BitmapFactory.Options();
@@ -1134,7 +1157,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
         contentValues.putNull("last_error");
 
         if (imageJpeg != null && imageJpeg.length > 0) {
-            contentValues.put("image", imageJpeg);
+            contentValues.put("image", SecureBlobCipher.encrypt(imageJpeg));
         }
 
         long rowId = db.insertWithOnConflict("attendance_queue", null, contentValues, SQLiteDatabase.CONFLICT_IGNORE);
@@ -1423,7 +1446,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
                 int attemptsIdx = res.getColumnIndex("attempts");
                 if (attemptsIdx != -1) item.attempts = res.getInt(attemptsIdx);
                 
-                byte[] img = res.getBlob(res.getColumnIndexOrThrow("image"));
+                byte[] img = SecureBlobCipher.decrypt(res.getBlob(res.getColumnIndexOrThrow("image")));
                 if (img != null) {
                     item.image = android.util.Base64.encodeToString(img, android.util.Base64.NO_WRAP);
                 }
@@ -1553,8 +1576,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
                     int idIdx = res.getColumnIndex("id");
                     if (idIdx != -1) id = res.getString(idIdx);
                     String name = res.getString(res.getColumnIndexOrThrow("name"));
-                    byte[] faceJpg = res.getBlob(res.getColumnIndexOrThrow("face"));
-                    byte[] templates = res.getBlob(res.getColumnIndexOrThrow("templates"));
+                    byte[] faceJpg = SecureBlobCipher.decrypt(res.getBlob(res.getColumnIndexOrThrow("face")));
+                    byte[] templates = SecureBlobCipher.decrypt(res.getBlob(res.getColumnIndexOrThrow("templates")));
                     String phone = "";
                     String department = "";
                     String designation = "";

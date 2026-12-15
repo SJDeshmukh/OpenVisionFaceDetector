@@ -37,7 +37,7 @@ class FacultyActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val prefs = getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         if (prefs.getBoolean("theme_light", false)) {
             setTheme(R.style.Theme_FaceAttribute_Light)
         }

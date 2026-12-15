@@ -570,7 +570,9 @@ class FacultyHistoryFragment : Fragment() {
 
         Thread {
             try {
-                val bytes  = File(imagePath).readBytes()
+                // New captures are encrypted at rest; decrypt only in memory for upload.
+                // decrypt() also accepts historical plaintext captures during migration.
+                val bytes  = SecureBlobCipher.decrypt(File(imagePath).readBytes())
                 val b64    = Base64.encodeToString(bytes, Base64.NO_WRAP)
                 val body   = JsonObject().apply {
                     addProperty("image",      "data:image/jpeg;base64,$b64")

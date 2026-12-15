@@ -35,7 +35,7 @@ class AppFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         prefs.edit().putString("fcm_token", token).apply()
         uploadToken(token)
     }
@@ -73,7 +73,7 @@ class AppFirebaseMessagingService : FirebaseMessagingService() {
     }
 
     private fun uploadToken(token: String) {
-        val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         val authToken = prefs.getString("token", null)
         if (authToken.isNullOrBlank()) return
 
@@ -157,7 +157,7 @@ class AppFirebaseMessagingService : FirebaseMessagingService() {
         fun registerCurrentToken(context: Context) {
             com.google.firebase.messaging.FirebaseMessaging.getInstance().token
                 .addOnSuccessListener { token ->
-                    val prefs = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+                    val prefs = SecurePreferences.get(context)
                     prefs.edit().putString("fcm_token", token).apply()
 
                     val authToken = prefs.getString("token", null)

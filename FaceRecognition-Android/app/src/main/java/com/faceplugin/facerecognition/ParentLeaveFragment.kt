@@ -60,7 +60,7 @@ class ParentLeaveFragment : Fragment() {
 
     private fun fetchPendingLeaves() {
         if (!isAdded) return
-        val prefs = requireActivity().getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(requireActivity())
         val studentNumber = prefs.getString("parent_student_number", "") ?: ""
 
         if (studentNumber.isEmpty()) {

@@ -44,7 +44,7 @@ class FacultyHomeFragment : Fragment() {
         tvStudentCount  = view.findViewById(R.id.tv_student_count)
         tvModelStatus   = view.findViewById(R.id.tv_model_status)
 
-        val prefs = requireContext().getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(requireContext())
         val name  = prefs.getString("faculty_display_name", null)
             ?: prefs.getString("username", "Faculty")
         tvFacultyName.text = name ?: "Faculty"
@@ -62,12 +62,12 @@ class FacultyHomeFragment : Fragment() {
 
         // Theme toggle in header
         view.findViewById<androidx.cardview.widget.CardView>(R.id.btn_theme_toggle)?.setOnClickListener {
-            val prefs = requireContext().getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE)
+            val prefs = SecurePreferences.get(requireContext())
             val isLight = prefs.getBoolean("theme_light", false)
             prefs.edit().putBoolean("theme_light", !isLight).apply()
             requireActivity().recreate()
         }
-        val prefs2 = requireContext().getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE)
+        val prefs2 = SecurePreferences.get(requireContext())
         view.findViewById<TextView>(R.id.tv_theme_icon)?.text = if (prefs2.getBoolean("theme_light", false)) "☀" else "🌙"
     }
 
@@ -118,7 +118,7 @@ class FacultyHomeFragment : Fragment() {
     // ── Actions ───────────────────────────────────────────────────────────────
 
     private fun autoSyncStudentsIfNeeded() {
-        val prefs      = requireContext().getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE)
+        val prefs      = SecurePreferences.get(requireContext())
         val lastSync   = prefs.getLong("faculty_student_last_sync", 0L)
         val fifteenMin = 15 * 60 * 1000L
         if (System.currentTimeMillis() - lastSync < fifteenMin) return

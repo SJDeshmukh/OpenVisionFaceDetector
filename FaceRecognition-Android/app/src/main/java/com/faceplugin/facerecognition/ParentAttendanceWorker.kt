@@ -20,7 +20,7 @@ import java.util.Locale
 
 class ParentAttendanceWorker(appContext: Context, params: WorkerParameters) : Worker(appContext, params) {
     override fun doWork(): Result {
-        val prefs = applicationContext.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         val token = prefs.getString("token", null)
         val role = prefs.getString("role", null)
         if (token.isNullOrBlank() || role != "parent") {

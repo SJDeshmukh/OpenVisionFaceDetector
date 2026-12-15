@@ -102,7 +102,7 @@ class ParentFaceVerificationActivity : AppCompatActivity() {
         }
 
         // Initialize parent face template
-        val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         val templateB64 = prefs.getString("parent_face_template", "") ?: ""
         if (templateB64.isEmpty()) {
             Toast.makeText(this, "Please register your face first to approve/reject leaves", Toast.LENGTH_LONG).show()

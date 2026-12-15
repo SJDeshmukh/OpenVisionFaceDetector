@@ -29,7 +29,7 @@ class ParentProfileFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
-        val prefs = requireActivity().getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(requireActivity())
         val studentId = prefs.getString("student_id", "") ?: ""
         val mobile = prefs.getString("parent_mobile_number", "") ?: ""
 

@@ -53,7 +53,7 @@ class ParentFaceRegistrationActivity : AppCompatActivity() {
     private fun checkServerFaceStatus() {
         if (!NetworkUtils.isOnline(applicationContext)) {
             // Offline: fall back to the local flag only.
-            val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+            val prefs = SecurePreferences.get(applicationContext)
             if (prefs.getBoolean("face_registered", false)) {
                 proceedToParentHome("Face already registered on this device")
             }
@@ -67,7 +67,7 @@ class ParentFaceRegistrationActivity : AppCompatActivity() {
                     response.body()?.get("face_registered")?.asBoolean == true
                 } catch (_: Exception) { false }
                 if (registered) {
-                    getSharedPreferences("app_prefs", Context.MODE_PRIVATE).edit()
+                    SecurePreferences.get(applicationContext).edit()
                         .putBoolean("face_registered", true)
                         .apply()
                     proceedToParentHome("Face already registered")
@@ -178,7 +178,7 @@ class ParentFaceRegistrationActivity : AppCompatActivity() {
     }
 
     private fun saveFaceLocally(faceTemplate: String) {
-        getSharedPreferences("app_prefs", Context.MODE_PRIVATE).edit()
+        SecurePreferences.get(applicationContext).edit()
             .putBoolean("face_registered", true)
             .putString("parent_face_template", faceTemplate)
             .apply()
@@ -192,7 +192,7 @@ class ParentFaceRegistrationActivity : AppCompatActivity() {
     }
 
     private fun registerFace(faceImage: String, faceTemplate: String) {
-        val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         val studentId = prefs.getString("parent_student_number", "") ?: ""
         
         val request = ParentRegisterFaceRequest(studentId, "data:image/jpeg;base64,$faceImage", faceTemplate)

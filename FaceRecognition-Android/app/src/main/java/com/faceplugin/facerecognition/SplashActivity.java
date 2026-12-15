@@ -67,7 +67,7 @@ public class SplashActivity extends AppCompatActivity {
         new Thread(() -> {
             runOnUiThread(() -> tvStatus.setText("Connecting..."));
 
-            SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
+            SharedPreferences prefs = SecurePreferences.get(getApplicationContext());
             String targetUrl = prefs.getString("server_url", null);
             if (targetUrl == null || targetUrl.isEmpty()) {
                 targetUrl = RetrofitClient.getBaseUrl();
@@ -144,7 +144,7 @@ public class SplashActivity extends AppCompatActivity {
     }
 
     private void proceedToNextScreen() {
-        SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
+        SharedPreferences prefs = SecurePreferences.get(getApplicationContext());
         String selectedCode = prefs.getString("selected_business_type_code", null);
         if (selectedCode == null || selectedCode.isEmpty()) {
             selectedCode = prefs.getString("selected_business_type", null);

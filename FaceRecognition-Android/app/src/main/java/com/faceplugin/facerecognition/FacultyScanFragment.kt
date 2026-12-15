@@ -298,7 +298,7 @@ class FacultyScanFragment : Fragment() {
         val ctx     = requireContext()
         val today   = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val now     = SimpleDateFormat("HH:mm", Locale.US).format(Date())
-        val prefs   = ctx.getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE)
+        val prefs   = SecurePreferences.get(ctx)
         val teacher = prefs.getString("faculty_display_name", null)
             ?: prefs.getString("username", "") ?: ""
 
@@ -1014,7 +1014,7 @@ class FacultyScanFragment : Fragment() {
     private fun saveJpeg(jpeg: ByteArray, ts: String): File? = try {
         val dir  = File(requireContext().filesDir, "faculty_pending").also { it.mkdirs() }
         val file = File(dir, "scan_$ts.jpg")
-        FileOutputStream(file).use { it.write(jpeg) }
+        FileOutputStream(file).use { it.write(SecureBlobCipher.encrypt(jpeg)) }
         file
     } catch (e: Exception) { Log.e(TAG, "Save JPEG failed", e); null }
 

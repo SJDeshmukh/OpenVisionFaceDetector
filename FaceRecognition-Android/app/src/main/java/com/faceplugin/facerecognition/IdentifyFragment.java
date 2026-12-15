@@ -227,7 +227,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
         dbManager = new DBManager(requireContext().getApplicationContext());
 
         // --- Socket.IO Init ---
-        android.content.SharedPreferences sharedPref = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+        android.content.SharedPreferences sharedPref = SecurePreferences.get(requireContext());
         appPreferences = sharedPref;
         String serverUrl = sharedPref.getString("server_url", null);
         if (serverUrl == null || serverUrl.isEmpty()) {
@@ -666,7 +666,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
     private boolean isVendorVerifyOnlyMode() {
         try {
-            android.content.SharedPreferences prefs = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+            android.content.SharedPreferences prefs = SecurePreferences.get(requireContext());
             String role = prefs.getString("role", null);
             if (role == null || role.trim().isEmpty()) {
                 role = prefs.getString("offline_saved_role", "user");
@@ -901,7 +901,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
         try {
             String deviceId = Settings.Secure.getString(requireContext().getContentResolver(), Settings.Secure.ANDROID_ID);
             requestDeviceId = deviceId;
-            android.content.SharedPreferences prefs = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+            android.content.SharedPreferences prefs = SecurePreferences.get(requireContext());
             String deviceName = prefs.getString("device_name", null);
             if (deviceName == null || deviceName.isEmpty()) {
                 if (deviceId != null && deviceId.length() >= 8) {
@@ -1183,7 +1183,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
     private void speakAttendanceMessage(String message) {
         try {
-            android.content.SharedPreferences prefs = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+            android.content.SharedPreferences prefs = SecurePreferences.get(requireContext());
             if (!prefs.getBoolean("voice_greeting_enabled", true) || tts == null) return;
             tts.speak(message, TextToSpeech.QUEUE_FLUSH, null, "attendance_already_marked");
         } catch (Exception ignored) {}
@@ -1247,7 +1247,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
     private void speakAttendanceGreeting(String name, String status) {
         try {
-            android.content.SharedPreferences prefs = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+            android.content.SharedPreferences prefs = SecurePreferences.get(requireContext());
             if (!prefs.getBoolean("voice_greeting_enabled", true) || tts == null) return;
             String greeting = AttendanceVoiceMessage.success(name, status);
             tts.speak(greeting, TextToSpeech.QUEUE_FLUSH, null, "attendance_greeting");
@@ -1256,7 +1256,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
     private boolean isHostelBusinessSelected() {
         try {
-            android.content.SharedPreferences prefs = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+            android.content.SharedPreferences prefs = SecurePreferences.get(requireContext());
             String value = prefs.getString("selected_business_type_code", null);
             if (value == null || value.trim().isEmpty()) {
                 value = prefs.getString("selected_business_type", "");
@@ -1280,7 +1280,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
         String displayNames = displayNamesBuilder.length() == 0
                 ? "employee" : displayNamesBuilder.toString();
         try {
-            android.content.SharedPreferences prefs = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+            android.content.SharedPreferences prefs = SecurePreferences.get(requireContext());
             if (prefs.getBoolean("voice_greeting_enabled", true) && tts != null) {
                 tts.speak(
                         spokenMessage,
@@ -1541,7 +1541,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
                 // Get Vendor ID
                 if (getContext() == null) return;
-                android.content.SharedPreferences prefs = getContext().getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE);
+                android.content.SharedPreferences prefs = SecurePreferences.get(getContext());
                 int vendorId = prefs.getInt("vendor_id", -1);
                 Integer vendorIdObj = (vendorId != -1) ? vendorId : null;
 
@@ -1611,7 +1611,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
             int configuredMaxFaces = FaceProcessingLimitPolicy.DEFAULT_LIMIT;
             try {
-                android.content.SharedPreferences prefs = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+                android.content.SharedPreferences prefs = SecurePreferences.get(requireContext());
                 configuredMaxFaces = FaceProcessingLimitPolicy.clamp(
                         prefs.getInt("max_faces_per_frame", FaceProcessingLimitPolicy.DEFAULT_LIMIT));
             } catch (Exception ignored) {}
@@ -1770,7 +1770,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                     List<RecognizedFaceMatch> readyToMark = new java.util.ArrayList<>();
                     int cooldown = 30;
                     try {
-                        android.content.SharedPreferences prefs = requireContext().getSharedPreferences("app_prefs", Context.MODE_PRIVATE);
+                        android.content.SharedPreferences prefs = SecurePreferences.get(requireContext());
                         cooldown = prefs.getInt("cooldown_seconds", 30);
                     } catch (Exception ignored) {}
 

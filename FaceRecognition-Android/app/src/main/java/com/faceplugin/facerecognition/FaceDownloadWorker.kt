@@ -16,7 +16,7 @@ import java.security.MessageDigest
 
 class FaceDownloadWorker(appContext: Context, params: WorkerParameters) : Worker(appContext, params) {
     override fun doWork(): Result {
-        val prefs = applicationContext.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         val baseUrl = prefs.getString("server_url", RetrofitClient.getBaseUrl())
         val token = prefs.getString("token", null)
         if (baseUrl != null) RetrofitClient.setBaseUrl(baseUrl)

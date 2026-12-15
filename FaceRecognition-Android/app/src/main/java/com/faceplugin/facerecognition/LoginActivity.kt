@@ -36,8 +36,18 @@ import com.google.android.gms.location.LocationSettingsRequest
 import com.google.android.gms.location.Priority
 import com.google.android.gms.common.api.ResolvableApiException
 import android.content.IntentSender
+import android.util.Base64
+import java.security.SecureRandom
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 class LoginActivity : AppCompatActivity() {
+
+    companion object {
+        private const val OFFLINE_KDF_VERSION = 2
+        private const val OFFLINE_KDF_ITERATIONS = 180_000
+        private const val OFFLINE_KDF_BITS = 256
+    }
 
     private val REQUEST_CHECK_SETTINGS = 1001
     private val REQUEST_PERMISSIONS = 100
@@ -136,7 +146,7 @@ class LoginActivity : AppCompatActivity() {
         }
 
         try {
-            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+            val prefs = SecurePreferences.get(applicationContext)
             var code = prefs.getString("selected_business_type_code", null)
             var label = prefs.getString("selected_business_type_label", null)
             if (code.isNullOrBlank()) {
@@ -185,7 +195,7 @@ class LoginActivity : AppCompatActivity() {
                 }
                 
                 val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
-                val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                val prefs = SecurePreferences.get(applicationContext)
                 var vendorId = prefs.getInt("vendor_id", -1)
                 // Fall back to the vendor resolved from business selection before
                 // defaulting to 1, matching EnrollFragment. Otherwise first-time
@@ -282,7 +292,7 @@ class LoginActivity : AppCompatActivity() {
 
             if (!online) {
                 if (tryOfflineLogin(username, password)) {
-                    val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                    val prefs = SecurePreferences.get(applicationContext)
                     val target = getTargetActivity(prefs)
                     val intent = Intent(this@LoginActivity, target)
                     startActivity(intent)
@@ -304,7 +314,7 @@ class LoginActivity : AppCompatActivity() {
                         val isKiosk = body?.isKiosk == true
                         
                         // Save login state
-                        val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                        val prefs = SecurePreferences.get(applicationContext)
                         val editor = prefs.edit()
                         editor.putString("username", username)
                         if (!role.isNullOrBlank()) editor.putString("role", role)
@@ -333,8 +343,9 @@ class LoginActivity : AppCompatActivity() {
                                 editor.putString("cached_registration_config", cached)
                             }
                         } catch (_: Exception) {}
-                        val kioskPin = body?.kioskPin ?: "8888"
-                        editor.putString("kiosk_pin", kioskPin)
+                        val kioskPin = body?.kioskPin?.takeIf { it.isNotBlank() }
+                        if (kioskPin != null) editor.putString("kiosk_pin", kioskPin)
+                        else editor.remove("kiosk_pin")
                         editor.apply()
                         saveOfflineUserCredentials(username, password, role, token, vendorId, companyId, kioskPin, isKiosk)
 
@@ -345,7 +356,7 @@ class LoginActivity : AppCompatActivity() {
 
                         // Prompt for device place on first run (or if admin configured slots and not yet confirmed)
                         try {
-                            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                            val prefs = SecurePreferences.get(applicationContext)
                             val cachedName = prefs.getString("device_name", null)
                             val alreadyPrompted = try { prefs.getBoolean("place_onboarded", false) } catch (_: Exception) { false }
                             val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
@@ -562,21 +573,21 @@ class LoginActivity : AppCompatActivity() {
                 set.start()
                 shine.postDelayed({
                     shine.visibility = View.GONE
-                    val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                    val prefs = SecurePreferences.get(applicationContext)
                     val target = getTargetActivity(prefs)
                     val intent = Intent(this@LoginActivity, target)
                     startActivity(intent)
                     finish()
                 }, 280)
             } else {
-                val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                val prefs = SecurePreferences.get(applicationContext)
                 val target = getTargetActivity(prefs)
                 val intent = Intent(this@LoginActivity, target)
                 startActivity(intent)
                 finish()
             }
         } catch (_: Exception) {
-            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+            val prefs = SecurePreferences.get(applicationContext)
             val target = getTargetActivity(prefs)
             val intent = Intent(this@LoginActivity, target)
             startActivity(intent)
@@ -617,7 +628,7 @@ class LoginActivity : AppCompatActivity() {
                 if (!url.endsWith("/")) url += "/"
                 RetrofitClient.setBaseUrl(url)
                 
-                val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+                val prefs = SecurePreferences.get(applicationContext)
                 prefs.edit().putString("server_url", url).apply()
                 
                 findViewById<TextView>(R.id.tv_server_url).text = "Server: $url"
@@ -657,24 +668,28 @@ class LoginActivity : AppCompatActivity() {
         isKiosk: Boolean
     ) {
         try {
-            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+            val prefs = SecurePreferences.get(applicationContext)
             val editor = prefs.edit()
             val normalizedUser = username.trim().lowercase()
-            val hash = offlineLoginHash(username, password)
+            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val hash = deriveOfflinePassword(password, salt)
             val userKey = "offline_user_" + hashString(normalizedUser)
             val userObj = org.json.JSONObject().apply {
                 put("username", username)
                 put("hash", hash)
+                put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
+                put("kdf_version", OFFLINE_KDF_VERSION)
+                put("kdf_iterations", OFFLINE_KDF_ITERATIONS)
                 put("role", role ?: "user")
                 put("token", token ?: "")
                 put("vendor_id", vendorId ?: -1)
                 put("company_id", companyId ?: -1)
-                put("kiosk_pin", kioskPin ?: "8888")
+                if (!kioskPin.isNullOrBlank()) put("kiosk_pin", kioskPin)
                 put("is_kiosk", isKiosk)
             }
             editor.putString(userKey, userObj.toString())
             editor.putString("offline_username", username)
-            editor.putString("offline_login_hash", hash)
+            editor.remove("offline_login_hash")
             editor.putString("offline_saved_role", role ?: "user")
             editor.putString("offline_saved_token", token ?: "")
             editor.putInt("offline_saved_vendor_id", vendorId ?: -1)
@@ -697,32 +712,61 @@ class LoginActivity : AppCompatActivity() {
         return hashString("${username.trim().lowercase()}:$password")
     }
 
+    private fun deriveOfflinePassword(password: String, salt: ByteArray, iterations: Int = OFFLINE_KDF_ITERATIONS): String {
+        val spec = PBEKeySpec(password.toCharArray(), salt, iterations, OFFLINE_KDF_BITS)
+        return try {
+            val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun constantTimeEquals(expected: String, actual: String): Boolean {
+        if (expected.isEmpty() || actual.isEmpty()) return false
+        return MessageDigest.isEqual(
+            expected.toByteArray(Charsets.UTF_8),
+            actual.toByteArray(Charsets.UTF_8)
+        )
+    }
+
     private fun tryOfflineLogin(username: String, password: String): Boolean {
-        val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
+        val prefs = SecurePreferences.get(applicationContext)
         val normalizedUser = username.trim().lowercase()
         val userKey = "offline_user_" + hashString(normalizedUser)
         val userJsonStr = prefs.getString(userKey, null)
-        val candidateHash = offlineLoginHash(username, password)
+        val legacyCandidateHash = offlineLoginHash(username, password)
 
         var authenticated = false
+        var needsPasswordUpgrade = false
         var targetRole: String? = null
         var targetToken: String? = null
         var targetVendorId = -1
         var targetCompanyId = -1
-        var targetKioskPin = "8888"
+        var targetKioskPin: String? = null
         var targetIsKiosk = false
 
         if (!userJsonStr.isNullOrBlank()) {
             try {
                 val obj = org.json.JSONObject(userJsonStr)
                 val storedHash = obj.optString("hash", "")
-                if (storedHash.isNotEmpty() && storedHash == candidateHash) {
+                val kdfVersion = obj.optInt("kdf_version", 1)
+                val candidateHash = if (kdfVersion >= OFFLINE_KDF_VERSION) {
+                    val salt = Base64.decode(obj.getString("salt"), Base64.NO_WRAP)
+                    val iterations = obj.optInt("kdf_iterations", OFFLINE_KDF_ITERATIONS)
+                        .coerceIn(100_000, 1_000_000)
+                    deriveOfflinePassword(password, salt, iterations)
+                } else {
+                    needsPasswordUpgrade = true
+                    legacyCandidateHash
+                }
+                if (constantTimeEquals(storedHash, candidateHash)) {
                     authenticated = true
                     targetRole = obj.optString("role", "user")
                     targetToken = obj.optString("token", "")
                     targetVendorId = obj.optInt("vendor_id", -1)
                     targetCompanyId = obj.optInt("company_id", -1)
-                    targetKioskPin = obj.optString("kiosk_pin", "8888")
+                    targetKioskPin = obj.optString("kiosk_pin", "").takeIf { it.isNotBlank() }
                     targetIsKiosk = obj.optBoolean("is_kiosk", false)
                 }
             } catch (_: Exception) {}
@@ -732,8 +776,10 @@ class LoginActivity : AppCompatActivity() {
         if (!authenticated) {
             val savedUser = prefs.getString("offline_username", null) ?: prefs.getString("username", null)
             val savedHash = prefs.getString("offline_login_hash", null)
-            if (!savedUser.isNullOrBlank() && savedUser.equals(username, ignoreCase = true) && savedHash == candidateHash) {
+            if (!savedUser.isNullOrBlank() && savedUser.equals(username, ignoreCase = true) &&
+                savedHash != null && constantTimeEquals(savedHash, legacyCandidateHash)) {
                 authenticated = true
+                needsPasswordUpgrade = true
                 targetRole = prefs.getString("offline_saved_role", null) ?: prefs.getString("role", "user")
                 targetToken = prefs.getString("offline_saved_token", null) ?: prefs.getString("token", "")
                 targetVendorId = prefs.getInt("offline_saved_vendor_id", -1).let {
@@ -742,7 +788,7 @@ class LoginActivity : AppCompatActivity() {
                 targetCompanyId = prefs.getInt("offline_saved_company_id", -1).let {
                     if (it != -1) it else prefs.getInt("company_id", -1)
                 }
-                targetKioskPin = prefs.getString("kiosk_pin", "8888") ?: "8888"
+                targetKioskPin = prefs.getString("kiosk_pin", null)?.takeIf { it.isNotBlank() }
                 targetIsKiosk = prefs.getBoolean("offline_saved_is_kiosk", false)
             }
         }
@@ -763,9 +809,22 @@ class LoginActivity : AppCompatActivity() {
         if (targetCompanyId != -1) {
             editor.putInt("company_id", targetCompanyId)
         }
-        editor.putString("kiosk_pin", targetKioskPin)
+        if (!targetKioskPin.isNullOrBlank()) editor.putString("kiosk_pin", targetKioskPin)
+        else editor.remove("kiosk_pin")
         editor.putBoolean("is_kiosk", targetIsKiosk)
         editor.apply()
+        if (needsPasswordUpgrade) {
+            saveOfflineUserCredentials(
+                username,
+                password,
+                targetRole,
+                targetToken,
+                targetVendorId.takeIf { it != -1 },
+                targetCompanyId.takeIf { it != -1 },
+                targetKioskPin,
+                targetIsKiosk
+            )
+        }
         return true
     }
 
@@ -783,7 +842,7 @@ class LoginActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (ungranted.isNotEmpty()) {
-            val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+            val prefs = SecurePreferences.get(applicationContext)
             val disclosureAccepted = prefs.getBoolean("privacy_disclosure_accepted", false)
             if (!disclosureAccepted) {
                 showProminentPrivacyDisclosure(ungranted)
@@ -806,7 +865,7 @@ class LoginActivity : AppCompatActivity() {
                 "Learn more at https://tapinx.in/privacy-policy"
             )
             .setPositiveButton("Agree & Continue") { _, _ ->
-                getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+                SecurePreferences.get(applicationContext)
                     .edit()
                     .putBoolean("privacy_disclosure_accepted", true)
                     .apply()

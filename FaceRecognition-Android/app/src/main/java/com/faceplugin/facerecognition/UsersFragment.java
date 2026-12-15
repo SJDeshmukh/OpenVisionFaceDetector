@@ -241,7 +241,7 @@ public class UsersFragment extends Fragment {
             online = NetworkUtils.INSTANCE.isOnline(requireContext().getApplicationContext());
         } catch (Exception ignored) {}
 
-        android.content.SharedPreferences prefs = requireContext().getApplicationContext().getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE);
+        android.content.SharedPreferences prefs = SecurePreferences.get(requireContext());
         String baseUrl = prefs.getString("server_url", RetrofitClient.getBaseUrl());
         String token = prefs.getString("token", null);
         if (baseUrl != null) RetrofitClient.setBaseUrl(baseUrl);
@@ -383,7 +383,7 @@ public class UsersFragment extends Fragment {
         } catch (Exception ignored) {}
 
         boolean cloudSync = "true".equalsIgnoreCase(
-                requireContext().getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE)
+                SecurePreferences.get(requireContext())
                         .getString("cloud_sync", "true"));
 
         if (isOnline && cloudSync) {
@@ -438,7 +438,7 @@ public class UsersFragment extends Fragment {
         
         // Add vendor_id as a fallback for authentication
         if (getContext() != null) {
-            int vendorId = getContext().getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE).getInt("vendor_id", -1);
+            int vendorId = SecurePreferences.get(getContext()).getInt("vendor_id", -1);
             if (vendorId != -1) {
                 json.addProperty("vendor_id", vendorId);
             }
