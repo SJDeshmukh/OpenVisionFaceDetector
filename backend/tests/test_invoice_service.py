@@ -52,6 +52,16 @@ class InvoiceServiceTest(unittest.TestCase):
         result = validate_template(self.template, default_template(self.vendor))
         self.assertIn({"key": "GSTIN", "value": "27TEST1234"}, result["bill_to"])
 
+    def test_default_billed_by_uses_openvisionx_invoice_identity(self):
+        self.assertEqual(self.template["bill_from"], [
+            {"key": "Company", "value": "OpenVisionX (TapInX)"},
+            {"key": "Name", "value": "Pratibha Jayant Deshmukh"},
+            {"key": "Address", "value": "Govind Nagar, Nashik, Maharashtra, 422009"},
+            {"key": "GSTIN", "value": "27BKEPD0576R1ZQ"},
+            {"key": "Email", "value": "openvisionx@gmail.com"},
+            {"key": "Phone", "value": "+91 93704 49595"},
+        ])
+
     def test_vendor_email_prefills_editable_invoice_recipient(self):
         self.assertEqual(self.template["recipient_email"], "billing@example.com")
         self.assertEqual(self.draft["recipient_email"], "billing@example.com")

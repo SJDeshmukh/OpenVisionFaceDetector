@@ -183,9 +183,9 @@ def default_template(vendor):
         "recipient_email": _email(vendor.get("email"), "vendor.email"),
         "bill_from": [
             {"key": "Company", "value": "OpenVisionX (TapInX)"},
-            {"key": "Name", "value": "Sudhanshu Jayant Deshmukh"},
+            {"key": "Name", "value": "Pratibha Jayant Deshmukh"},
             {"key": "Address", "value": "Govind Nagar, Nashik, Maharashtra, 422009"},
-            {"key": "PAN", "value": "GFLPD8686H"},
+            {"key": "GSTIN", "value": "27BKEPD0576R1ZQ"},
             {"key": "Email", "value": "openvisionx@gmail.com"},
             {"key": "Phone", "value": "+91 93704 49595"},
         ],
