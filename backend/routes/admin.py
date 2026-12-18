@@ -3513,6 +3513,14 @@ def generate_invoice(vendor_id):
     conn.commit()
     from services.invoice_service import queue_invoice_email
     email_delivery = queue_invoice_email(invoice_id)
+    logger.info(
+        "Invoice generated and email dispatch requested invoice_id=%s invoice_number=%s vendor_id=%s recipient=%s delivery_status=%s",
+        invoice_id,
+        document["invoice_number"],
+        vendor_id,
+        document.get("recipient_email"),
+        email_delivery,
+    )
     # The vendor subscription response embeds its invoice list and is cached for
     # an hour. Invalidate it immediately so Vendor Settings sees this invoice.
     cache_delete(f"vendor:{vendor_id}:subscription")

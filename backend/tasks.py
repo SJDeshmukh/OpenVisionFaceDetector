@@ -1,3 +1,7 @@
+import logging
+
+logger = logging.getLogger(__name__)
+
 try:
     from celery_app import celery
     from celery.signals import task_prerun, task_postrun, task_failure, task_retry, task_received, task_revoked
@@ -440,10 +444,31 @@ if celery:
     def send_invoice_email_task(self, invoice_id):
         from services.invoice_service import deliver_invoice_email, record_invoice_email_status
 
+        logger.info(
+            "Invoice email task started invoice_id=%s task_id=%s attempt=%s",
+            invoice_id,
+            self.request.id,
+            self.request.retries + 1,
+        )
         try:
-            return deliver_invoice_email(invoice_id)
+            result = deliver_invoice_email(invoice_id)
+            logger.info(
+                "Invoice email task succeeded invoice_id=%s task_id=%s status=%s",
+                invoice_id,
+                self.request.id,
+                result.get("status") if isinstance(result, dict) else "completed",
+            )
+            return result
         except Exception as exc:
             final_attempt = self.request.retries >= self.max_retries
+            logger.exception(
+                "Invoice email task failed invoice_id=%s task_id=%s attempt=%s final_attempt=%s error=%s",
+                invoice_id,
+                self.request.id,
+                self.request.retries + 1,
+                final_attempt,
+                exc,
+            )
             record_invoice_email_status(
                 invoice_id,
                 "failed" if final_attempt else "retrying",

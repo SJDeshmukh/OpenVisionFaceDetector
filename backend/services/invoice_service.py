@@ -510,12 +510,14 @@ def record_invoice_email_status(invoice_id, status, *, message_id=None, error=No
     """Persist delivery status in the immutable invoice snapshot metadata."""
     from utils import get_db_connection
 
+    logger.info("Invoice email status update invoice_id=%s status=%s", invoice_id, status)
     conn = get_db_connection()
     try:
         c = conn.cursor()
         c.execute("SELECT details FROM invoices WHERE id = ?", (invoice_id,))
         row = c.fetchone()
         if not row:
+            logger.warning("Invoice email status update skipped: invoice_id=%s was not found", invoice_id)
             return
         raw = row["details"] if hasattr(row, "keys") else row[0]
         details = load_json(raw, {})
@@ -530,6 +532,7 @@ def record_invoice_email_status(invoice_id, status, *, message_id=None, error=No
         details["email_delivery"] = delivery
         c.execute("UPDATE invoices SET details = ? WHERE id = ?", (json.dumps(details), invoice_id))
         conn.commit()
+        logger.info("Invoice email status persisted invoice_id=%s status=%s", invoice_id, status)
     except Exception:
         conn.rollback()
         logger.exception("Unable to record invoice email status for invoice %s", invoice_id)
@@ -542,6 +545,7 @@ def deliver_invoice_email(invoice_id):
     from services.email_service import send_email
     from utils import get_db_connection
 
+    logger.info("Invoice email delivery started invoice_id=%s", invoice_id)
     conn = get_db_connection()
     conn.row_factory = __import__("sqlite3").Row
     try:
@@ -562,6 +566,13 @@ def deliver_invoice_email(invoice_id):
     if not isinstance(document, dict):
         raise InvoiceValidationError("Invoice has no printable document snapshot")
     message = build_invoice_email(data, document, details.get("billing_period"))
+    logger.info(
+        "Invoice email prepared invoice_id=%s vendor_id=%s recipient=%s invoice_number=%s",
+        invoice_id,
+        data["vendor_id"],
+        message["recipient"],
+        document.get("invoice_number"),
+    )
 
     # A retry after a worker restart must not resend an invoice already logged as sent.
     conn = get_db_connection()
@@ -576,11 +587,13 @@ def deliver_invoice_email(invoice_id):
     finally:
         conn.close()
     if already_sent:
+        logger.info("Invoice email already sent; skipping duplicate invoice_id=%s recipient=%s", invoice_id, message["recipient"])
         record_invoice_email_status(invoice_id, "sent")
         return {"status": "already_sent", "recipient": message["recipient"]}
 
     record_invoice_email_status(invoice_id, "sending")
     pdf = render_invoice_pdf(document, details.get("billing_period"))
+    logger.info("Invoice PDF rendered for email invoice_id=%s bytes=%s", invoice_id, len(pdf.getvalue()))
     message_id = send_email(
         message["subject"],
         message["body"],
@@ -591,18 +604,21 @@ def deliver_invoice_email(invoice_id):
         email_type="invoice",
     )
     record_invoice_email_status(invoice_id, "sent", message_id=message_id)
+    logger.info("Invoice email delivery completed invoice_id=%s recipient=%s", invoice_id, message["recipient"])
     return {"status": "sent", "recipient": message["recipient"], "message_id": message_id}
 
 
 def queue_invoice_email(invoice_id):
     """Queue delivery, with a local background fallback when the broker is unavailable."""
+    logger.info("Queueing invoice email invoice_id=%s queue=reports", invoice_id)
     record_invoice_email_status(invoice_id, "queued")
     try:
         from tasks import send_invoice_email_task
-        send_invoice_email_task.apply_async(args=[invoice_id], queue="reports")
+        queued_task = send_invoice_email_task.apply_async(args=[invoice_id], queue="reports")
+        logger.info("Invoice email queued invoice_id=%s task_id=%s queue=reports", invoice_id, queued_task.id)
         return "queued"
-    except Exception:
-        logger.warning("Invoice email could not be queued; using local delivery fallback", exc_info=True)
+    except Exception as exc:
+        logger.warning("Invoice email could not be queued invoice_id=%s error=%s; using local delivery fallback", invoice_id, exc, exc_info=True)
 
     def _deliver():
         try:
@@ -614,6 +630,7 @@ def queue_invoice_email(invoice_id):
     record_invoice_email_status(invoice_id, "queued_local")
     try:
         threading.Thread(target=_deliver, daemon=True, name=f"invoice-email-{invoice_id}").start()
+        logger.info("Invoice email local fallback started invoice_id=%s", invoice_id)
     except Exception as exc:
         record_invoice_email_status(invoice_id, "failed", error=exc)
         logger.exception("Unable to start local invoice email delivery for invoice %s", invoice_id)

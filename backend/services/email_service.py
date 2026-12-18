@@ -53,6 +53,14 @@ def send_email(subject, text_body, recipient, attachments=None, html_body=None, 
 
     if not username or not password:
         err_msg = "SMTP is not configured. Set SMTP_USERNAME and SMTP_PASSWORD."
+        logger.error(
+            "Email delivery configuration missing email_type=%s vendor_id=%s recipient=%s username_configured=%s password_configured=%s",
+            email_type,
+            vendor_id,
+            recipient,
+            bool(username),
+            bool(password),
+        )
         _log_vendor_email(vendor_id, recipient, subject, email_type, status="failed", error_message=err_msg)
         raise EmailConfigurationError(err_msg)
 
@@ -122,6 +130,16 @@ def send_email(subject, text_body, recipient, attachments=None, html_body=None, 
         maintype, subtype = item.get("mimetype", "application/octet-stream").split("/", 1)
         message.add_attachment(payload, maintype=maintype, subtype=subtype, filename=item["filename"])
 
+    logger.info(
+        "SMTP delivery starting email_type=%s vendor_id=%s recipient=%s host=%s port=%s sender=%s attachments=%s",
+        email_type,
+        vendor_id,
+        recipient,
+        host,
+        port,
+        sender,
+        len(attachments or []),
+    )
     try:
         with smtplib.SMTP(host, port, timeout=30) as server:
             server.ehlo()
@@ -132,8 +150,18 @@ def send_email(subject, text_body, recipient, attachments=None, html_body=None, 
             if refused:
                 raise smtplib.SMTPRecipientsRefused(refused)
         _log_vendor_email(vendor_id, recipient, subject, email_type, status="sent")
+        logger.info("SMTP delivery succeeded email_type=%s vendor_id=%s recipient=%s", email_type, vendor_id, recipient)
     except Exception as e:
         _log_vendor_email(vendor_id, recipient, subject, email_type, status="failed", error_message=str(e))
+        logger.exception(
+            "SMTP delivery failed email_type=%s vendor_id=%s recipient=%s host=%s port=%s error=%s",
+            email_type,
+            vendor_id,
+            recipient,
+            host,
+            port,
+            e,
+        )
         raise
 
     return message["Message-ID"]
