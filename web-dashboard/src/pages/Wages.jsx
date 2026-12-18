@@ -77,6 +77,7 @@ const Wages = () => {
   const [disableStatutoryOpen, setDisableStatutoryOpen] = useState(false);
   const [disableStatutoryPassword, setDisableStatutoryPassword] = useState('');
   const [disableStatutoryError, setDisableStatutoryError] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
   const lateMarkEnabled = Boolean(user?.features?.includes('late_mark'));
   const payrollRequestRef = useRef(null);
 
@@ -282,6 +283,20 @@ const Wages = () => {
   useEffect(() => () => {
     if (payrollRequestRef.current) payrollRequestRef.current.abort();
   }, []);
+
+  const wagesPerPage = 25;
+  const totalPages = Math.max(1, Math.ceil(payrollData.length / wagesPerPage));
+  const visiblePage = Math.min(currentPage, totalPages);
+  const pageStart = (visiblePage - 1) * wagesPerPage;
+  const paginatedPayrollData = payrollData.slice(pageStart, pageStart + wagesPerPage);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [startDate, endDate]);
+
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
 
   // Persist unsaved edits so they survive a page refresh.
   useEffect(() => {
@@ -1060,8 +1075,10 @@ const Wages = () => {
                   </td>
                 </tr>
               ) : (
-                payrollData.map((person, index) => (
-                  <tr key={person.name} className="hover:bg-slate-50 transition-colors">
+                paginatedPayrollData.map((person, index) => {
+                  const payrollIndex = pageStart + index;
+                  return (
+                  <tr key={person.person_id || `${person.name}-${payrollIndex}`} className="hover:bg-slate-50 transition-colors">
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-3">
                         <div className="relative w-10 h-10 rounded-full bg-slate-200 overflow-hidden flex-shrink-0 border border-slate-300">
@@ -1100,7 +1117,7 @@ const Wages = () => {
                           min="0"
                           step="0.01"
                           value={person.daily_wage}
-                          onChange={(e) => handleWageChange(index, 'daily_wage', e.target.value)}
+                          onChange={(e) => handleWageChange(payrollIndex, 'daily_wage', e.target.value)}
                           className="w-20 px-2 py-1 border border-slate-200 rounded text-right text-sm focus:ring-2 focus:ring-blue-500 font-medium text-slate-700 bg-slate-50 focus:bg-white"
                           placeholder="0.00"
                         />
@@ -1113,7 +1130,7 @@ const Wages = () => {
                             <input
                               type="checkbox"
                               checked={person.pf_enabled}
-                              onChange={(e) => handleWageChange(index, 'pf_enabled', e.target.checked)}
+                              onChange={(e) => handleWageChange(payrollIndex, 'pf_enabled', e.target.checked)}
                               className="w-3 h-3 rounded text-blue-600"
                             />
                             PF
@@ -1127,7 +1144,7 @@ const Wages = () => {
                             <input
                               type="checkbox"
                               checked={person.esi_enabled}
-                              onChange={(e) => handleWageChange(index, 'esi_enabled', e.target.checked)}
+                              onChange={(e) => handleWageChange(payrollIndex, 'esi_enabled', e.target.checked)}
                               className="w-3 h-3 rounded text-green-600"
                             />
                             ESI
@@ -1141,7 +1158,7 @@ const Wages = () => {
                             <input
                               type="checkbox"
                               checked={person.gratuity_enabled}
-                              onChange={(e) => handleWageChange(index, 'gratuity_enabled', e.target.checked)}
+                              onChange={(e) => handleWageChange(payrollIndex, 'gratuity_enabled', e.target.checked)}
                               className="w-3 h-3 rounded text-amber-600"
                             />
                             GRA
@@ -1161,7 +1178,7 @@ const Wages = () => {
                             min="0"
                             placeholder={globalSettings.allowance}
                             value={person.late_allowance_days ?? ''}
-                            onChange={(e) => handleWageChange(index, 'late_allowance_days', e.target.value)}
+                            onChange={(e) => handleWageChange(payrollIndex, 'late_allowance_days', e.target.value)}
                             className="w-12 px-1 py-0.5 border border-slate-200 rounded text-center text-xs"
                           />
                         </div>
@@ -1173,7 +1190,7 @@ const Wages = () => {
                             step="0.01"
                             placeholder={globalSettings.deduction}
                             value={person.late_deduction_amount ?? ''}
-                            onChange={(e) => handleWageChange(index, 'late_deduction_amount', e.target.value)}
+                            onChange={(e) => handleWageChange(payrollIndex, 'late_deduction_amount', e.target.value)}
                             className="w-12 px-1 py-0.5 border border-slate-200 rounded text-center text-xs"
                           />
                         </div>
@@ -1215,7 +1232,8 @@ const Wages = () => {
                       </button>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
             {payrollData.length > 0 && (
@@ -1229,6 +1247,16 @@ const Wages = () => {
               </tfoot>
             )}
           </table>
+        </div>
+        <div className="mt-4 flex items-center justify-between rounded-xl border border-slate-200 bg-white p-4 text-xs font-medium text-slate-500 shadow-sm">
+          <div>
+            Showing <span className="font-bold text-slate-800">{payrollData.length ? pageStart + 1 : 0}</span> to <span className="font-bold text-slate-800">{Math.min(pageStart + wagesPerPage, payrollData.length)}</span> of <span className="font-bold text-slate-800">{payrollData.length}</span> results
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => setCurrentPage(page => Math.max(1, page - 1))} disabled={visiblePage === 1} className="rounded-lg border border-slate-200 px-3 py-1.5 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">Previous</button>
+            <span className="px-2 font-bold text-slate-700">Page {visiblePage} of {totalPages}</span>
+            <button type="button" onClick={() => setCurrentPage(page => Math.min(totalPages, page + 1))} disabled={visiblePage === totalPages} className="rounded-lg border border-slate-200 px-3 py-1.5 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">Next</button>
+          </div>
         </div>
       </div>
       {finalizeOpen && (
