@@ -46,7 +46,12 @@ def migrate_table_idempotent(src_conn, dst_conn, table_name, columns, conflict_c
         # PostgreSQL Logic
         placeholders = ', '.join(['%s'] * len(columns))
         conflict_clause = ""
-        if conflict_col:
+        if table_name == 'invoice_sequences':
+            conflict_clause = (
+                " ON CONFLICT (financial_year) DO UPDATE SET "
+                "last_value = GREATEST(invoice_sequences.last_value, EXCLUDED.last_value)"
+            )
+        elif conflict_col:
             conflict_clause = f" ON CONFLICT ({conflict_col}) DO NOTHING"
         
         insert_query = f"INSERT INTO {table_name} ({cols_str}) VALUES %s {conflict_clause}"
@@ -76,7 +81,14 @@ def migrate_table_idempotent(src_conn, dst_conn, table_name, columns, conflict_c
     else:
         # SQLite Logic
         placeholders = ', '.join(['?'] * len(columns))
-        insert_query = f"INSERT OR IGNORE INTO {table_name} ({cols_str}) VALUES ({placeholders})"
+        if table_name == 'invoice_sequences':
+            insert_query = (
+                f"INSERT INTO {table_name} ({cols_str}) VALUES ({placeholders}) "
+                "ON CONFLICT(financial_year) DO UPDATE SET "
+                "last_value = MAX(invoice_sequences.last_value, excluded.last_value)"
+            )
+        else:
+            insert_query = f"INSERT OR IGNORE INTO {table_name} ({cols_str}) VALUES ({placeholders})"
         try:
             dc.executemany(insert_query, data)
         except Exception as e:
@@ -124,6 +136,9 @@ def run_restore(sqlite_backup_path):
         ('active_sessions', ['token', 'username', 'vendor_id', 'device_id', 'platform', 'last_active', 'created_at'], 'token'),
         ('vendor_devices', ['id', 'vendor_id', 'device_id', 'device_name', 'registered_at', 'last_login_at']),
         ('invoices', ['id', 'vendor_id', 'amount', 'status', 'due_date', 'generated_at', 'paid_at', 'invoice_date', 'details']),
+        ('invoice_profiles', ['vendor_id', 'template_json', 'updated_at'], 'vendor_id'),
+        ('invoice_periods', ['id', 'vendor_id', 'name', 'start_date', 'end_date', 'created_at']),
+        ('invoice_sequences', ['financial_year', 'last_value'], 'financial_year'),
         ('audit_logs', ['id', 'actor_username', 'actor_role', 'target_vendor_id', 'action', 'details', 'ip', 'timestamp']),
         ('system_settings', ['key', 'value'], 'key'),
         ('parent_users', ['id', 'vendor_id', 'username', 'password', 'contact_email', 'contact_phone', 'student_number', 'selected_person_id', 'device_id', 'fcm_token', 'session_version', 'face_image', 'face_template', 'face_server_template', 'face_server_model_version', 'created_at']),
@@ -196,6 +211,9 @@ def run_backup(dest_path):
             ('active_sessions', ['token', 'username', 'vendor_id', 'device_id', 'platform', 'last_active', 'created_at'], 'token'),
             ('vendor_devices', ['id', 'vendor_id', 'device_id', 'device_name', 'registered_at', 'last_login_at']),
             ('invoices', ['id', 'vendor_id', 'amount', 'status', 'due_date', 'generated_at', 'paid_at', 'invoice_date', 'details']),
+            ('invoice_profiles', ['vendor_id', 'template_json', 'updated_at'], 'vendor_id'),
+            ('invoice_periods', ['id', 'vendor_id', 'name', 'start_date', 'end_date', 'created_at']),
+            ('invoice_sequences', ['financial_year', 'last_value'], 'financial_year'),
             ('audit_logs', ['id', 'actor_username', 'actor_role', 'target_vendor_id', 'action', 'details', 'ip', 'timestamp']),
             ('system_settings', ['key', 'value'], 'key'),
             ('parent_users', ['id', 'vendor_id', 'username', 'password', 'contact_email', 'contact_phone', 'student_number', 'selected_person_id', 'device_id', 'fcm_token', 'session_version', 'created_at']),

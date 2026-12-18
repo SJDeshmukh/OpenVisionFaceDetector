@@ -219,6 +219,8 @@ def process_delete_vendor_task(vendor_id):
             ("vendor_device_slots", f"DELETE FROM vendor_device_slots WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("vendor_devices", f"DELETE FROM vendor_devices WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("active_sessions", f"DELETE FROM active_sessions WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("invoice_periods", f"DELETE FROM invoice_periods WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("invoice_profiles", f"DELETE FROM invoice_profiles WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("invoices", f"DELETE FROM invoices WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("subscriptions", f"DELETE FROM subscriptions WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("companies", f"DELETE FROM companies WHERE vendor_id = {placeholder}", (vendor_id,)),
@@ -273,7 +275,7 @@ def process_delete_vendor_task(vendor_id):
                     "class_batches", "attendance", "leave_requests", "student_parents", 
                     "person_embeddings", "system_users", "parent_tokens", "parent_users", 
                     "faces", "leave_staff", "xchat_messages", "xchat_conversations", "vendor_device_slots", "vendor_devices",
-                    "active_sessions", "invoices", "subscriptions", "companies", "audit_logs", "vendors"
+                    "active_sessions", "invoice_periods", "invoices", "subscriptions", "companies", "audit_logs", "vendors"
                 ]
                 for t in tables:
                     try:

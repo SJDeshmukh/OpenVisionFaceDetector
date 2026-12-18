@@ -61,6 +61,8 @@ DIRECT_DELETE_ORDER = (
     "app_update_device_status",
     "vendor_device_slots",
     "vendor_devices",
+    "invoice_periods",
+    "invoice_profiles",
     "invoices",
     "subscriptions",
     "companies",

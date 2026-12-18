@@ -21,6 +21,7 @@ def bootstrap_db():
     
     # 4. Run schema migrations/checks for all database types
     add_missing_columns()
+    ensure_invoice_configuration_schema()
     assign_default_employee_shifts()
     repair_face_display_ids()
     ensure_audit_logs_table()
@@ -178,6 +179,22 @@ def add_performance_indexes():
         except Exception: pass
     conn.commit()
     conn.close()
+
+
+def ensure_invoice_configuration_schema():
+    """Create editable invoice profile and named billing-period storage."""
+    from services.invoice_service import ensure_invoice_configuration_tables
+
+    conn = get_db_connection()
+    try:
+        ensure_invoice_configuration_tables(conn)
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        logger.error("Invoice configuration schema migration failed: %s", exc)
+        raise
+    finally:
+        conn.close()
 
 
 def repair_face_display_ids():

@@ -62,7 +62,12 @@ def migrate_table(sqlite_conn, pg_conn, table_name, columns, pg_columns=None, co
     placeholders = ', '.join(['%s'] * len(pg_columns))
     
     conflict_clause = ""
-    if conflict_col:
+    if table_name == 'invoice_sequences':
+        conflict_clause = (
+            " ON CONFLICT (financial_year) DO UPDATE SET "
+            "last_value = GREATEST(invoice_sequences.last_value, EXCLUDED.last_value)"
+        )
+    elif conflict_col:
         conflict_clause = f" ON CONFLICT ({conflict_col}) DO NOTHING"
     
     insert_query = f"INSERT INTO {table_name} ({cols_str}) VALUES %s {conflict_clause}"
@@ -172,6 +177,9 @@ def run_safe_migration():
         ('invoices', 
          ['id', 'vendor_id', 'invoice_date', 'due_date', 'amount', 'status', 'details'], 
          None, 'id'),
+        ('invoice_profiles', ['vendor_id', 'template_json', 'updated_at'], None, 'vendor_id'),
+        ('invoice_periods', ['id', 'vendor_id', 'name', 'start_date', 'end_date', 'created_at'], None, 'id'),
+        ('invoice_sequences', ['financial_year', 'last_value'], None, 'financial_year'),
         ('audit_logs', ['id', 'actor_username', 'action', 'target_vendor_id', 'details', 'timestamp'], None, 'id'),
         ('system_settings', ['key', 'value'], None, 'key'),
         ('parent_users', 

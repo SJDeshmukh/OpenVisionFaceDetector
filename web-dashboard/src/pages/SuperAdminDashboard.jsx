@@ -169,6 +169,26 @@ const DayPicker = ({ title, values = [], onToggle }) => (
   </div>
 );
 
+const InvoiceKeyValueEditor = ({ title, value = [], onChange }) => (
+  <div className="rounded-xl border border-slate-200 p-4">
+    <div className="mb-3 flex items-center justify-between">
+      <h4 className="text-sm font-semibold text-slate-800">{title}</h4>
+      <button type="button" onClick={() => onChange([...value, { key: '', value: '' }])} className="text-xs font-semibold text-indigo-600 hover:text-indigo-800">+ Add field</button>
+    </div>
+    <div className="space-y-2">
+      {value.map((item, index) => (
+        <div key={`${title}-${index}`} className="grid grid-cols-[minmax(100px,0.7fr)_minmax(160px,1.6fr)_auto] gap-2">
+          <input value={item.key || ''} onChange={e => onChange(value.map((row, i) => i === index ? { ...row, key: e.target.value } : row))} placeholder="Field name" className="rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+          <input value={item.value || ''} onChange={e => onChange(value.map((row, i) => i === index ? { ...row, value: e.target.value } : row))} placeholder="Value" className="rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+          <button type="button" onClick={() => onChange(value.filter((_, i) => i !== index))} className="rounded-lg p-2 text-red-500 hover:bg-red-50" aria-label={`Remove ${item.key || 'field'}`}><Trash2 size={16} /></button>
+        </div>
+      ))}
+    </div>
+  </div>
+);
+
+const invoiceInputClass = 'mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100';
+
 const SuperAdminDashboard = () => {
   const { user } = useAuth();
   const [vendors, setVendors] = useState([]);
@@ -180,6 +200,9 @@ const SuperAdminDashboard = () => {
   const [passwordModal, setPasswordModal] = useState({ show: false, username: '' });
   const [deleteModal, setDeleteModal] = useState({ show: false, vendor: null });
   const [invoiceModal, setInvoiceModal] = useState({ show: false, vendor: null, invoices: [] });
+  const [invoiceEditor, setInvoiceEditor] = useState({ loading: false, saving: false, generating: false, template: null, draft: null, periods: [], selectedPeriodId: '' });
+  const [newInvoicePeriod, setNewInvoicePeriod] = useState({ name: '', start_date: '', end_date: '' });
+  const [editingInvoicePeriodId, setEditingInvoicePeriodId] = useState(null);
   const [newPassword, setNewPassword] = useState('');
   const [newVendor, setNewVendor] = useState({
     company_name: '', contact_person: '', phone: '', email: '',
@@ -1876,26 +1899,148 @@ const SuperAdminDashboard = () => {
     }
   };
   const handleViewInvoices = async (vendor) => {
+    setEditingInvoicePeriodId(null);
+    setNewInvoicePeriod({ name: '', start_date: '', end_date: '' });
+    setInvoiceModal({ show: true, vendor: vendor, invoices: [] });
+    setInvoiceEditor(prev => ({ ...prev, loading: true }));
     try {
-      const response = await axios.get(`${API_URL}/admin/vendors/${vendor.id}/invoices`, {
-        headers: { Authorization: `Bearer ${user?.token}` }
+      const headers = { Authorization: `Bearer ${user?.token}` };
+      const [response, configResponse] = await Promise.all([
+        axios.get(`${API_URL}/admin/vendors/${vendor.id}/invoices`, { headers }),
+        axios.get(`${API_URL}/admin/vendors/${vendor.id}/invoice-config`, { headers })
+      ]);
+      setInvoiceModal({ show: true, vendor: vendor, invoices: response.data.invoices || [] });
+      setInvoiceEditor({
+        loading: false,
+        saving: false,
+        generating: false,
+        template: configResponse.data.template,
+        draft: configResponse.data.draft,
+        periods: configResponse.data.periods || [],
+        selectedPeriodId: ''
       });
-      setInvoiceModal({ show: true, vendor: vendor, invoices: response.data.invoices });
     } catch (error) {
-      alert("Error fetching invoices");
+      setInvoiceEditor(prev => ({ ...prev, loading: false }));
+      alert("Error fetching invoices: " + (error.response?.data?.error || error.message));
     }
   };
 
-  const handleGenerateInvoice = async () => {
-    if (!invoiceModal.vendor) return;
+  const updateInvoiceDraft = (key, value) => setInvoiceEditor(prev => ({ ...prev, draft: { ...prev.draft, [key]: value } }));
+  const updateInvoiceTemplate = (key, value) => setInvoiceEditor(prev => {
+    const template = { ...prev.template, [key]: value };
+    const draftUpdates = key === 'recipient_email' ? { recipient_email: value } : {};
+    if (key === 'number_prefix' && prev.draft?.invoice_number) {
+      const safePrefix = value.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'TPX';
+      const numberParts = prev.draft.invoice_number.split('/');
+      if (numberParts.length >= 3) draftUpdates.invoice_number = `${safePrefix}/${numberParts.slice(1).join('/')}`;
+    }
+    const draft = prev.draft
+      ? { ...prev.draft, template, ...draftUpdates }
+      : prev.draft;
+    return { ...prev, template, draft };
+  });
+
+  const handleSaveInvoiceTemplate = async () => {
+    if (!invoiceModal.vendor || !invoiceEditor.template) return;
+    setInvoiceEditor(prev => ({ ...prev, saving: true }));
     try {
-      const response = await axios.post(`${API_URL}/admin/vendors/${invoiceModal.vendor.id}/invoices/generate`, {}, {
+      const response = await axios.put(`${API_URL}/admin/vendors/${invoiceModal.vendor.id}/invoice-config`, { template: invoiceEditor.template }, {
         headers: { Authorization: `Bearer ${user?.token}` }
       });
-      alert(`Invoice Generated! Amount: ₹${response.data.amount}`);
-      handleViewInvoices(invoiceModal.vendor); // Refresh list
+      setInvoiceEditor(prev => ({
+        ...prev,
+        saving: false,
+        template: response.data.template,
+        draft: {
+          ...prev.draft,
+          template: response.data.template,
+          recipient_email: response.data.template.recipient_email || prev.draft?.recipient_email || ''
+        }
+      }));
+      alert('Invoice defaults saved. They will prefill future invoices.');
+    } catch (error) {
+      setInvoiceEditor(prev => ({ ...prev, saving: false }));
+      alert("Error: " + (error.response?.data?.error || error.message));
+    }
+  };
+
+  const handleCreateInvoicePeriod = async () => {
+    if (!invoiceModal.vendor) return;
+    try {
+      const url = editingInvoicePeriodId
+        ? `${API_URL}/admin/vendors/${invoiceModal.vendor.id}/invoice-periods/${editingInvoicePeriodId}`
+        : `${API_URL}/admin/vendors/${invoiceModal.vendor.id}/invoice-periods`;
+      await axios({ method: editingInvoicePeriodId ? 'put' : 'post', url, data: newInvoicePeriod, headers: { Authorization: `Bearer ${user?.token}` } });
+      setEditingInvoicePeriodId(null);
+      setNewInvoicePeriod({ name: '', start_date: '', end_date: '' });
+      handleViewInvoices(invoiceModal.vendor);
     } catch (error) {
       alert("Error: " + (error.response?.data?.error || error.message));
+    }
+  };
+
+  const handleEditInvoicePeriod = (period) => {
+    setEditingInvoicePeriodId(period.id);
+    setNewInvoicePeriod({ name: period.name, start_date: period.start_date, end_date: period.end_date });
+  };
+
+  const handleCancelInvoicePeriodEdit = () => {
+    setEditingInvoicePeriodId(null);
+    setNewInvoicePeriod({ name: '', start_date: '', end_date: '' });
+  };
+
+  const handleDeleteInvoicePeriod = async (periodId) => {
+    if (!invoiceModal.vendor || !window.confirm('Delete this billing-period preset? Existing invoices will keep their saved snapshot.')) return;
+    try {
+      await axios.delete(`${API_URL}/admin/vendors/${invoiceModal.vendor.id}/invoice-periods/${periodId}`, {
+        headers: { Authorization: `Bearer ${user?.token}` }
+      });
+      if (editingInvoicePeriodId === periodId) handleCancelInvoicePeriodEdit();
+      setInvoiceEditor(prev => ({ ...prev, periods: prev.periods.filter(period => period.id !== periodId), selectedPeriodId: String(prev.selectedPeriodId) === String(periodId) ? '' : prev.selectedPeriodId }));
+    } catch (error) {
+      alert("Error: " + (error.response?.data?.error || error.message));
+    }
+  };
+
+  const handleSelectInvoicePeriod = (periodId) => {
+    const period = invoiceEditor.periods.find(item => String(item.id) === String(periodId));
+    setInvoiceEditor(prev => ({
+      ...prev,
+      selectedPeriodId: periodId,
+      draft: prev.draft ? { ...prev.draft, reference: period ? `${period.name}: ${period.start_date} to ${period.end_date}` : prev.draft.reference } : prev.draft
+    }));
+  };
+
+  const handleGenerateInvoice = async () => {
+    if (!invoiceModal.vendor || !invoiceEditor.draft) return;
+    setInvoiceEditor(prev => ({ ...prev, generating: true }));
+    try {
+      const response = await axios.post(`${API_URL}/admin/vendors/${invoiceModal.vendor.id}/invoices/generate`, {
+        period_id: invoiceEditor.selectedPeriodId || null,
+        invoice: { ...invoiceEditor.draft, template: invoiceEditor.template }
+      }, {
+        headers: { Authorization: `Bearer ${user?.token}` }
+      });
+      alert(`Invoice ${response.data.invoice_number || ''} generated. Amount: ₹${response.data.amount}`);
+      handleViewInvoices(invoiceModal.vendor); // Refresh list
+    } catch (error) {
+      setInvoiceEditor(prev => ({ ...prev, generating: false }));
+      alert("Error: " + (error.response?.data?.error || error.message));
+    }
+  };
+
+  const handleDownloadInvoice = async (invoice) => {
+    try {
+      const response = await axios.get(`${API_URL}/admin/invoices/${invoice.id}/pdf`, {
+        headers: { Authorization: `Bearer ${user?.token}` }, responseType: 'blob'
+      });
+      const url = URL.createObjectURL(response.data);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `TapInX_Invoice_${(invoice.invoice_number || invoice.id).replace(/[^a-zA-Z0-9_-]+/g, '-')}.pdf`;
+      document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
+    } catch (error) {
+      alert("PDF download failed: " + (error.response?.data?.error || error.message));
     }
   };
 
@@ -4014,103 +4159,69 @@ const SuperAdminDashboard = () => {
 
       {/* Invoice Modal */}
       {invoiceModal.show && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg p-6 w-full max-w-3xl h-[80vh] flex flex-col">
-            <div className="flex justify-between items-center mb-6">
-              <h2 className="text-xl font-bold">Invoices - {invoiceModal.vendor?.company_name}</h2>
-              <button
-                onClick={handleGenerateInvoice}
-                className="bg-green-600 hover:bg-green-700 text-white px-3 py-1.5 rounded text-sm flex items-center gap-2"
-              >
-                <Plus size={16} /> Generate Invoice
-              </button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+          <div className="flex max-h-[94vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div><h2 className="text-xl font-bold text-slate-900">TapInX invoices · {invoiceModal.vendor?.company_name}</h2><p className="text-xs text-slate-500">Saved defaults prefill each invoice; every field remains editable before generation.</p></div>
+              <button type="button" onClick={() => setInvoiceModal({ show: false, vendor: null, invoices: [] })} className="rounded-full p-2 text-slate-500 hover:bg-slate-100"><X size={20} /></button>
             </div>
 
-            <div className="flex-1 overflow-auto">
-              <table className="w-full text-left">
-                <thead className="bg-slate-50 sticky top-0">
-                  <tr>
-                    <th className="p-3 font-semibold text-slate-600">Date</th>
-                    <th className="p-3 font-semibold text-slate-600">Amount</th>
-                    <th className="p-3 font-semibold text-slate-600">Status</th>
-                    <th className="p-3 font-semibold text-slate-600">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {invoiceModal.invoices.length === 0 ? (
-                    <tr><td colSpan="4" className="p-4 text-center text-slate-500">No invoices found</td></tr>
-                  ) : (
-                    invoiceModal.invoices.map(inv => (
-                      <tr key={inv.id} className="border-b border-slate-100">
-                        <td className="p-3">{inv.invoice_date}</td>
-                        <td className="p-3">
-                          <div className="font-medium">₹{inv.amount}</div>
-                          {inv.details && (
-                            <div className="mt-1">
-                              <div className="text-xs text-slate-500">Breakdown</div>
-                              <div className="text-xs">
-                                {(() => {
-                                  try {
-                                    const details = typeof inv.details === 'string' ? JSON.parse(inv.details) : inv.details;
-                                    return (
-                                      <div className="flex flex-col gap-1 mt-1">
-                                        {(details.active_users > 0 || details.max_devices > 0) && (
-                                          <span className="bg-slate-100 px-1 rounded">
-                                            Devs: {details.active_users || details.max_devices} x ₹{details.cost_per_user || details.cost_per_device}
-                                          </span>
-                                        )}
-                                        {details.max_employees > 0 && (
-                                          <span className="bg-slate-100 px-1 rounded">
-                                            Emps: {details.max_employees} x ₹{details.cost_per_employee}
-                                          </span>
-                                        )}
-                                        {details.xchat && (
-                                          <span className="rounded bg-violet-50 px-1 text-violet-700">
-                                            XChat: {Number(details.xchat.unbilled_tokens || 0).toLocaleString()} tokens
-                                            {' '}x ₹{Number(details.xchat.price_per_1k_tokens || 0).toLocaleString()}/1K
-                                            {' '}= ₹{Number(details.xchat.charge || 0).toFixed(2)}
-                                          </span>
-                                        )}
-                                      </div>
-                                    );
-                                  } catch (e) { return '-'; }
-                                })()}
-                              </div>
-                            </div>
-                          )}
-                        </td>
-                        <td className="p-3">
-                          <span className={`px-2 py-1 rounded text-xs font-bold ${inv.status === 'paid' ? 'bg-green-100 text-green-700' :
-                            inv.status === 'overdue' ? 'bg-red-100 text-red-700' :
-                              'bg-yellow-100 text-yellow-700'
-                            }`}>
-                            {inv.status.toUpperCase()}
-                          </span>
-                        </td>
-                        <td className="p-3">
-                          {inv.status !== 'paid' && (
-                            <button
-                              onClick={() => handleMarkPaid(inv.id)}
-                              className="text-xs bg-blue-50 text-blue-600 hover:bg-blue-100 px-2 py-1 rounded"
-                            >
-                              Mark Paid
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+            <div className="flex-1 overflow-y-auto bg-slate-50 p-6">
+              {invoiceEditor.loading || !invoiceEditor.draft || !invoiceEditor.template ? <PageLoader /> : (
+                <div className="space-y-6">
+                  <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-bold text-slate-900">Named billing periods</h3><p className="text-xs text-slate-500">Create any labels you need—Monthly, Quarterly, Annual, or a custom project phase.</p></div></div>
+                    <div className="grid gap-3 md:grid-cols-4">
+                      <label className="text-xs font-semibold text-slate-600">Period name<input value={newInvoicePeriod.name} onChange={e => setNewInvoicePeriod(prev => ({ ...prev, name: e.target.value }))} placeholder="Monthly - Oct 2026" className={invoiceInputClass} /></label>
+                      <label className="text-xs font-semibold text-slate-600">Start date<input type="date" value={newInvoicePeriod.start_date} onChange={e => setNewInvoicePeriod(prev => ({ ...prev, start_date: e.target.value }))} className={invoiceInputClass} /></label>
+                      <label className="text-xs font-semibold text-slate-600">End date<input type="date" value={newInvoicePeriod.end_date} onChange={e => setNewInvoicePeriod(prev => ({ ...prev, end_date: e.target.value }))} className={invoiceInputClass} /></label>
+                      <div className="mt-5 flex gap-2"><button type="button" onClick={handleCreateInvoicePeriod} className="flex-1 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700">{editingInvoicePeriodId ? 'Update period' : 'Save period'}</button>{editingInvoicePeriodId && <button type="button" onClick={handleCancelInvoicePeriodEdit} className="rounded-lg border border-slate-200 px-3 py-2 text-sm">Cancel</button>}</div>
+                    </div>
+                    <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                      {invoiceEditor.periods.map(period => <div key={period.id} className={`flex items-center justify-between rounded-xl border p-3 ${String(invoiceEditor.selectedPeriodId) === String(period.id) ? 'border-indigo-500 bg-indigo-50' : 'border-slate-200'}`}><button type="button" className="flex-1 text-left" onClick={() => handleSelectInvoicePeriod(String(period.id))}><div className="text-sm font-semibold text-slate-800">{period.name}</div><div className="text-xs text-slate-500">{period.start_date} → {period.end_date}</div></button><button type="button" onClick={() => handleEditInvoicePeriod(period)} className="p-2 text-indigo-500 hover:bg-indigo-50" aria-label={`Edit ${period.name}`}><Pencil size={15} /></button><button type="button" onClick={() => handleDeleteInvoicePeriod(period.id)} className="p-2 text-red-500 hover:bg-red-50"><Trash2 size={15} /></button></div>)}
+                      {invoiceEditor.periods.length === 0 && <p className="text-sm text-slate-400">No periods configured yet.</p>}
+                    </div>
+                  </section>
 
-            <div className="flex justify-end mt-4 pt-4 border-t">
-              <button
-                onClick={() => setInvoiceModal({ show: false, vendor: null, invoices: [] })}
-                className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded"
-              >
-                Close
-              </button>
+                  <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-bold text-slate-900">Invoice defaults</h3><p className="text-xs text-slate-500">These values are remembered for this vendor.</p></div><button type="button" onClick={handleSaveInvoiceTemplate} disabled={invoiceEditor.saving} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{invoiceEditor.saving ? 'Saving…' : 'Save defaults'}</button></div>
+                    <div className="grid gap-3 md:grid-cols-3">
+                      <label className="text-xs font-semibold text-slate-600">Invoice recipient email<input type="email" value={invoiceEditor.template.recipient_email || ''} onChange={e => updateInvoiceTemplate('recipient_email', e.target.value)} placeholder={invoiceModal.vendor?.email || 'billing@example.com'} className={invoiceInputClass} /></label>
+                      {[['brand_name', 'Brand name'], ['brand_tagline', 'Brand tagline'], ['product_of', 'Product line'], ['invoice_title', 'Document title'], ['invoice_badge', 'Badge'], ['number_prefix', 'Invoice number prefix'], ['currency', 'Currency'], ['signatory_label', 'Signatory label'], ['signatory_name', 'Signatory name'], ['footer_thanks', 'Footer message'], ['footer_product', 'Footer product']].map(([key, label]) => <label key={key} className="text-xs font-semibold text-slate-600">{label}<input value={invoiceEditor.template[key] || ''} onChange={e => updateInvoiceTemplate(key, e.target.value)} className={invoiceInputClass} /></label>)}
+                    </div>
+                    <div className="mt-4 grid gap-4 lg:grid-cols-2">
+                      <InvoiceKeyValueEditor title="Billed by" value={invoiceEditor.template.bill_from || []} onChange={value => updateInvoiceTemplate('bill_from', value)} />
+                      <InvoiceKeyValueEditor title="Billed to" value={invoiceEditor.template.bill_to || []} onChange={value => updateInvoiceTemplate('bill_to', value)} />
+                      <InvoiceKeyValueEditor title="Payment details" value={invoiceEditor.template.payment_details || []} onChange={value => updateInvoiceTemplate('payment_details', value)} />
+                      <div className="rounded-xl border border-slate-200 p-4"><div className="mb-3 flex items-center justify-between"><h4 className="text-sm font-semibold text-slate-800">Notes & terms</h4><button type="button" onClick={() => updateInvoiceTemplate('notes', [...(invoiceEditor.template.notes || []), ''])} className="text-xs font-semibold text-indigo-600">+ Add note</button></div><div className="space-y-2">{(invoiceEditor.template.notes || []).map((note, index) => <div key={`note-${index}`} className="flex gap-2"><textarea value={note} onChange={e => updateInvoiceTemplate('notes', invoiceEditor.template.notes.map((item, i) => i === index ? e.target.value : item))} rows="2" className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm" /><button type="button" onClick={() => updateInvoiceTemplate('notes', invoiceEditor.template.notes.filter((_, i) => i !== index))} className="p-2 text-red-500"><Trash2 size={16} /></button></div>)}</div></div>
+                    </div>
+                  </section>
+
+                  <section className="rounded-2xl border border-indigo-200 bg-white p-5 shadow-sm">
+                    <div className="mb-4"><h3 className="font-bold text-slate-900">Generate invoice</h3><p className="text-xs text-slate-500">Review and edit this snapshot. Saving defaults above is optional.</p></div>
+                    <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
+                      <label className="text-xs font-semibold text-slate-600">Invoice recipient email<input type="email" value={invoiceEditor.draft.recipient_email || ''} onChange={e => updateInvoiceDraft('recipient_email', e.target.value)} placeholder={invoiceModal.vendor?.email || 'billing@example.com'} className={invoiceInputClass} /></label>
+                      <label className="text-xs font-semibold text-slate-600">Invoice number (automatic)<input value={invoiceEditor.draft.invoice_number || ''} readOnly title="The final globally unique number is assigned when the invoice is generated." className={`${invoiceInputClass} cursor-not-allowed bg-slate-100 text-slate-600`} /></label>
+                      <label className="text-xs font-semibold text-slate-600">Invoice date<input type="date" value={invoiceEditor.draft.invoice_date || ''} onChange={e => updateInvoiceDraft('invoice_date', e.target.value)} className={invoiceInputClass} /></label>
+                      <label className="text-xs font-semibold text-slate-600">Due date<input type="date" value={invoiceEditor.draft.due_date || ''} onChange={e => updateInvoiceDraft('due_date', e.target.value)} className={invoiceInputClass} /></label>
+                      <label className="text-xs font-semibold text-slate-600">Due-date display<input value={invoiceEditor.draft.due_date_label || ''} onChange={e => updateInvoiceDraft('due_date_label', e.target.value)} placeholder="On receipt" className={invoiceInputClass} /></label>
+                      <label className="text-xs font-semibold text-slate-600">GST display<input value={invoiceEditor.draft.gst_label || ''} onChange={e => updateInvoiceDraft('gst_label', e.target.value)} className={invoiceInputClass} /></label>
+                    </div>
+                    <label className="mt-3 block text-xs font-semibold text-slate-600">Reference<input value={invoiceEditor.draft.reference || ''} onChange={e => updateInvoiceDraft('reference', e.target.value)} className={invoiceInputClass} /></label>
+
+                    <div className="mt-5 overflow-x-auto rounded-xl border border-slate-200">
+                      <table className="min-w-[900px] w-full text-left text-sm"><thead className="bg-slate-900 text-white"><tr><th className="p-3">Description</th><th className="p-3">Details</th><th className="p-3">SAC</th><th className="p-3">Qty</th><th className="p-3">Unit price</th><th className="p-3">Amount</th><th className="p-3"></th></tr></thead><tbody>{invoiceEditor.draft.line_items.map((item, index) => { const update = (key, value) => updateInvoiceDraft('line_items', invoiceEditor.draft.line_items.map((row, i) => i === index ? { ...row, [key]: value } : row)); return <tr key={`line-${index}`} className="border-t border-slate-100 align-top"><td className="p-2"><input value={item.description || ''} onChange={e => update('description', e.target.value)} className="w-full rounded border border-slate-200 px-2 py-1.5" /></td><td className="p-2"><textarea value={item.details || ''} onChange={e => update('details', e.target.value)} rows="2" className="w-full rounded border border-slate-200 px-2 py-1.5" /></td><td className="p-2"><input value={item.sac || ''} onChange={e => update('sac', e.target.value)} className="w-24 rounded border border-slate-200 px-2 py-1.5" /></td><td className="p-2"><input type="number" min="0.001" step="0.001" value={item.qty} onChange={e => update('qty', e.target.value)} className="w-20 rounded border border-slate-200 px-2 py-1.5" /></td><td className="p-2"><input type="number" min="0" step="0.01" value={item.unit_price} onChange={e => update('unit_price', e.target.value)} className="w-28 rounded border border-slate-200 px-2 py-1.5" /></td><td className="p-3 font-semibold">₹{(Number(item.qty || 0) * Number(item.unit_price || 0)).toFixed(2)}</td><td className="p-2"><button type="button" onClick={() => updateInvoiceDraft('line_items', invoiceEditor.draft.line_items.filter((_, i) => i !== index))} className="p-2 text-red-500"><Trash2 size={16} /></button></td></tr>; })}</tbody></table>
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3"><button type="button" onClick={() => updateInvoiceDraft('line_items', [...invoiceEditor.draft.line_items, { description: '', details: '', sac: '998314', qty: 1, unit_price: 0, source: 'custom' }])} className="rounded-lg border border-indigo-200 px-3 py-2 text-sm font-semibold text-indigo-700">+ Add line item</button><div className="text-lg font-bold text-slate-900">Total: ₹{invoiceEditor.draft.line_items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0).toFixed(2)}</div></div>
+
+                    <div className="mt-5 rounded-xl border border-slate-200 p-4"><div className="mb-3 flex items-center justify-between"><h4 className="text-sm font-semibold">Payment schedule</h4><button type="button" onClick={() => updateInvoiceDraft('payment_schedule', [...(invoiceEditor.draft.payment_schedule || []), { label: '', note: '', amount: 0 }])} className="text-xs font-semibold text-indigo-600">+ Add stage</button></div><div className="space-y-2">{(invoiceEditor.draft.payment_schedule || []).map((stage, index) => { const update = (key, value) => updateInvoiceDraft('payment_schedule', invoiceEditor.draft.payment_schedule.map((row, i) => i === index ? { ...row, [key]: value } : row)); return <div key={`stage-${index}`} className="grid gap-2 md:grid-cols-[1fr_1.4fr_140px_auto]"><input value={stage.label || ''} onChange={e => update('label', e.target.value)} placeholder="50% advance" className="rounded-lg border border-slate-200 px-3 py-2 text-sm" /><input value={stage.note || ''} onChange={e => update('note', e.target.value)} placeholder="This invoice" className="rounded-lg border border-slate-200 px-3 py-2 text-sm" /><input type="number" min="0" step="0.01" value={stage.amount} onChange={e => update('amount', e.target.value)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm" /><button type="button" onClick={() => updateInvoiceDraft('payment_schedule', invoiceEditor.draft.payment_schedule.filter((_, i) => i !== index))} className="p-2 text-red-500"><Trash2 size={16} /></button></div>; })}</div></div>
+
+                    <div className="mt-5 flex justify-end"><button type="button" onClick={handleGenerateInvoice} disabled={invoiceEditor.generating || invoiceEditor.draft.line_items.length === 0} className="flex items-center gap-2 rounded-xl bg-green-600 px-5 py-3 font-semibold text-white shadow-sm hover:bg-green-700 disabled:opacity-50"><Plus size={17} />{invoiceEditor.generating ? 'Generating…' : 'Generate & store PDF invoice'}</button></div>
+                  </section>
+
+                  <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h3 className="mb-4 font-bold text-slate-900">Generated invoices</h3><div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead className="bg-slate-50"><tr><th className="p-3">Invoice</th><th className="p-3">Period</th><th className="p-3">Date</th><th className="p-3">Amount</th><th className="p-3">Status</th><th className="p-3">Actions</th></tr></thead><tbody>{invoiceModal.invoices.length === 0 ? <tr><td colSpan="6" className="p-6 text-center text-slate-400">No invoices generated yet.</td></tr> : invoiceModal.invoices.map(inv => <tr key={inv.id} className="border-t border-slate-100"><td className="p-3 font-semibold">{inv.invoice_number || `Legacy #${inv.id}`}</td><td className="p-3 text-slate-600">{inv.period?.name || '—'}</td><td className="p-3">{inv.invoice_date}</td><td className="p-3 font-semibold">₹{Number(inv.amount || 0).toFixed(2)}</td><td className="p-3"><span className={`rounded-full px-2 py-1 text-xs font-bold ${inv.status === 'paid' ? 'bg-green-100 text-green-700' : inv.status === 'overdue' ? 'bg-red-100 text-red-700' : 'bg-yellow-100 text-yellow-700'}`}>{String(inv.status || 'generated').toUpperCase()}</span></td><td className="p-3"><div className="flex gap-2">{inv.invoice_number && <button type="button" onClick={() => handleDownloadInvoice(inv)} className="flex items-center gap-1 rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200"><Download size={13} /> PDF</button>}{inv.status !== 'paid' && <button type="button" onClick={() => handleMarkPaid(inv.id)} className="rounded bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-600 hover:bg-blue-100">Mark paid</button>}</div></td></tr>)}</tbody></table></div></section>
+                </div>
+              )}
             </div>
           </div>
         </div>

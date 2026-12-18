@@ -2995,6 +2995,8 @@ def _legacy_delete_vendor(vendor_id):
             ("vendor_device_slots", f"DELETE FROM vendor_device_slots WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("vendor_devices", f"DELETE FROM vendor_devices WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("active_sessions", f"DELETE FROM active_sessions WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("invoice_periods", f"DELETE FROM invoice_periods WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("invoice_profiles", f"DELETE FROM invoice_profiles WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("invoices", f"DELETE FROM invoices WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("subscriptions", f"DELETE FROM subscriptions WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("companies", f"DELETE FROM companies WHERE vendor_id = {placeholder}", (vendor_id,)),
@@ -3082,6 +3084,217 @@ def _legacy_delete_vendor(vendor_id):
     finally:
         conn.close()
 
+def _invoice_configuration_context(conn, vendor_id, period_id=None, lock_subscription=False):
+    """Load and normalize one vendor's saved invoice defaults and draft."""
+    from services.invoice_service import (
+        calculate_subscription,
+        default_template,
+        draft_document,
+        ensure_invoice_configuration_tables,
+        load_json,
+        peek_invoice_number,
+        validate_template,
+    )
+    from services.xchat_billing_service import calculate_token_charge
+
+    ensure_invoice_configuration_tables(conn)
+    c = conn.cursor()
+    c.execute("SELECT id, company_name, contact_person, phone, email FROM vendors WHERE id = ?", (vendor_id,))
+    vendor_row = c.fetchone()
+    if not vendor_row:
+        raise LookupError("Vendor not found")
+    vendor = dict(vendor_row)
+    subscription_query = "SELECT * FROM subscriptions WHERE vendor_id = ?"
+    if lock_subscription and getattr(conn, "_is_pg", False):
+        subscription_query += " FOR UPDATE"
+    c.execute(subscription_query, (vendor_id,))
+    sub_row = c.fetchone()
+    if not sub_row:
+        raise LookupError("No subscription found")
+    subscription = dict(sub_row)
+    fallback = default_template(vendor)
+    c.execute("SELECT template_json FROM invoice_profiles WHERE vendor_id = ?", (vendor_id,))
+    profile_row = c.fetchone()
+    saved = load_json(profile_row[0] if profile_row else None, fallback)
+    try:
+        template = validate_template(saved, fallback)
+    except ValueError:
+        template = fallback
+    c.execute(
+        "SELECT id, name, start_date, end_date, created_at FROM invoice_periods "
+        "WHERE vendor_id = ? ORDER BY start_date DESC, id DESC",
+        (vendor_id,),
+    )
+    periods = [dict(row) for row in c.fetchall()]
+    for period in periods:
+        for key in ("start_date", "end_date", "created_at"):
+            if period.get(key) is not None:
+                period[key] = str(period[key])
+    selected_period = next((item for item in periods if item["id"] == period_id), None)
+    c.execute("SELECT COUNT(*) FROM invoices WHERE vendor_id = ?", (vendor_id,))
+    invoice_count = int(c.fetchone()[0] or 0)
+    line_items = calculate_subscription(vendor, subscription)
+    xchat = calculate_token_charge(
+        subscription.get("xchat_tokens_used", 0),
+        subscription.get("xchat_tokens_billed", 0),
+        subscription.get("xchat_price_per_1k_tokens", 0),
+    )
+    if xchat["unbilled_charge"] > 0:
+        line_items.append({
+            "description": "XChat usage",
+            "details": f"{int(xchat['unbilled_tokens']):,} tokens at the configured rate per 1,000 tokens",
+            "sac": "998314",
+            "qty": 1,
+            "unit_price": xchat["unbilled_charge"],
+            "source": "xchat",
+        })
+    preview_number = peek_invoice_number(conn, template.get("number_prefix"))
+    return {
+        "vendor": vendor,
+        "subscription": subscription,
+        "template": template,
+        "periods": periods,
+        "selected_period": selected_period,
+        "invoice_count": invoice_count,
+        "xchat": xchat,
+        "draft": draft_document(
+            template,
+            line_items,
+            invoice_count,
+            selected_period,
+            invoice_number=preview_number,
+        ),
+    }
+
+
+@admin_bp.route("/vendors/<int:vendor_id>/invoice-config", methods=["GET", "PUT"])
+@super_admin_required
+def vendor_invoice_config(vendor_id):
+    from services.invoice_service import InvoiceValidationError, ensure_invoice_configuration_tables, validate_template
+
+    conn = get_db_connection()
+    conn.row_factory = sqlite3.Row
+    try:
+        context = _invoice_configuration_context(conn, vendor_id)
+        if request.method == "GET":
+            conn.commit()
+            return jsonify({
+                "template": context["template"],
+                "periods": context["periods"],
+                "draft": context["draft"],
+            })
+        data = request.get_json(silent=True) or {}
+        template = validate_template(data.get("template"), context["template"])
+        ensure_invoice_configuration_tables(conn)
+        c = conn.cursor()
+        payload = json.dumps(template, ensure_ascii=False)
+        c.execute(
+            "INSERT INTO invoice_profiles (vendor_id, template_json) VALUES (?, ?) "
+            "ON CONFLICT(vendor_id) DO UPDATE SET "
+            "template_json = excluded.template_json, updated_at = CURRENT_TIMESTAMP",
+            (vendor_id, payload),
+        )
+        conn.commit()
+        try:
+            log_audit("invoice_config_update", {}, target_vendor_id=vendor_id, status="success")
+        except Exception:
+            pass
+        return jsonify({"success": True, "template": template})
+    except LookupError as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc)}), 404
+    except InvoiceValidationError as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc)}), 400
+    finally:
+        conn.close()
+
+
+@admin_bp.route("/vendors/<int:vendor_id>/invoice-periods", methods=["POST"])
+@super_admin_required
+def create_invoice_period(vendor_id):
+    from services.invoice_service import InvoiceValidationError, _iso_date, _text, ensure_invoice_configuration_tables
+
+    data = request.get_json(silent=True) or {}
+    try:
+        name = _text(data.get("name"), "period.name", 100, required=True)
+        start_date = _iso_date(data.get("start_date"), "period.start_date")
+        end_date = _iso_date(data.get("end_date"), "period.end_date")
+        if end_date < start_date:
+            raise InvoiceValidationError("period.end_date cannot be before period.start_date")
+    except InvoiceValidationError as exc:
+        return jsonify({"error": str(exc)}), 400
+    conn = get_db_connection()
+    conn.row_factory = sqlite3.Row
+    try:
+        c = conn.cursor()
+        c.execute("SELECT 1 FROM vendors WHERE id = ?", (vendor_id,))
+        if not c.fetchone():
+            return jsonify({"error": "Vendor not found"}), 404
+        ensure_invoice_configuration_tables(conn)
+        c.execute(
+            "INSERT INTO invoice_periods (vendor_id, name, start_date, end_date) VALUES (?, ?, ?, ?)",
+            (vendor_id, name, start_date, end_date),
+        )
+        conn.commit()
+        c.execute(
+            "SELECT id, name, start_date, end_date FROM invoice_periods WHERE vendor_id = ? "
+            "AND name = ? AND start_date = ? AND end_date = ? ORDER BY id DESC LIMIT 1",
+            (vendor_id, name, start_date, end_date),
+        )
+        period = dict(c.fetchone())
+        period.update({"start_date": str(period["start_date"]), "end_date": str(period["end_date"])})
+        return jsonify({"success": True, "period": period}), 201
+    except Exception as exc:
+        conn.rollback()
+        if "unique" in str(exc).lower():
+            return jsonify({"error": "This named billing period already exists"}), 409
+        raise
+    finally:
+        conn.close()
+
+
+@admin_bp.route("/vendors/<int:vendor_id>/invoice-periods/<int:period_id>", methods=["PUT", "DELETE"])
+@super_admin_required
+def update_invoice_period(vendor_id, period_id):
+    from services.invoice_service import InvoiceValidationError, _iso_date, _text, ensure_invoice_configuration_tables
+
+    conn = get_db_connection()
+    conn.row_factory = sqlite3.Row
+    try:
+        ensure_invoice_configuration_tables(conn)
+        c = conn.cursor()
+        c.execute("SELECT id FROM invoice_periods WHERE id = ? AND vendor_id = ?", (period_id, vendor_id))
+        if not c.fetchone():
+            return jsonify({"error": "Billing period not found"}), 404
+        if request.method == "DELETE":
+            c.execute("DELETE FROM invoice_periods WHERE id = ? AND vendor_id = ?", (period_id, vendor_id))
+            conn.commit()
+            return jsonify({"success": True})
+        data = request.get_json(silent=True) or {}
+        name = _text(data.get("name"), "period.name", 100, required=True)
+        start_date = _iso_date(data.get("start_date"), "period.start_date")
+        end_date = _iso_date(data.get("end_date"), "period.end_date")
+        if end_date < start_date:
+            raise InvoiceValidationError("period.end_date cannot be before period.start_date")
+        c.execute(
+            "UPDATE invoice_periods SET name = ?, start_date = ?, end_date = ? WHERE id = ? AND vendor_id = ?",
+            (name, start_date, end_date, period_id, vendor_id),
+        )
+        conn.commit()
+        return jsonify({"success": True})
+    except InvoiceValidationError as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        conn.rollback()
+        if "unique" in str(exc).lower():
+            return jsonify({"error": "This named billing period already exists"}), 409
+        raise
+    finally:
+        conn.close()
+
+
 @admin_bp.route("/vendors/<int:vendor_id>/invoices", methods=["GET"])
 @super_admin_required
 def get_vendor_invoices(vendor_id):
@@ -3097,7 +3310,17 @@ def get_vendor_invoices(vendor_id):
     conn.commit()
     
     c.execute("SELECT * FROM invoices WHERE vendor_id = ? ORDER BY invoice_date DESC", (vendor_id,))
-    invoices = [dict(row) for row in c.fetchall()]
+    invoices = []
+    for row in c.fetchall():
+        invoice = dict(row)
+        try:
+            details = json.loads(invoice.get("details") or "{}")
+            document = details.get("invoice_document") or {}
+            invoice["invoice_number"] = document.get("invoice_number")
+            invoice["period"] = details.get("billing_period")
+        except (TypeError, ValueError):
+            pass
+        invoices.append(invoice)
     conn.close()
     return jsonify({"invoices": invoices})
 
@@ -3161,17 +3384,23 @@ def generate_invoice(vendor_id):
     if not is_pg:
         c.execute("BEGIN IMMEDIATE")
 
-    # Get Subscription Details
-    select_subscription = "SELECT * FROM subscriptions WHERE vendor_id = ?"
-    if is_pg:
-        select_subscription += " FOR UPDATE"
-    c.execute(select_subscription, (vendor_id,))
-    sub = c.fetchone()
-    if not sub:
+    data = request.get_json(silent=True) or {}
+    period_id = data.get("period_id")
+    try:
+        period_id = int(period_id) if period_id not in (None, "") else None
+    except (TypeError, ValueError):
         conn.close()
-        return jsonify({"error": "No subscription found"}), 404
-        
-    sub = dict(sub)
+        return jsonify({"error": "period_id must be an integer"}), 400
+
+    try:
+        context = _invoice_configuration_context(conn, vendor_id, period_id, lock_subscription=True)
+    except LookupError as exc:
+        conn.close()
+        return jsonify({"error": str(exc)}), 404
+    if period_id is not None and context["selected_period"] is None:
+        conn.close()
+        return jsonify({"error": "Billing period not found for this vendor"}), 404
+    sub = context["subscription"]
 
     # Get Billable Unit Count (Phones/Users) - Matching Dashboard Logic
     # User requested: "amount should be number of users multiplied by the amount per employee"
@@ -3208,6 +3437,39 @@ def generate_invoice(vendor_id):
         
     total_amount = round(monthly_cost + setup_fee + xchat_charge, 2)
     
+    from services.invoice_service import InvoiceValidationError, allocate_invoice_number, validate_document
+    try:
+        document = validate_document(data.get("invoice") or context["draft"], context["draft"])
+        document["invoice_number"] = allocate_invoice_number(
+            conn,
+            document["template"].get("number_prefix"),
+            date.fromisoformat(document["invoice_date"]),
+        )
+    except InvoiceValidationError as exc:
+        conn.rollback()
+        conn.close()
+        return jsonify({"error": str(exc)}), 400
+    except Exception:
+        conn.rollback()
+        conn.close()
+        logger.exception("Unable to allocate an invoice number for vendor %s", vendor_id)
+        return jsonify({"error": "Unable to allocate invoice number"}), 500
+
+    c.execute("SELECT details FROM invoices WHERE vendor_id = ?", (vendor_id,))
+    for existing_row in c.fetchall():
+        try:
+            raw_existing_details = existing_row["details"] if hasattr(existing_row, "keys") else existing_row[0]
+            existing_details = json.loads(raw_existing_details or "{}")
+            if (existing_details.get("invoice_document") or {}).get("invoice_number") == document["invoice_number"]:
+                conn.rollback()
+                conn.close()
+                return jsonify({"error": "Invoice number already exists for this vendor"}), 409
+        except (TypeError, ValueError):
+            continue
+
+    total_amount = document["amount"]
+    billed_sources = {item.get("source") for item in document["line_items"]}
+    setup_fee_billed = setup_fee if "setup_fee" in billed_sources else 0
     details = {
         "max_employees": max_employees_count,
         "cost_per_employee": cost_per_employee,
@@ -3216,7 +3478,7 @@ def generate_invoice(vendor_id):
         "employee_cost_total": employee_cost_total,
         "device_cost_total": device_cost_total,
         "monthly_charge": monthly_cost,
-        "setup_fee": setup_fee,
+        "setup_fee": setup_fee_billed,
         "xchat": {
             **xchat_calculation,
             "input_tokens_total": int(sub.get('xchat_input_tokens') or 0),
@@ -3224,17 +3486,19 @@ def generate_invoice(vendor_id):
             "billing_unit": "1000_tokens",
             "charge": xchat_charge,
         },
+        "invoice_document": document,
+        "billing_period": context["selected_period"],
     }
     
     # Create Invoice
-    invoice_date = date.today().isoformat()
-    due_date = (date.today() + timedelta(days=7)).isoformat()
+    invoice_date = document["invoice_date"]
+    due_date = document["due_date"]
     
     c.execute("""INSERT INTO invoices (vendor_id, invoice_date, due_date, amount, status, details)
                  VALUES (?, ?, ?, ?, ?, ?)""",
               (vendor_id, invoice_date, due_date, total_amount, 'generated', json.dumps(details)))
 
-    if xchat_calculation['unbilled_tokens'] > 0:
+    if xchat_calculation['unbilled_tokens'] > 0 and "xchat" in billed_sources:
         c.execute(
             "UPDATE subscriptions SET xchat_tokens_billed = ? WHERE vendor_id = ?",
             (xchat_calculation['tokens_used'], vendor_id),
@@ -3270,7 +3534,31 @@ def generate_invoice(vendor_id):
                 fail_job(job_id, e)
         threading.Thread(target=_bg, daemon=True).start()
         return jsonify({"success": True, "job_id": job_id, "processing": True})
-    return jsonify({"success": True, "message": "Invoice Generated", "amount": total_amount})
+    return jsonify({"success": True, "message": "Invoice Generated", "amount": total_amount, "invoice_number": document["invoice_number"]})
+
+
+@admin_bp.route("/invoices/<int:invoice_id>/pdf", methods=["GET"])
+@super_admin_required
+def download_invoice_pdf(invoice_id):
+    from services.invoice_service import load_json, render_invoice_pdf
+
+    conn = get_db_connection()
+    conn.row_factory = sqlite3.Row
+    try:
+        c = conn.cursor()
+        c.execute("SELECT id, details FROM invoices WHERE id = ?", (invoice_id,))
+        row = c.fetchone()
+        if not row:
+            return jsonify({"error": "Invoice not found"}), 404
+        details = load_json(row["details"], {})
+        document = details.get("invoice_document")
+        if not document:
+            return jsonify({"error": "This legacy invoice has no printable document snapshot"}), 409
+        pdf = render_invoice_pdf(document, details.get("billing_period"))
+        safe_number = re.sub(r"[^A-Za-z0-9_-]+", "-", document.get("invoice_number", str(invoice_id))).strip("-")
+        return send_file(pdf, mimetype="application/pdf", as_attachment=True, download_name=f"TapInX_Invoice_{safe_number}.pdf")
+    finally:
+        conn.close()
 
 @admin_bp.route("/invoices/<int:invoice_id>/status", methods=["PUT"])
 @super_admin_required

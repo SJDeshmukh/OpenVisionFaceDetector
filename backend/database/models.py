@@ -441,6 +441,29 @@ class Invoice(Base):
     invoice_date = Column(Date)
     details = Column(Text)
 
+class InvoiceProfile(Base):
+    __tablename__ = 'invoice_profiles'
+    vendor_id = Column(Integer, ForeignKey('vendors.id', ondelete='CASCADE'), primary_key=True)
+    template_json = Column(Text, nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+class InvoicePeriod(Base):
+    __tablename__ = 'invoice_periods'
+    __table_args__ = (
+        UniqueConstraint('vendor_id', 'name', 'start_date', 'end_date', name='uq_invoice_period_vendor_range'),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    vendor_id = Column(Integer, ForeignKey('vendors.id', ondelete='CASCADE'), nullable=False)
+    name = Column(String(100), nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+class InvoiceSequence(Base):
+    __tablename__ = 'invoice_sequences'
+    financial_year = Column(String(20), primary_key=True)
+    last_value = Column(Integer, nullable=False, default=0)
+
 class AuditLog(Base):
     __tablename__ = 'audit_logs'
     id = Column(Integer, primary_key=True, autoincrement=True)
