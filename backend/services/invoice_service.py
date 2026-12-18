@@ -20,6 +20,7 @@ MAX_LINE_ITEMS = 8
 MAX_KEY_VALUES = 7
 MAX_NOTES = 5
 MAX_PAYMENT_STAGES = 3
+MAX_TAX_LINES = 3
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,8 @@ def _money(value, field, allow_zero=True):
         result = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     except (InvalidOperation, TypeError, ValueError) as exc:
         raise InvoiceValidationError(f"{field} must be a valid amount") from exc
+    if not result.is_finite():
+        raise InvoiceValidationError(f"{field} must be a valid amount")
     minimum = Decimal("0") if allow_zero else Decimal("0.01")
     if result < minimum or result > Decimal("999999999.99"):
         raise InvoiceValidationError(f"{field} is outside the allowed range")
@@ -125,8 +128,22 @@ def _quantity(value, field):
         result = Decimal(str(value)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
     except (InvalidOperation, TypeError, ValueError) as exc:
         raise InvoiceValidationError(f"{field} must be a valid quantity") from exc
+    if not result.is_finite():
+        raise InvoiceValidationError(f"{field} must be a valid quantity")
     if result <= 0 or result > Decimal("1000000"):
         raise InvoiceValidationError(f"{field} must be greater than zero")
+    return result
+
+
+def _percentage(value, field):
+    try:
+        result = Decimal(str(value)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise InvoiceValidationError(f"{field} must be a valid percentage") from exc
+    if not result.is_finite():
+        raise InvoiceValidationError(f"{field} must be a valid percentage")
+    if result < 0 or result > 100:
+        raise InvoiceValidationError(f"{field} must be between 0 and 100")
     return result
 
 
@@ -323,6 +340,10 @@ def draft_document(template, line_items, invoice_count, period=None, invoice_num
         "template": deepcopy(template),
         "line_items": deepcopy(line_items),
         "gst_label": "Not applicable",
+        "tax_lines": [
+            {"label": "CGST", "rate": 0, "amount": 0},
+            {"label": "SGST", "rate": 0, "amount": 0},
+        ],
         "payment_schedule": [],
     }
 
@@ -357,6 +378,24 @@ def validate_document(raw, fallback):
             "source": _text(item.get("source"), f"invoice.line_items[{index}].source", 50),
         })
     if total > Decimal("999999999.99"):
+        raise InvoiceValidationError("invoice subtotal exceeds the allowed range")
+    tax_lines = raw.get("tax_lines", [])
+    if not isinstance(tax_lines, list) or len(tax_lines) > MAX_TAX_LINES:
+        raise InvoiceValidationError(f"invoice.tax_lines must contain at most {MAX_TAX_LINES} taxes")
+    normalized_taxes = []
+    tax_total = Decimal("0")
+    for index, item in enumerate(tax_lines):
+        if not isinstance(item, dict):
+            raise InvoiceValidationError(f"invoice.tax_lines[{index}] must be an object")
+        tax_amount = _money(item.get("amount"), f"invoice.tax_lines[{index}].amount")
+        tax_total += tax_amount
+        normalized_taxes.append({
+            "label": _text(item.get("label"), f"invoice.tax_lines[{index}].label", 40, required=True),
+            "rate": float(_percentage(item.get("rate"), f"invoice.tax_lines[{index}].rate")),
+            "amount": float(tax_amount),
+        })
+    grand_total = total + tax_total
+    if grand_total > Decimal("999999999.99"):
         raise InvoiceValidationError("invoice total exceeds the allowed range")
     schedule = raw.get("payment_schedule", [])
     if not isinstance(schedule, list) or len(schedule) > MAX_PAYMENT_STAGES:
@@ -384,9 +423,12 @@ def validate_document(raw, fallback):
         "gst_label": _text(raw.get("gst_label"), "invoice.gst_label", 100),
         "template": template,
         "line_items": normalized_items,
+        "tax_lines": normalized_taxes,
         "payment_schedule": normalized_schedule,
-        "amount": float(total),
-        "amount_in_words": amount_in_words(total),
+        "subtotal": float(total),
+        "tax_total": float(tax_total),
+        "amount": float(grand_total),
+        "amount_in_words": amount_in_words(grand_total),
     }
 
 
@@ -798,15 +840,24 @@ def render_invoice_pdf(document, period=None):
     draw_fit("AMOUNT IN WORDS", 14 * mm, after_items, 70 * mm, 6.8, bold=True, color=muted)
     draw_fit(document["amount_in_words"], 14 * mm, after_items - 6 * mm, 92 * mm, 9.6, bold=True)
     schedule = document.get("payment_schedule") or []
-    total_project = sum(Decimal(str(stage.get("amount") or 0)) for stage in schedule) or Decimal(str(document["amount"]))
     totals_x = 121.5 * mm
-    draw_fit("Total project value", totals_x, after_items + 1 * mm, 45 * mm, 8, color=muted)
-    draw_fit(f"₹{total_project:,.2f}", page_width - 14 * mm, after_items + 1 * mm, 36 * mm, 8, align="right")
-    draw_fit("GST", totals_x, after_items - 5.8 * mm, 25 * mm, 8, color=muted)
-    draw_fit(document.get("gst_label", ""), page_width - 14 * mm, after_items - 5.8 * mm, 42 * mm, 8, align="right")
-    draw_fit("This invoice (50% advance)" if schedule else "This invoice", totals_x, after_items - 12.6 * mm, 48 * mm, 8, color=muted)
-    draw_fit(f"₹{document['amount']:,.2f}", page_width - 14 * mm, after_items - 12.6 * mm, 36 * mm, 8, align="right")
-    due_y = after_items - 29.5 * mm
+    subtotal = Decimal(str(document.get("subtotal", document["amount"])))
+    total_rows = [("Subtotal", f"₹{subtotal:,.2f}", False)]
+    tax_lines = document.get("tax_lines") or []
+    if tax_lines:
+        for tax in tax_lines[:MAX_TAX_LINES]:
+            rate = Decimal(str(tax.get("rate") or 0))
+            rate_label = f"{rate.normalize():f}" if rate else "0"
+            total_rows.append((f"{tax.get('label', 'Tax')} ({rate_label}%)", f"₹{Decimal(str(tax.get('amount') or 0)):,.2f}", False))
+    elif document.get("gst_label"):
+        total_rows.append(("GST", document.get("gst_label", ""), False))
+    total_rows.append(("Grand total", f"₹{Decimal(str(document['amount'])):,.2f}", True))
+    for index, (label, value, is_grand_total) in enumerate(total_rows):
+        row_y = after_items + (1 - index * 5.8) * mm
+        draw_fit(label, totals_x, row_y, 45 * mm, 8, bold=is_grand_total, color=navy if is_grand_total else muted)
+        draw_fit(value, page_width - 14 * mm, row_y, 42 * mm, 8.4 if is_grand_total else 8, bold=is_grand_total, align="right")
+    final_total_y = after_items + (1 - (len(total_rows) - 1) * 5.8) * mm
+    due_y = final_total_y - 13 * mm
     c.setFillColor(navy); c.roundRect(118 * mm, due_y, 78 * mm, 11.5 * mm, 2 * mm, fill=1, stroke=0)
     c.setFillColor(pink); c.roundRect(118 * mm, due_y, 2 * mm, 11.5 * mm, 1 * mm, fill=1, stroke=0)
     draw_fit("AMOUNT DUE NOW", 123 * mm, due_y + 4.1 * mm, 35 * mm, 7.5, bold=True, color=colors.white)

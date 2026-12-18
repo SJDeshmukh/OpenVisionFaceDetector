@@ -69,6 +69,31 @@ class InvoiceServiceTest(unittest.TestCase):
         self.assertEqual(document["amount"], 15000.0)
         self.assertEqual(document["amount_in_words"], "Rupees Fifteen Thousand Only")
 
+    def test_draft_prefills_configurable_cgst_and_sgst(self):
+        self.assertEqual(
+            self.draft["tax_lines"],
+            [
+                {"label": "CGST", "rate": 0, "amount": 0},
+                {"label": "SGST", "rate": 0, "amount": 0},
+            ],
+        )
+
+    def test_document_adds_configured_tax_amounts_to_grand_total(self):
+        self.draft["tax_lines"] = [
+            {"label": "CGST", "rate": 9, "amount": 1350},
+            {"label": "SGST", "rate": 9, "amount": 1350},
+        ]
+        document = validate_document(self.draft, self.draft)
+        self.assertEqual(document["subtotal"], 15000.0)
+        self.assertEqual(document["tax_total"], 2700.0)
+        self.assertEqual(document["amount"], 17700.0)
+        self.assertEqual(document["amount_in_words"], "Rupees Seventeen Thousand Seven Hundred Only")
+
+    def test_tax_percentage_above_one_hundred_is_rejected(self):
+        self.draft["tax_lines"] = [{"label": "CGST", "rate": 101, "amount": 1350}]
+        with self.assertRaises(InvoiceValidationError):
+            validate_document(self.draft, self.draft)
+
     def test_invalid_period_dates_are_rejected_by_date_validation(self):
         invalid = {**self.draft, "due_date": "2026-01-01", "invoice_date": "2026-02-01"}
         with self.assertRaises(InvoiceValidationError):
