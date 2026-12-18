@@ -2015,13 +2015,30 @@ const SuperAdminDashboard = () => {
     if (!invoiceModal.vendor || !invoiceEditor.draft) return;
     setInvoiceEditor(prev => ({ ...prev, generating: true }));
     try {
+      const headers = { Authorization: `Bearer ${user?.token}` };
       const response = await axios.post(`${API_URL}/admin/vendors/${invoiceModal.vendor.id}/invoices/generate`, {
         period_id: invoiceEditor.selectedPeriodId || null,
         invoice: { ...invoiceEditor.draft, template: invoiceEditor.template }
-      }, {
-        headers: { Authorization: `Bearer ${user?.token}` }
-      });
-      const delivery = response.data.email_delivery === 'queued' ? 'Email delivery queued.' : response.data.email_delivery === 'queued_local' ? 'Email delivery started.' : 'Email delivery could not be started; check email logs.';
+      }, { headers });
+      const invoiceNumber = response.data.invoice_number || '';
+      let deliveryStatus = response.data.email_delivery || 'queued';
+      for (let attempt = 0; attempt < 12 && !['sent', 'failed'].includes(deliveryStatus); attempt += 1) {
+        await new Promise(resolve => window.setTimeout(resolve, 1000));
+        try {
+          const invoicesResponse = await axios.get(`${API_URL}/admin/vendors/${invoiceModal.vendor.id}/invoices`, { headers });
+          const invoices = invoicesResponse.data.invoices || [];
+          setInvoiceModal(prev => ({ ...prev, invoices }));
+          const generatedInvoice = invoices.find(item => item.invoice_number === invoiceNumber);
+          deliveryStatus = generatedInvoice?.email_delivery?.status || deliveryStatus;
+        } catch {
+          break;
+        }
+      }
+      const delivery = deliveryStatus === 'sent'
+        ? `Email sent successfully to ${invoiceEditor.draft.recipient_email}.`
+        : deliveryStatus === 'failed'
+          ? 'Invoice generated, but the email could not be sent. Check Email Logs for the reason.'
+          : 'Invoice generated and the email is still being delivered. Its live status is shown in the invoice table.';
       alert(`Invoice ${response.data.invoice_number || ''} generated. Amount: ₹${response.data.amount}. ${delivery}`);
       handleViewInvoices(invoiceModal.vendor); // Refresh list
     } catch (error) {
@@ -4217,7 +4234,7 @@ const SuperAdminDashboard = () => {
 
                     <div className="mt-5 rounded-xl border border-slate-200 p-4"><div className="mb-3 flex items-center justify-between"><h4 className="text-sm font-semibold">Payment schedule</h4><button type="button" onClick={() => updateInvoiceDraft('payment_schedule', [...(invoiceEditor.draft.payment_schedule || []), { label: '', note: '', amount: 0 }])} className="text-xs font-semibold text-indigo-600">+ Add stage</button></div><div className="space-y-2">{(invoiceEditor.draft.payment_schedule || []).map((stage, index) => { const update = (key, value) => updateInvoiceDraft('payment_schedule', invoiceEditor.draft.payment_schedule.map((row, i) => i === index ? { ...row, [key]: value } : row)); return <div key={`stage-${index}`} className="grid gap-2 md:grid-cols-[1fr_1.4fr_140px_auto]"><input value={stage.label || ''} onChange={e => update('label', e.target.value)} placeholder="50% advance" className="rounded-lg border border-slate-200 px-3 py-2 text-sm" /><input value={stage.note || ''} onChange={e => update('note', e.target.value)} placeholder="This invoice" className="rounded-lg border border-slate-200 px-3 py-2 text-sm" /><input type="number" min="0" step="0.01" value={stage.amount} onChange={e => update('amount', e.target.value)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm" /><button type="button" onClick={() => updateInvoiceDraft('payment_schedule', invoiceEditor.draft.payment_schedule.filter((_, i) => i !== index))} className="p-2 text-red-500"><Trash2 size={16} /></button></div>; })}</div></div>
 
-                    <div className="mt-5 flex justify-end"><button type="button" onClick={handleGenerateInvoice} disabled={invoiceEditor.generating || invoiceEditor.draft.line_items.length === 0} className="flex items-center gap-2 rounded-xl bg-green-600 px-5 py-3 font-semibold text-white shadow-sm hover:bg-green-700 disabled:opacity-50"><Plus size={17} />{invoiceEditor.generating ? 'Generating…' : 'Generate, email & store invoice'}</button></div>
+                    <div className="mt-5 flex justify-end"><button type="button" onClick={handleGenerateInvoice} disabled={invoiceEditor.generating || invoiceEditor.draft.line_items.length === 0} className="flex items-center gap-2 rounded-xl bg-green-600 px-5 py-3 font-semibold text-white shadow-sm hover:bg-green-700 disabled:opacity-50"><Plus size={17} />{invoiceEditor.generating ? 'Generating & emailing…' : 'Generate, email & store invoice'}</button></div>
                   </section>
 
                   <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h3 className="mb-4 font-bold text-slate-900">Generated invoices</h3><div className="overflow-x-auto"><table className="w-full min-w-[820px] text-left text-sm"><thead className="bg-slate-50"><tr><th className="p-3">Invoice</th><th className="p-3">Period</th><th className="p-3">Date</th><th className="p-3">Amount</th><th className="p-3">Status</th><th className="p-3">Email</th><th className="p-3">Actions</th></tr></thead><tbody>{invoiceModal.invoices.length === 0 ? <tr><td colSpan="7" className="p-6 text-center text-slate-400">No invoices generated yet.</td></tr> : invoiceModal.invoices.map(inv => <tr key={inv.id} className="border-t border-slate-100"><td className="p-3 font-semibold">{inv.invoice_number || `Legacy #${inv.id}`}</td><td className="p-3 text-slate-600">{inv.period?.name || '—'}</td><td className="p-3">{inv.invoice_date}</td><td className="p-3 font-semibold">₹{Number(inv.amount || 0).toFixed(2)}</td><td className="p-3"><span className={`rounded-full px-2 py-1 text-xs font-bold ${inv.status === 'paid' ? 'bg-green-100 text-green-700' : inv.status === 'overdue' ? 'bg-red-100 text-red-700' : 'bg-yellow-100 text-yellow-700'}`}>{String(inv.status || 'generated').toUpperCase()}</span></td><td className="p-3"><span className={`rounded-full px-2 py-1 text-xs font-bold ${inv.email_delivery?.status === 'sent' ? 'bg-green-100 text-green-700' : inv.email_delivery?.status === 'failed' ? 'bg-red-100 text-red-700' : 'bg-blue-50 text-blue-700'}`}>{String(inv.email_delivery?.status || 'not sent').replaceAll('_', ' ').toUpperCase()}</span></td><td className="p-3"><div className="flex gap-2">{inv.invoice_number && <button type="button" onClick={() => handleDownloadInvoice(inv)} className="flex items-center gap-1 rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200"><Download size={13} /> PDF</button>}{inv.status !== 'paid' && <button type="button" onClick={() => handleMarkPaid(inv.id)} className="rounded bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-600 hover:bg-blue-100">Mark paid</button>}</div></td></tr>)}</tbody></table></div></section>
