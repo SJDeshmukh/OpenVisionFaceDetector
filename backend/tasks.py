@@ -435,6 +435,24 @@ if celery:
                 raise
             raise self.retry(exc=exc, countdown=min(900, 60 * (2 ** self.request.retries)))
 
+
+    @celery.task(bind=True, name="tasks.send_invoice_email", max_retries=3)
+    def send_invoice_email_task(self, invoice_id):
+        from services.invoice_service import deliver_invoice_email, record_invoice_email_status
+
+        try:
+            return deliver_invoice_email(invoice_id)
+        except Exception as exc:
+            final_attempt = self.request.retries >= self.max_retries
+            record_invoice_email_status(
+                invoice_id,
+                "failed" if final_attempt else "retrying",
+                error=exc,
+            )
+            if final_attempt:
+                raise
+            raise self.retry(exc=exc, countdown=min(900, 60 * (2 ** self.request.retries)))
+
 def ensure_task_events_table():
     conn = get_db_connection()
     c = conn.cursor()

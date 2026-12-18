@@ -93,6 +93,7 @@ TASK_ROUTES = {
     "tasks.send_employee_monthly_reports": {"queue": "reports", "routing_key": "reports"},
     "tasks.dispatch_automated_reports": {"queue": "reports", "routing_key": "reports"},
     "tasks.send_automated_report": {"queue": "reports", "routing_key": "reports"},
+    "tasks.send_invoice_email": {"queue": "reports", "routing_key": "reports"},
     "tasks.process_import_employees": {"queue": "bulk_jobs", "routing_key": "bulk_jobs"},
     "tasks.bulk_vendor_action": {"queue": "bulk_jobs", "routing_key": "bulk_jobs"},
     "tasks.process_vendor_creation": {"queue": "maintenance", "routing_key": "maintenance"},

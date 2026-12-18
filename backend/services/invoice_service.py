@@ -7,8 +7,10 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from io import BytesIO
 import json
+import logging
 import os
 import re
+import threading
 from xml.sax.saxutils import escape
 
 
@@ -19,6 +21,7 @@ MAX_KEY_VALUES = 7
 MAX_NOTES = 5
 MAX_PAYMENT_STAGES = 3
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+logger = logging.getLogger(__name__)
 
 
 class InvoiceValidationError(ValueError):
@@ -385,6 +388,195 @@ def validate_document(raw, fallback):
         "amount": float(total),
         "amount_in_words": amount_in_words(total),
     }
+
+
+def _email_header(value, fallback, limit=240):
+    value = re.sub(r"[\r\n]+", " ", str(value or "")).strip()
+    value = re.sub(r"\s+", " ", value)
+    return (value or fallback)[:limit]
+
+
+def _email_period_label(period, document):
+    period = period or {}
+    try:
+        start = date.fromisoformat(str(period.get("start_date") or ""))
+        end = date.fromisoformat(str(period.get("end_date") or ""))
+    except ValueError:
+        start = end = None
+    if start and end:
+        if start.year == end.year and start.month == end.month:
+            return start.strftime("%B %Y"), f"{start.strftime('%d %b %Y')} to {end.strftime('%d %b %Y')}"
+        return f"{start.strftime('%d %b %Y')} – {end.strftime('%d %b %Y')}", f"{start.strftime('%d %b %Y')} to {end.strftime('%d %b %Y')}"
+    reference = _email_header(document.get("reference"), "the selected billing period", 120)
+    return reference, reference
+
+
+def build_invoice_email(vendor, document, period=None):
+    """Build safe, vendor- and period-aware invoice email content."""
+    vendor_name = _email_header(vendor.get("company_name"), "Valued Customer", 160)
+    contact_name = _email_header(vendor.get("contact_person"), "", 120)
+    recipient = _email(document.get("recipient_email"), "invoice.recipient_email", required=True)
+    invoice_number = _email_header(document.get("invoice_number"), "Invoice", 80)
+    period_name = _email_header((period or {}).get("name"), "Service", 80)
+    period_label, period_range = _email_period_label(period, document)
+    invoice_date = date.fromisoformat(str(document.get("invoice_date"))).strftime("%d %b %Y")
+    due_date = date.fromisoformat(str(document.get("due_date"))).strftime("%d %b %Y")
+    amount = _money(document.get("amount"), "invoice.amount")
+    currency = _email_header((document.get("template") or {}).get("currency"), "INR", 10)
+    greeting = contact_name or f"Accounts Team at {vendor_name}"
+    subject = _email_header(
+        f"TapInX {period_name} Invoice {invoice_number} — {period_label} — {vendor_name}",
+        f"TapInX Invoice {invoice_number}",
+    )
+    body = (
+        f"Dear {greeting},\n\n"
+        f"Please find attached the TapInX {period_name.lower()} invoice for {vendor_name}, "
+        f"covering {period_range}.\n\n"
+        f"Invoice number: {invoice_number}\n"
+        f"Invoice date: {invoice_date}\n"
+        f"Due date: {due_date}\n"
+        f"Amount due: {currency} {amount:,.2f}\n\n"
+        "Kindly quote the invoice number in your payment reference. If you have any questions "
+        "about this invoice, please reply to this email and our team will assist you.\n\n"
+        "Warm regards,\nTapInX Billing Team\nOpenVisionX"
+    )
+    html = (
+        f"<p>Dear {escape(greeting)},</p>"
+        f"<p>Please find attached the TapInX {escape(period_name.lower())} invoice for "
+        f"<strong>{escape(vendor_name)}</strong>, covering {escape(period_range)}.</p>"
+        "<table style='border-collapse:collapse'>"
+        f"<tr><td style='padding:4px 18px 4px 0'>Invoice number</td><td><strong>{escape(invoice_number)}</strong></td></tr>"
+        f"<tr><td style='padding:4px 18px 4px 0'>Invoice date</td><td>{escape(invoice_date)}</td></tr>"
+        f"<tr><td style='padding:4px 18px 4px 0'>Due date</td><td>{escape(due_date)}</td></tr>"
+        f"<tr><td style='padding:4px 18px 4px 0'>Amount due</td><td><strong>{escape(currency)} {amount:,.2f}</strong></td></tr>"
+        "</table>"
+        f"<p>Kindly quote <strong>{escape(invoice_number)}</strong> in your payment reference. "
+        "If you have any questions about this invoice, please reply to this email and our team will assist you.</p>"
+        "<p>Warm regards,<br><strong>TapInX Billing Team</strong><br>OpenVisionX</p>"
+    )
+    safe_number = re.sub(r"[^A-Za-z0-9_-]+", "-", invoice_number).strip("-") or "Invoice"
+    return {
+        "recipient": recipient,
+        "subject": subject,
+        "body": body,
+        "html": html,
+        "filename": f"TapInX_Invoice_{safe_number}.pdf",
+    }
+
+
+def record_invoice_email_status(invoice_id, status, *, message_id=None, error=None):
+    """Persist delivery status in the immutable invoice snapshot metadata."""
+    from utils import get_db_connection
+
+    conn = get_db_connection()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT details FROM invoices WHERE id = ?", (invoice_id,))
+        row = c.fetchone()
+        if not row:
+            return
+        raw = row["details"] if hasattr(row, "keys") else row[0]
+        details = load_json(raw, {})
+        delivery = dict(details.get("email_delivery") or {})
+        delivery.update({"status": status})
+        if message_id:
+            delivery["message_id"] = str(message_id)
+        if error:
+            delivery["error"] = str(error)[:500]
+        else:
+            delivery.pop("error", None)
+        details["email_delivery"] = delivery
+        c.execute("UPDATE invoices SET details = ? WHERE id = ?", (json.dumps(details), invoice_id))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        logger.exception("Unable to record invoice email status for invoice %s", invoice_id)
+    finally:
+        conn.close()
+
+
+def deliver_invoice_email(invoice_id):
+    """Render and send one stored invoice without trusting request-time content."""
+    from services.email_service import send_email
+    from utils import get_db_connection
+
+    conn = get_db_connection()
+    conn.row_factory = __import__("sqlite3").Row
+    try:
+        c = conn.cursor()
+        c.execute(
+            "SELECT i.details, i.vendor_id, v.company_name, v.contact_person "
+            "FROM invoices i JOIN vendors v ON v.id = i.vendor_id WHERE i.id = ?",
+            (invoice_id,),
+        )
+        row = c.fetchone()
+        if not row:
+            raise LookupError("Invoice not found")
+        data = dict(row)
+    finally:
+        conn.close()
+    details = load_json(data.get("details"), {})
+    document = details.get("invoice_document")
+    if not isinstance(document, dict):
+        raise InvoiceValidationError("Invoice has no printable document snapshot")
+    message = build_invoice_email(data, document, details.get("billing_period"))
+
+    # A retry after a worker restart must not resend an invoice already logged as sent.
+    conn = get_db_connection()
+    try:
+        c = conn.cursor()
+        c.execute(
+            "SELECT 1 FROM vendor_email_logs WHERE vendor_id = ? AND recipient = ? "
+            "AND subject = ? AND email_type = 'invoice' AND status = 'sent' LIMIT 1",
+            (data["vendor_id"], message["recipient"], message["subject"]),
+        )
+        already_sent = bool(c.fetchone())
+    finally:
+        conn.close()
+    if already_sent:
+        record_invoice_email_status(invoice_id, "sent")
+        return {"status": "already_sent", "recipient": message["recipient"]}
+
+    record_invoice_email_status(invoice_id, "sending")
+    pdf = render_invoice_pdf(document, details.get("billing_period"))
+    message_id = send_email(
+        message["subject"],
+        message["body"],
+        message["recipient"],
+        [{"filename": message["filename"], "content": pdf.getvalue(), "mimetype": "application/pdf"}],
+        html_body=message["html"],
+        vendor_id=data["vendor_id"],
+        email_type="invoice",
+    )
+    record_invoice_email_status(invoice_id, "sent", message_id=message_id)
+    return {"status": "sent", "recipient": message["recipient"], "message_id": message_id}
+
+
+def queue_invoice_email(invoice_id):
+    """Queue delivery, with a local background fallback when the broker is unavailable."""
+    record_invoice_email_status(invoice_id, "queued")
+    try:
+        from tasks import send_invoice_email_task
+        send_invoice_email_task.apply_async(args=[invoice_id], queue="reports")
+        return "queued"
+    except Exception:
+        logger.warning("Invoice email could not be queued; using local delivery fallback", exc_info=True)
+
+    def _deliver():
+        try:
+            deliver_invoice_email(invoice_id)
+        except Exception as exc:
+            record_invoice_email_status(invoice_id, "failed", error=exc)
+            logger.exception("Invoice email delivery failed for invoice %s", invoice_id)
+
+    record_invoice_email_status(invoice_id, "queued_local")
+    try:
+        threading.Thread(target=_deliver, daemon=True, name=f"invoice-email-{invoice_id}").start()
+    except Exception as exc:
+        record_invoice_email_status(invoice_id, "failed", error=exc)
+        logger.exception("Unable to start local invoice email delivery for invoice %s", invoice_id)
+        return "failed"
+    return "queued_local"
 
 
 _ONES = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"]

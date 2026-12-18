@@ -61,3 +61,18 @@ def test_send_email_does_not_mark_refused_recipient_as_sent():
 
     with pytest.raises(smtplib.SMTPRecipientsRefused):
         email_service.send_email("Attendance report", "Attached report", "recipient@example.com")
+
+
+def test_send_email_attaches_invoice_pdf():
+    email_service.send_email(
+        "TapInX Invoice",
+        "Please find the invoice attached.",
+        "recipient@example.com",
+        [{"filename": "invoice.pdf", "content": b"%PDF-test", "mimetype": "application/pdf"}],
+    )
+
+    attachments = list(FakeSMTP.message.iter_attachments())
+    assert len(attachments) == 1
+    assert attachments[0].get_filename() == "invoice.pdf"
+    assert attachments[0].get_content_type() == "application/pdf"
+    assert attachments[0].get_payload(decode=True) == b"%PDF-test"

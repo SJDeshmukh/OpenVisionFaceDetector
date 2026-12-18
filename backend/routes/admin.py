@@ -3318,6 +3318,8 @@ def get_vendor_invoices(vendor_id):
             document = details.get("invoice_document") or {}
             invoice["invoice_number"] = document.get("invoice_number")
             invoice["period"] = details.get("billing_period")
+            delivery = details.get("email_delivery") or {}
+            invoice["email_delivery"] = {"status": delivery.get("status")} if delivery else {}
         except (TypeError, ValueError):
             pass
         invoices.append(invoice)
@@ -3497,6 +3499,7 @@ def generate_invoice(vendor_id):
     c.execute("""INSERT INTO invoices (vendor_id, invoice_date, due_date, amount, status, details)
                  VALUES (?, ?, ?, ?, ?, ?)""",
               (vendor_id, invoice_date, due_date, total_amount, 'generated', json.dumps(details)))
+    invoice_id = c.lastrowid
 
     if xchat_calculation['unbilled_tokens'] > 0 and "xchat" in billed_sources:
         c.execute(
@@ -3508,6 +3511,8 @@ def generate_invoice(vendor_id):
     # Actually, better to mark setup_fee_paid ONLY when invoice is paid.
     
     conn.commit()
+    from services.invoice_service import queue_invoice_email
+    email_delivery = queue_invoice_email(invoice_id)
     # The vendor subscription response embeds its invoice list and is cached for
     # an hour. Invalidate it immediately so Vendor Settings sees this invoice.
     cache_delete(f"vendor:{vendor_id}:subscription")
@@ -3528,13 +3533,13 @@ def generate_invoice(vendor_id):
         job_id = create_job(content_type="application/json", ttl=600)
         def _bg():
             try:
-                complete_job(job_id, json.dumps({"success": True, "message": "Invoice Generated", "amount": total_amount}))
+                complete_job(job_id, json.dumps({"success": True, "message": "Invoice Generated", "amount": total_amount, "email_delivery": email_delivery}))
                 socketio.emit('job_completed', {'job_id': job_id, 'type': 'invoice_generate', 'vendor_id': vendor_id})
             except Exception as e:
                 fail_job(job_id, e)
         threading.Thread(target=_bg, daemon=True).start()
         return jsonify({"success": True, "job_id": job_id, "processing": True})
-    return jsonify({"success": True, "message": "Invoice Generated", "amount": total_amount, "invoice_number": document["invoice_number"]})
+    return jsonify({"success": True, "message": "Invoice Generated", "amount": total_amount, "invoice_number": document["invoice_number"], "email_delivery": email_delivery})
 
 
 @admin_bp.route("/invoices/<int:invoice_id>/pdf", methods=["GET"])

@@ -72,8 +72,9 @@ def send_email(subject, text_body, recipient, attachments=None, html_body=None, 
             finally:
                 conn.close()
 
-            if row and row[0]:
-                features_str = str(row[0] or "")
+            features = (row["features"] if hasattr(row, "keys") else row[0]) if row else None
+            if features:
+                features_str = str(features or "")
                 # Parent face-reset approval is part of the parent/leave security
                 # workflow, even when general email alerts are not enabled.
                 is_leave_alert = email_type in {
@@ -81,9 +82,11 @@ def send_email(subject, text_body, recipient, attachments=None, html_body=None, 
                     "leave_completion_notification",
                 }
                 is_parent_face_reset = (email_type == "parent_face_reset")
+                is_invoice = (email_type == "invoice")
                 has_perm = (
                     "email_notifications" in features_str
                     or "automated_email_reports" in features_str
+                    or is_invoice
                     or (is_leave_alert and "leave_management" in features_str)
                     or (
                         is_parent_face_reset

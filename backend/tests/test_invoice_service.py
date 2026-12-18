@@ -1,12 +1,20 @@
 import sqlite3
+import json
+import tempfile
 import unittest
 from datetime import date
+from pathlib import Path
+from types import ModuleType
+from unittest.mock import patch
+import sys
 
 from services.invoice_service import (
     InvoiceValidationError,
     allocate_invoice_number,
     amount_in_words,
+    build_invoice_email,
     default_template,
+    deliver_invoice_email,
     draft_document,
     ensure_invoice_configuration_tables,
     peek_invoice_number,
@@ -110,6 +118,84 @@ class InvoiceServiceTest(unittest.TestCase):
         payload = result.read()
         self.assertTrue(payload.startswith(b"%PDF"))
         self.assertGreater(len(payload), 5_000)
+
+    def test_invoice_email_is_vendor_and_period_aware(self):
+        document = validate_document(self.draft, self.draft)
+        document["invoice_number"] = "TPX/2026-27/001"
+        message = build_invoice_email(
+            self.vendor,
+            document,
+            {"name": "Monthly", "start_date": "2026-10-01", "end_date": "2026-10-31"},
+        )
+        self.assertEqual(message["recipient"], "billing@example.com")
+        self.assertIn("Monthly Invoice", message["subject"])
+        self.assertIn("October 2026", message["subject"])
+        self.assertIn("National Electricals", message["body"])
+        self.assertIn("01 Oct 2026 to 31 Oct 2026", message["body"])
+        self.assertEqual(message["filename"], "TapInX_Invoice_TPX-2026-27-001.pdf")
+
+    def test_invoice_email_sanitizes_headers_and_escapes_html(self):
+        document = validate_document(self.draft, self.draft)
+        document["invoice_number"] = "TPX/2026-27/001"
+        vendor = {**self.vendor, "company_name": "National\r\nBcc: attacker@example.com <Electricals>"}
+        message = build_invoice_email(vendor, document, {"name": "Monthly", "start_date": "2026-10-01", "end_date": "2026-10-31"})
+        self.assertNotIn("\r", message["subject"])
+        self.assertNotIn("\n", message["subject"])
+        self.assertIn("&lt;Electricals&gt;", message["html"])
+
+    def test_invoice_delivery_attaches_pdf_and_records_sent_status(self):
+        document = validate_document(self.draft, self.draft)
+        document["invoice_number"] = "TPX/2026-27/001"
+        details = {
+            "invoice_document": document,
+            "billing_period": {"name": "Monthly", "start_date": "2026-10-01", "end_date": "2026-10-31"},
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "invoice-email.sqlite"
+            conn = sqlite3.connect(db_path)
+            conn.executescript(
+                "CREATE TABLE vendors (id INTEGER PRIMARY KEY, company_name TEXT, contact_person TEXT);"
+                "CREATE TABLE invoices (id INTEGER PRIMARY KEY, vendor_id INTEGER, details TEXT);"
+                "CREATE TABLE vendor_email_logs (id INTEGER PRIMARY KEY, vendor_id INTEGER, recipient TEXT, "
+                "subject TEXT, email_type TEXT, status TEXT);"
+            )
+            conn.execute("INSERT INTO vendors VALUES (1, 'National Electricals', 'Mr. Bhushan')")
+            conn.execute("INSERT INTO invoices VALUES (1, 1, ?)", (json.dumps(details),))
+            conn.commit()
+            conn.close()
+
+            def connection():
+                test_conn = sqlite3.connect(db_path)
+                test_conn.row_factory = sqlite3.Row
+                return test_conn
+
+            sent = {}
+
+            def send_email(subject, body, recipient, attachments, **kwargs):
+                sent.update({"subject": subject, "body": body, "recipient": recipient, "attachments": attachments, **kwargs})
+                log_conn = connection()
+                log_conn.execute(
+                    "INSERT INTO vendor_email_logs (vendor_id, recipient, subject, email_type, status) VALUES (?, ?, ?, ?, ?)",
+                    (kwargs["vendor_id"], recipient, subject, kwargs["email_type"], "sent"),
+                )
+                log_conn.commit()
+                log_conn.close()
+                return "<invoice-message@example.com>"
+
+            utils_stub = ModuleType("utils")
+            utils_stub.get_db_connection = connection
+            with patch.dict(sys.modules, {"utils": utils_stub}), patch("services.email_service.send_email", side_effect=send_email):
+                result = deliver_invoice_email(1)
+
+            self.assertEqual(result["status"], "sent")
+            self.assertEqual(sent["recipient"], "billing@example.com")
+            self.assertEqual(sent["email_type"], "invoice")
+            self.assertTrue(sent["attachments"][0]["content"].startswith(b"%PDF"))
+            conn = connection()
+            stored = json.loads(conn.execute("SELECT details FROM invoices WHERE id = 1").fetchone()[0])
+            conn.close()
+            self.assertEqual(stored["email_delivery"]["status"], "sent")
+            self.assertEqual(stored["email_delivery"]["message_id"], "<invoice-message@example.com>")
 
 
 if __name__ == "__main__":
