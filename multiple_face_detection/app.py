@@ -18,7 +18,10 @@ import base64
 import torch
 import multiprocessing
 import gc
-from multiple_face_detection.mobile_embedder import FacePluginEmbedder
+try:
+    from multiple_face_detection.mobile_embedder import FacePluginEmbedder
+except Exception:
+    FacePluginEmbedder = None
 
 _bulk_attendance_cache = {"v": None, "ts": 0.0}
 _BULK_CACHE_TTL = 60.0
@@ -541,24 +544,54 @@ class FaceEmbedder:
     def __init__(self, sdk_dir: str):
         self._available = None
         self._embedder = None
+        self._use_adaface = False
         self._load()
 
     def _load(self):
         try:
-            # We ignore sdk_dir now as we use the specific FacePlugin models in multiple_face_detection/models/
-            self._embedder = FacePluginEmbedder()
+            root = os.path.dirname(_BASE_DIR)
+            for _p in (root, os.path.join(root, "backend")):
+                if _p not in sys.path:
+                    sys.path.insert(0, _p)
+            from services.bulk_face_engine import DEFAULT_RECOGNIZER, registry
+            registry.ensure_loaded(DEFAULT_RECOGNIZER)
+            self._use_adaface = True
             self._available = True
+            return self._available
         except Exception as e:
-            print(f"[FACEPLUGIN] Error loading ONNX models: {e}")
+            print(f"[BULK_ENGINE] AdaFace IR101 load fallback check: {e}", flush=True)
+
+        if FacePluginEmbedder is not None:
+            try:
+                self._embedder = FacePluginEmbedder()
+                self._available = True
+            except Exception as e:
+                print(f"[FACEPLUGIN] Error loading ONNX models: {e}")
+                self._available = False
+        else:
             self._available = False
         return self._available
 
     def embed(self, crop_rgb: np.ndarray) -> np.ndarray:
-        if crop_rgb is None or crop_rgb.size == 0 or self._available is not True or self._embedder is None:
+        if crop_rgb is None or crop_rgb.size == 0 or self._available is not True:
+            return np.zeros((0,), dtype=np.float32)
+        if self._use_adaface:
+            try:
+                from services.bulk_face_engine import (
+                    DEFAULT_RECOGNIZER,
+                    align_crop_for_recognition,
+                    extract_embedding,
+                )
+                bgr = cv2.cvtColor(crop_rgb, cv2.COLOR_RGB2BGR)
+                if bgr.shape[:2] != (112, 112):
+                    bgr = align_crop_for_recognition(bgr, conf_thresh=0.35)
+                return extract_embedding(bgr, recognizer_id=DEFAULT_RECOGNIZER)
+            except Exception as e:
+                print(f"[BULK_ENGINE] AdaFace embedding error: {e}", flush=True)
+                return np.zeros((0,), dtype=np.float32)
+        if self._embedder is None:
             return np.zeros((0,), dtype=np.float32)
         try:
-            # FacePluginEmbedder handles alignment, resizing, and normalization internally.
-            # We pass RGB as per standard project pipeline.
             feature = self._embedder.embed(crop_rgb)
             return np.asarray(feature, dtype=np.float32).flatten()
         except Exception as e:
@@ -568,16 +601,23 @@ class FaceEmbedder:
     def embed_batch(self, crops: list) -> list:
         if not crops:
             return []
-        results = []
-        for crop in crops:
-            results.append(self.embed(crop))
-        return results
-        if not crops:
-            return []
-        results = []
-        for crop in crops:
-            results.append(self.embed(crop))
-        return results
+        if self._use_adaface and self._available is True:
+            try:
+                from services.bulk_face_engine import (
+                    DEFAULT_RECOGNIZER,
+                    align_crop_for_recognition,
+                    extract_embeddings_batch,
+                )
+                aligned = []
+                for crop_rgb in crops:
+                    bgr = cv2.cvtColor(crop_rgb, cv2.COLOR_RGB2BGR)
+                    if bgr.shape[:2] != (112, 112):
+                        bgr = align_crop_for_recognition(bgr, conf_thresh=0.35)
+                    aligned.append(bgr)
+                return extract_embeddings_batch(aligned, recognizer_id=DEFAULT_RECOGNIZER)
+            except Exception as e:
+                print(f"[BULK_ENGINE] AdaFace batch embedding error: {e}", flush=True)
+        return [self.embed(crop) for crop in crops]
 
 class FaceDetector:
     def __init__(self, sdk_dir: str):
@@ -660,10 +700,15 @@ def _start_model_gc_thread():
     t.start()
 
 def models_are_loaded():
-    return any(model is not None for model in (
+    if any(model is not None for model in (
         _detector, _embedder, _gfpgan_manager, _codeformer_manager,
         _realesrgan_manager, _mesh_engine, _retina_det,
-    ))
+    )):
+        return True
+    bulk_reg = sys.modules.get("services.bulk_face_engine.registry")
+    if bulk_reg is not None and getattr(bulk_reg, "registry", None) is not None:
+        return bool(bulk_reg.registry.any_loaded())
+    return False
 
 def unload_all_models(reason="feature disabled"):
     """Release every server-side bulk-recognition model from this process."""
@@ -680,6 +725,11 @@ def unload_all_models(reason="feature disabled"):
     try:
         if not models_are_loaded():
             return False
+
+        unloaded_bulk = False
+        bulk_reg = sys.modules.get("services.bulk_face_engine.registry")
+        if bulk_reg is not None and getattr(bulk_reg, "registry", None) is not None:
+            unloaded_bulk = bool(bulk_reg.registry.unload_all())
 
         with _detector_lock, _embedder_lock, _gfpgan_lock, _realesrgan_lock, _3d_engine_lock:
             detector_module = getattr(_detector, "_detect_module", None) if _detector is not None else None
@@ -710,7 +760,7 @@ def unload_all_models(reason="feature disabled"):
                 torch.cuda.empty_cache()
         except Exception:
             pass
-        print(f"[MEM] Unloaded optional face models ({reason})", flush=True)
+        print(f"[MEM] Unloaded optional face models ({reason}, bulk_onnx={unloaded_bulk})", flush=True)
         return True
     finally:
         with _model_transition:
@@ -1488,15 +1538,15 @@ def init_all_models():
         print("[PRELOAD] Skipped: bulk image attendance is not enabled for any active vendor.", flush=True)
         return False
 
-    print("[PRELOAD] Initializing comprehensive AI suite...", flush=True)
+    print("[PRELOAD] Initializing SCRFD-34G + AdaFace IR101 bulk face suite...", flush=True)
     try:
-        get_detector()
-        get_retina_det()
-        get_embedder()._load() # Load weights
-        get_gfpgan_manager().load()
-        get_realesrgan_manager().load()
-        get_realtime_engine()
-        print("[PRELOAD] All AI models (Detection, Enhancement, 3D, Embedding) are ready.", flush=True)
+        root = os.path.dirname(_BASE_DIR)
+        for _p in (root, os.path.join(root, "backend")):
+            if _p not in sys.path:
+                sys.path.insert(0, _p)
+        from services.bulk_face_engine import prewarm_models
+        prewarm_models()
+        print("[PRELOAD] SCRFD-34G and AdaFace IR101 are ready in memory.", flush=True)
         return True
     except Exception as e:
         print(f"[PRELOAD] Error during pre-loading: {e}", flush=True)

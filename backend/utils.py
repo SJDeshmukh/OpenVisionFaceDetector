@@ -453,8 +453,70 @@ def ensure_audit_logs_table(conn):
                 )"""
     _run(conn, sql)
 
-# Bounded cache for embeddings: max 20 vendors, 10 min TTL
-_VENDOR_EMB_CACHE = cachetools.TTLCache(maxsize=20, ttl=600)
+class _ThreadSafeTTLCache:
+    """Thread-safe wrapper around ``cachetools.TTLCache`` for concurrent request/worker access."""
+
+    def __init__(self, maxsize: int = 20, ttl: int = 600):
+        self._lock = threading.RLock()
+        self._cache = cachetools.TTLCache(maxsize=maxsize, ttl=ttl)
+
+    def get(self, key, default=None):
+        with self._lock:
+            return self._cache.get(key, default)
+
+    def pop(self, key, default=None):
+        with self._lock:
+            return self._cache.pop(key, default)
+
+    def keys(self):
+        with self._lock:
+            return list(self._cache.keys())
+
+    def clear(self):
+        with self._lock:
+            self._cache.clear()
+
+    def delete_prefix(self, prefix: str) -> int:
+        removed = 0
+        with self._lock:
+            for key in list(self._cache.keys()):
+                if str(key).startswith(prefix):
+                    self._cache.pop(key, None)
+                    removed += 1
+        return removed
+
+    def __getitem__(self, key):
+        with self._lock:
+            return self._cache[key]
+
+    def __setitem__(self, key, value):
+        with self._lock:
+            self._cache[key] = value
+
+    def __delitem__(self, key):
+        with self._lock:
+            self._cache.pop(key, None)
+
+    def __contains__(self, key):
+        with self._lock:
+            return key in self._cache
+
+    def __len__(self):
+        with self._lock:
+            return len(self._cache)
+
+
+# Bounded thread-safe cache for embeddings: max 20 vendors, 10 min TTL
+_VENDOR_EMB_CACHE = _ThreadSafeTTLCache(maxsize=20, ttl=600)
+
+
+def invalidate_vendor_emb_cache(vendor_id) -> int:
+    """Thread-safely drop all cached gallery entries for one vendor."""
+    try:
+        prefix = f"{int(vendor_id or 0)}_"
+    except (TypeError, ValueError):
+        return 0
+    return _VENDOR_EMB_CACHE.delete_prefix(prefix)
 
 def _now_ts():
     try:
@@ -631,13 +693,7 @@ def cache_delete_vendor_prefix(vendor_id):
     # Recognition caches use a compact numeric prefix instead of the API cache
     # prefix. Clear them in the same operation so a class reassignment or a
     # student/faculty type correction is visible to the very next scan.
-    embedding_prefix = f"{int(vendor_id or 0)}_"
-    embedding_keys = [
-        key for key in list(_VENDOR_EMB_CACHE.keys())
-        if str(key).startswith(embedding_prefix)
-    ]
-    for key in embedding_keys:
-        del _VENDOR_EMB_CACHE[key]
+    invalidate_vendor_emb_cache(vendor_id)
 
 # --- Job Registry ---
 JOBS = {}

@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 from services.auth_service import authenticate_vendor_access, extract_token, verify_token, check_vendor_status, hash_password, login_email_from_profile
 import db_factory
 from db_factory import set_row_factory, get_table_columns
-from utils import get_db_connection, LOW_RAM_MODE, _VENDOR_EMB_CACHE, ALL_FEATURES, cache_delete_vendor_prefix, cache_delete, require_feature, cache_get, cache_set, decode_image_to_bgr, decode_image_to_rgb, get_face_augmentations, vendor_has_feature, extract_student_number_from_custom_data, extract_parent_info_from_custom_data
+from utils import get_db_connection, LOW_RAM_MODE, _VENDOR_EMB_CACHE, invalidate_vendor_emb_cache, ALL_FEATURES, cache_delete_vendor_prefix, cache_delete, require_feature, cache_get, cache_set, decode_image_to_bgr, decode_image_to_rgb, get_face_augmentations, vendor_has_feature, extract_student_number_from_custom_data, extract_parent_info_from_custom_data
 from services.face_service import _ensure_vendor_emb_cache, _normalize_vec, _suggest_from_cache
 from storage import upload_base64_image, presigned_url_for_key, OBJECT_STORAGE_ENABLED, compress_image
 import db_factory
@@ -24,6 +24,7 @@ from db_factory import set_row_factory
 from concurrent.futures import ThreadPoolExecutor
 from services.face_service import _extract_structural_vector
 from services.person_scope_service import (
+    class_scope_for,
     class_scope_matches,
     is_school_hostel,
     is_classroom,
@@ -748,40 +749,31 @@ def upload_face():
     if branch: custom_dict['branch'] = branch
     
     # --- AUTOMATED EXTRACTION FOR NEW UPLOADS ---
-    # We always re-extract embeddings from the face_image if provided to ensure
-    # OCP (FacePlugin) compatibility, bypassing any ArcFace templates from the scan.
+    # Preserve client-supplied `templates` / `templates_list` in `faces.templates`
+    # for Android kiosk on-device matching. Independently generate AdaFace IR101
+    # 512-d synthetic-view embeddings for `person_embeddings` when bulk attendance
+    # is active.
+    server_bulk_embeddings = []
+    target_vendor_for_bulk = caller_vendor_id or data.get("vendor_id")
     if face_image:
         try:
-            from services.face_service import _decode_data_uri_to_rgb, _normalize_vec
-            from multiple_face_detection import app as mfd_app
-            img_rgb_base = _decode_data_uri_to_rgb(face_image)
-            if img_rgb_base is not None:
-                # face_image is already a detected+refined crop from the pipeline.
-                # Augment the crop directly â€” re-running face detection here is
-                # redundant and fails on tight crops that have no margin.
-                emb_list = []
-                for aug_img in get_face_augmentations(img_rgb_base):
-                    emb = mfd_app.get_embedder().embed(aug_img)
-                    if emb is not None and emb.size > 0:
-                        emb_list.append(_normalize_vec(emb))
-
-                if emb_list:
-                    templates_list = [
-                        base64.b64encode(e.astype(np.float32).tobytes()).decode('utf-8')
-                        for e in emb_list
-                    ]
-
-                # Structural vector from the original image (used for 3D pose consistency)
-                engine = mfd_app.get_realtime_engine()
-                if engine:
-                    lmks = engine.extract_landmarks(img_rgb_base)
-                    if lmks:
-                        sv = mfd_app._extract_structural_vector(lmks[0])
-                        if sv is not None and sv.size > 0:
-                            struct_vec_list = [base64.b64encode(sv.astype(np.float32).tobytes()).decode('utf-8')]
-                            landmarks_3d_list = [lmks[0].tolist()]
+            from services.model_lifecycle_service import any_active_vendor_has_feature
+            should_extract_bulk = (
+                (target_vendor_for_bulk and vendor_has_feature(target_vendor_for_bulk, "bulk_image_attendance"))
+                or any_active_vendor_has_feature("bulk_image_attendance")
+            )
+            if should_extract_bulk:
+                from services.face_service import _decode_data_uri_to_rgb, _normalize_vec
+                from services.bulk_face_engine import extract_gallery_embeddings_from_bgr
+                img_rgb_base = _decode_data_uri_to_rgb(face_image)
+                if img_rgb_base is not None:
+                    img_bgr_base = cv2.cvtColor(img_rgb_base, cv2.COLOR_RGB2BGR)
+                    for emb in extract_gallery_embeddings_from_bgr(img_bgr_base, use_synthetic=True):
+                        emb_n = _normalize_vec(emb)
+                        if emb_n.size > 0:
+                            server_bulk_embeddings.append(emb_n)
         except Exception as e:
-            print(f"[FACES_ROUTE] OCP Auto-extraction failed: {e}", flush=True)
+            print(f"[FACES_ROUTE] Bulk AdaFace extraction failed: {e}", flush=True)
 
     # Use caller's vendor_id. If SuperAdmin, allow overriding via payload.
     vendor_id = caller_vendor_id
@@ -1265,81 +1257,55 @@ def upload_face():
                         sync_params.append(person_id)
                         c.execute(f"UPDATE person_embeddings SET {', '.join(sync_fields)} WHERE person_id = ?", sync_params)
                 
-                # If face image or templates are updated, clear accumulated embeddings
-                if (face_image is not None and face_image != "") or (templates_list and len(templates_list) > 0) or (templates is not None and templates != ""):
+                # If face image is updated, refresh server-side AdaFace person_embeddings
+                if face_image is not None and face_image != "":
+                    emb_sp = "emb_refresh_sp"
+                    sp_active = False
                     try:
-                        # Only delete if we are actually providing new templates to replace them!
-                        target_templates = templates_list if (templates_list and len(templates_list) > 0) else None
-                        if not target_templates and templates:
-                            try:
-                                target_templates = json.loads(templates)
-                                if not isinstance(target_templates, list): target_templates = [templates]
-                            except Exception:
-                                target_templates = [templates]
-                        
-                        if target_templates:
-                            c.execute("DELETE FROM person_embeddings WHERE person_id = ?", (person_id,))
-                            
-                            # PERSIST NEW EMBEDDINGS if templates provided
-                            for idx, t_item in enumerate(target_templates):
-                                try:
-                                    # Handle both base64 strings and raw lists
-                                    if isinstance(t_item, str):
-                                        raw_bytes = base64.b64decode(t_item)
-                                        emb = np.frombuffer(raw_bytes, dtype=np.float32).copy()
-                                    elif isinstance(t_item, (list, tuple)):
-                                        emb = np.array(t_item, dtype=np.float32)
-                                    else:
-                                        continue
-                                    
-                                    from services.face_service import _normalize_vec
-                                    emb = _normalize_vec(emb)
-                                    if emb.size > 0:
-                                        vec_blob = emb.astype(np.float32).tobytes()
-                                        
-                                        # Handle associated features
-                                        cur_struct_blob = None
-                                        cur_lmks_json = None
-                                        
-                                        # Try to get corresponding indexed feature
-                                        sv = None
-                                        if struct_vec_list and idx < len(struct_vec_list):
-                                            sv = struct_vec_list[idx]
-                                        elif idx == 0 and struct_vec:
-                                            sv = struct_vec
-                                            
-                                        if sv:
-                                            try:
-                                                if isinstance(sv, str):
-                                                    cur_struct_blob = base64.b64decode(sv)
-                                                else:
-                                                    cur_struct_blob = np.array(sv, dtype=np.float32).tobytes()
-                                            except Exception: pass
-                                            
-                                        lm = None
-                                        if landmarks_3d_list and idx < len(landmarks_3d_list):
-                                            lm = landmarks_3d_list[idx]
-                                        elif idx == 0 and landmarks_3d:
-                                            lm = landmarks_3d
-                                            
-                                        if lm:
-                                            try: cur_lmks_json = json.dumps(lm)
-                                            except Exception: pass
-
-                                        c.execute("""INSERT INTO person_embeddings (vendor_id, person_id, class_year, division, branch, vec, dim, struct_vec, landmarks_3d) 
-                                                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", 
-                                                  (vendor_id or existing.get("vendor_id"), person_id, str(class_year or ''), str(division or ''), str(branch or ''), vec_blob, int(emb.size), cur_struct_blob, cur_lmks_json))
-                                except Exception:
-                                    continue
-
-                        # Invalidate cache
+                        from services.batch_recognition import EMBEDDING_MODEL_VERSION
+                        resolved_scope = class_scope_for(old)
+                        emb_year = str(class_year if class_year is not None else (resolved_scope.get("class_year") or ""))
+                        emb_div = str(division if division is not None else (resolved_scope.get("division") or ""))
+                        emb_branch = str(branch if branch is not None else (resolved_scope.get("branch") or ""))
                         vid = existing.get("vendor_id") or vendor_id
-                        prefix = f"{int(vid or 0)}_"
-                        keys_to_delete = [k for k in _VENDOR_EMB_CACHE.keys() if str(k).startswith(prefix)]
-                        for k in keys_to_delete:
-                            del _VENDOR_EMB_CACHE[k]
-                    except Exception:
-                        pass
+                        if getattr(conn, "_is_pg", False):
+                            c.execute(f"SAVEPOINT {emb_sp}")
+                            sp_active = True
+                        if vid is not None:
+                            c.execute("DELETE FROM person_embeddings WHERE person_id = ? AND vendor_id = ?", (person_id, vid))
+                        else:
+                            c.execute("DELETE FROM person_embeddings WHERE person_id = ?", (person_id,))
+                        for emb in server_bulk_embeddings:
+                            vec_blob = emb.astype(np.float32).tobytes()
+                            c.execute(
+                                """INSERT INTO person_embeddings
+                                   (vendor_id, person_id, class_year, division, branch, vec, dim, model_version, source, status)
+                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                (
+                                    vid,
+                                    person_id,
+                                    emb_year,
+                                    emb_div,
+                                    emb_branch,
+                                    vec_blob,
+                                    int(emb.size),
+                                    EMBEDDING_MODEL_VERSION,
+                                    'registration',
+                                    'trusted',
+                                ),
+                            )
+                        if sp_active:
+                            c.execute(f"RELEASE SAVEPOINT {emb_sp}")
+                            sp_active = False
+                        invalidate_vendor_emb_cache(vid)
+                    except Exception as emb_exc:
+                        logger.warning("Could not refresh AdaFace embeddings on person update: %s", emb_exc)
+                        if sp_active:
+                            try:
+                                c.execute(f"ROLLBACK TO SAVEPOINT {emb_sp}")
+                                c.execute(f"RELEASE SAVEPOINT {emb_sp}")
+                            except Exception:
+                                pass
 
             try:
                 phone_changed = (
@@ -1477,72 +1443,47 @@ def upload_face():
             except Exception as e:
                 pass # Non-critical if auto-creation fails 
             
-            # Invalidate cache and persist embeddings for new insert
+            # Invalidate cache and persist AdaFace embeddings for new insert
+            emb_sp = "emb_insert_sp"
+            sp_active = False
             try:
-                # PERSIST EMBEDDINGS if templates provided
-                target_templates = templates_list if (templates_list and len(templates_list) > 0) else None
-                if not target_templates and templates:
+                if server_bulk_embeddings:
+                    from services.batch_recognition import EMBEDDING_MODEL_VERSION
+                    if getattr(conn, "_is_pg", False):
+                        c.execute(f"SAVEPOINT {emb_sp}")
+                        sp_active = True
+                    for emb in server_bulk_embeddings:
+                        vec_blob = emb.astype(np.float32).tobytes()
+                        c.execute(
+                            """INSERT INTO person_embeddings
+                               (vendor_id, person_id, class_year, division, branch, vec, dim, model_version, source, status)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            (
+                                vendor_id,
+                                new_id,
+                                str(class_year or ''),
+                                str(division or ''),
+                                str(branch or ''),
+                                vec_blob,
+                                int(emb.size),
+                                EMBEDDING_MODEL_VERSION,
+                                'registration',
+                                'trusted',
+                            ),
+                        )
+                    if sp_active:
+                        c.execute(f"RELEASE SAVEPOINT {emb_sp}")
+                        sp_active = False
+
+                invalidate_vendor_emb_cache(vendor_id)
+            except Exception as emb_exc:
+                logger.warning("Could not persist AdaFace embeddings on person insert: %s", emb_exc)
+                if sp_active:
                     try:
-                        target_templates = json.loads(templates)
-                        if not isinstance(target_templates, list): target_templates = [templates]
+                        c.execute(f"ROLLBACK TO SAVEPOINT {emb_sp}")
+                        c.execute(f"RELEASE SAVEPOINT {emb_sp}")
                     except Exception:
-                        target_templates = [templates]
-                
-                if target_templates:
-                    for idx, t_item in enumerate(target_templates):
-                        try:
-                            if isinstance(t_item, str):
-                                raw_bytes = base64.b64decode(t_item)
-                                emb = np.frombuffer(raw_bytes, dtype=np.float32).copy()
-                            elif isinstance(t_item, (list, tuple)):
-                                emb = np.array(t_item, dtype=np.float32)
-                            else:
-                                continue
-                            
-                            from services.face_service import _normalize_vec
-                            emb = _normalize_vec(emb)
-                            if emb.size > 0:
-                                vec_blob = emb.astype(np.float32).tobytes()
-                                
-                                # Handle associated features
-                                cur_struct_blob = None
-                                cur_lmks_json = None
-                                
-                                sv = None
-                                if struct_vec_list and idx < len(struct_vec_list):
-                                    sv = struct_vec_list[idx]
-                                elif idx == 0 and struct_vec:
-                                    sv = struct_vec
-                                    
-                                if sv:
-                                    try:
-                                        if isinstance(sv, str):
-                                            cur_struct_blob = base64.b64decode(sv)
-                                        else:
-                                            cur_struct_blob = np.array(sv, dtype=np.float32).tobytes()
-                                    except Exception: pass
-                                    
-                                lm = None
-                                if landmarks_3d_list and idx < len(landmarks_3d_list):
-                                    lm = landmarks_3d_list[idx]
-                                elif idx == 0 and landmarks_3d:
-                                    lm = landmarks_3d
-                                    
-                                if lm:
-                                    try: cur_lmks_json = json.dumps(lm)
-                                    except Exception: pass
-
-                                c.execute("""INSERT INTO person_embeddings (vendor_id, person_id, class_year, division, branch, vec, dim, struct_vec, landmarks_3d) 
-                                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", (vendor_id, new_id, str(class_year or ''), str(division or ''), str(branch or ''), vec_blob, int(emb.size), cur_struct_blob, cur_lmks_json))
-                        except Exception:
-                            continue
-
-                prefix = f"{int(vendor_id or 0)}_"
-                keys_to_delete = [k for k in _VENDOR_EMB_CACHE.keys() if str(k).startswith(prefix)]
-                for k in keys_to_delete:
-                    del _VENDOR_EMB_CACHE[k]
-            except Exception:
-                pass
+                        pass
 
         if submitted_academic_payload:
             from services.academic_lifecycle_service import enroll_student

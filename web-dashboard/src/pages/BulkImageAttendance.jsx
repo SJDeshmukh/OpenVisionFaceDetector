@@ -41,8 +41,9 @@ const BulkImageAttendance = () => {
   const [zoomLevel, setZoomLevel] = useState(1);
   const pinchStartDist = useRef(null);
   const pinchStartZoom = useRef(1);
-  const [simThreshold, setSimThreshold] = useState(0.72);
-  const simThresholdRef = useRef(0.72);
+  // Default 0.675 in [0, 1] scale corresponds to AdaFace IR101 raw cosine >= 0.35
+  const [simThreshold, setSimThreshold] = useState(0.675);
+  const simThresholdRef = useRef(0.675);
   simThresholdRef.current = simThreshold;
   const peopleById = useRef(null);
   const [pendingFiles, setPendingFiles] = useState([]); // queued File objects to be scanned together
@@ -78,8 +79,8 @@ const BulkImageAttendance = () => {
     const margin = typeof top?.score_margin === 'number' ? top.score_margin : null;
     const hasSafeMargin = margin === null || margin >= 0.05;
     const qualityAccepted = face.recognition_decision !== 'rejected_quality'
-      && !(typeof face.sharpness === 'number' && face.sharpness < 80)
-      && !(typeof face.pose_yaw === 'number' && face.pose_yaw > 0.45);
+      && !(typeof face.sharpness === 'number' && face.sharpness < 15)
+      && !(typeof face.pose_yaw === 'number' && face.pose_yaw > 0.55);
     const decisionAccepted = !face.recognition_decision || face.recognition_decision === 'matched';
     return top && top.person_id && !top.is_ambiguous && hasSafeMargin
       && qualityAccepted && decisionAccepted

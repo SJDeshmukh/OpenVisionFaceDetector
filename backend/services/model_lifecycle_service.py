@@ -79,6 +79,14 @@ def reconcile_loaded_models(connection_factory=None):
             if callable(unload):
                 result["face_models_unloaded"] = bool(unload(reason="bulk feature disabled"))
 
+    if not bulk_enabled:
+        bulk_reg_module = sys.modules.get("services.bulk_face_engine.registry")
+        if bulk_reg_module is not None:
+            reg = getattr(bulk_reg_module, "registry", None)
+            unload_all = getattr(reg, "unload_all", None) if reg is not None else None
+            if callable(unload_all) and unload_all():
+                result["face_models_unloaded"] = True
+
     stt_module = sys.modules.get("services.stt_service")
     if stt_module is not None and not xchat_enabled:
         service = getattr(stt_module, "speech_to_text", None)

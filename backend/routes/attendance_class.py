@@ -7,13 +7,18 @@ import threading
 import logging
 from flask import Blueprint, request, jsonify
 from utils import (
-    get_db_connection, _ensure_class_batch_tables, 
-    _VENDOR_EMB_CACHE, decode_image_to_bgr
+    get_db_connection, _ensure_class_batch_tables,
+    _VENDOR_EMB_CACHE, invalidate_vendor_emb_cache, decode_image_to_bgr
 )
 import cv2
 from services.face_service import (
     EMBEDDING_MODEL_VERSION, _normalize_vec, _decode_data_uri_to_rgb,
     _ensure_vendor_emb_cache, _suggest_from_cache
+)
+from services.bulk_face_engine import (
+    DEFAULT_RECOGNIZER,
+    align_crop_for_recognition,
+    extract_embedding,
 )
 from services.auth_service import require_auth
 from utils import require_feature
@@ -259,7 +264,6 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
             c.execute("INSERT INTO class_thresholds (vendor_id, class_year, division, branch, threshold) VALUES (?, ?, ?, ?, ?) ON CONFLICT(vendor_id, class_year, division, branch) DO UPDATE SET threshold=excluded.threshold, updated_at=CURRENT_TIMESTAMP", (vendor_id, str(class_year), str(division), str(branch), float(threshold)))
             conn.commit()
         except Exception: pass
-    mfd_app = None
     saved = 0
     skipped_automatic = 0
     skipped_quality = 0
@@ -334,25 +338,23 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 sharpness = float(face.get('sharpness') or 0.0)
                 pose_yaw = float(face.get('pose_yaw') or 0.0)
                 detector_score = float(face.get('score') or 0.0)
-                if sharpness < 80.0 or pose_yaw > 0.45 or detector_score < 0.65:
+                if sharpness < 60.0 or pose_yaw > 0.45 or detector_score < 0.45:
                     skipped_quality += 1
                     continue
                 if not uri:
                     skipped_quality += 1
                     continue
 
-                # Re-extract only human-confirmed samples. Automatic matches
-                # never need the embedder and can therefore never train the
-                # gallery accidentally.
-                if mfd_app is None:
-                    try:
-                        from multiple_face_detection import app as mfd_app
-                    except Exception:
-                        conn.rollback()
-                        conn.close()
-                        return jsonify({"error": "embedder unavailable"}), 500
+                # Re-extract only human-confirmed samples using AdaFace IR101.
+                # Automatic matches never train the gallery accidentally.
                 img_rgb = _decode_data_uri_to_rgb(uri)
-                emb = mfd_app.get_embedder().embed(img_rgb) if img_rgb is not None else None
+                if img_rgb is None:
+                    skipped_quality += 1
+                    continue
+                img_bgr = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)
+                if img_bgr.shape[:2] != (112, 112):
+                    img_bgr = align_crop_for_recognition(img_bgr, conf_thresh=0.35)
+                emb = extract_embedding(img_bgr, recognizer_id=DEFAULT_RECOGNIZER)
                 emb = _normalize_vec(emb) if emb is not None else None
                 if emb is None or emb.size == 0:
                     skipped_quality += 1
@@ -366,8 +368,8 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                     """SELECT vec, dim FROM person_embeddings
                        WHERE vendor_id = ? AND person_id = ?
                          AND COALESCE(status, 'trusted') = 'trusted'
-                         AND COALESCE(model_version, ?) = ?""",
-                    (vendor_id, int(person_id), EMBEDDING_MODEL_VERSION, EMBEDDING_MODEL_VERSION),
+                         AND model_version = ?""",
+                    (vendor_id, int(person_id), EMBEDDING_MODEL_VERSION),
                 )
                 existing_vecs = []
                 for existing_row in c.fetchall() or []:
@@ -427,10 +429,10 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                         """SELECT id FROM person_embeddings
                            WHERE vendor_id = ? AND person_id = ?
                              AND COALESCE(status, 'trusted') = 'trusted'
-                             AND COALESCE(model_version, ?) = ?
+                             AND model_version = ?
                            ORDER BY CASE WHEN quality_score IS NULL THEN 1 ELSE 0 END DESC,
                                     quality_score DESC, created_at DESC, id DESC""",
-                        (vendor_id, int(person_id), EMBEDDING_MODEL_VERSION, EMBEDDING_MODEL_VERSION),
+                        (vendor_id, int(person_id), EMBEDDING_MODEL_VERSION),
                     )
                     trusted_ids = [int(row[0]) for row in (c.fetchall() or [])]
                     for obsolete_id in trusted_ids[8:]:
@@ -461,17 +463,17 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
             conn.close()
             return jsonify({"error": "Failed to save class batch assignments"}), 500
     conn.commit()
+    try:
+        conn.close()
+    except Exception:
+        pass
     if saved:
         try:
             from metric_learning import schedule_retrain
             schedule_retrain(int(vendor_id or 0))
         except Exception:
             logger.exception("Could not schedule metric projection retraining")
-    try:
-        prefix = f"{int(vendor_id or 0)}_"
-        keys_to_delete = [k for k in _VENDOR_EMB_CACHE.keys() if str(k).startswith(prefix)]
-        for k in keys_to_delete: del _VENDOR_EMB_CACHE[k]
-    except Exception: pass
+    invalidate_vendor_emb_cache(vendor_id)
     return jsonify({
         "ok": True,
         "saved": saved,

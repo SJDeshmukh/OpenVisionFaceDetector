@@ -82,8 +82,23 @@ def download_hf_models():
                 print(f"--- FAILED HF download {filename}: {e} ---")
 
 
+def download_bulk_face_models():
+    try:
+        import sys
+        if _SCRIPT_DIR not in sys.path:
+            sys.path.insert(0, _SCRIPT_DIR)
+        from services.bulk_face_engine import DEFAULT_DETECTOR, DEFAULT_RECOGNIZER, registry
+        for model_id in (DEFAULT_DETECTOR, DEFAULT_RECOGNIZER):
+            print(f"--- Ensuring bulk face ONNX model '{model_id}'... ---")
+            path = registry._resolve_weights_path(model_id, download=True)
+            print(f"--- Ready: {path} ---")
+    except Exception as e:
+        print(f"--- FAILED bulk face model download: {e} ---")
+
+
 def run_full_download():
     print("AI Model Auto-Downloader starting...")
+    download_bulk_face_models()
     for path, url in MODELS.items():
         download_file(url, path)
     download_hf_models()

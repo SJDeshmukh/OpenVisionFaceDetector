@@ -937,6 +937,10 @@ def refresh_class_batch_items(batch_id, vendor_id, params):
             )
             conn.commit()
     conn.close()
+    try:
+        _reconcile_class_batch_identities(batch_id, vendor_id, params)
+    except Exception as exc:
+        print(f"[BATCH_RECOGNITION] refresh batch {batch_id} reconciliation failed: {exc}", flush=True)
 
 if celery:
     refresh_class_batch_items = celery.task(name="tasks.refresh_class_batch_items")(refresh_class_batch_items)
@@ -1039,22 +1043,19 @@ def _pre_warm_models(sender=None, **kwargs):
     except Exception as _feature_error:
         print(f"[WORKER] Unable to verify bulk feature; skipping model pre-warm: {_feature_error}", flush=True)
         return
-    BASE = "/home/ubuntu/OpenVisionFaceDetector"
-    for _p in [BASE + "/backend", BASE]:
+    _backend_dir = _os.path.dirname(_os.path.abspath(__file__))
+    _project_root = _os.path.dirname(_backend_dir)
+    for _p in [_backend_dir, _project_root]:
         if _p not in _sys.path:
             _sys.path.insert(0, _p)
     _t0 = _t0_mod.time()
-    print("[WORKER] Pre-warming ML models...", flush=True)
+    print("[WORKER] Pre-warming SCRFD-34G + AdaFace IR101 models...", flush=True)
     try:
-        from multiple_face_detection.app import get_detector, get_retina_det, get_realtime_engine, get_embedder
-        get_detector()
-        print(f"[WORKER] Face detector ready ({_t0_mod.time()-_t0:.1f}s)", flush=True)
-        get_retina_det()
-        print(f"[WORKER] RetinaFace ready ({_t0_mod.time()-_t0:.1f}s)", flush=True)
-        get_realtime_engine()
-        print(f"[WORKER] 3D engine ready ({_t0_mod.time()-_t0:.1f}s)", flush=True)
-        get_embedder()._load()
-        print(f"[WORKER] All models hot in {_t0_mod.time()-_t0:.1f}s — tasks will start fast", flush=True)
+        from services.bulk_face_engine import DEFAULT_DETECTOR, DEFAULT_RECOGNIZER, registry
+        registry.ensure_loaded(DEFAULT_DETECTOR)
+        print(f"[WORKER] SCRFD-34G ready ({_t0_mod.time()-_t0:.1f}s)", flush=True)
+        registry.ensure_loaded(DEFAULT_RECOGNIZER)
+        print(f"[WORKER] AdaFace IR101 ready ({_t0_mod.time()-_t0:.1f}s) — tasks will start fast", flush=True)
     except Exception:
         import traceback as _tb
         print(f"[WORKER] Pre-warm error:\n{_tb.format_exc()}", flush=True)

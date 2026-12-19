@@ -6,7 +6,10 @@ from collections import defaultdict
 
 import numpy as np
 
-EMBEDDING_MODEL_VERSION = "faceplugin-onnx-v1"
+from services.bulk_face_engine.config import (
+    DEFAULT_SIMILARITY_THRESHOLD_01,
+    EMBEDDING_MODEL_VERSION,
+)
 
 
 def normalize_embedding(value) -> np.ndarray:
@@ -120,13 +123,17 @@ def complete_linkage_clusters(records: list[dict], threshold: float = 0.86) -> l
 
 def classify_face_decision(face: dict, suggestions: list[dict] | None = None) -> str:
     suggestions = suggestions if suggestions is not None else (face.get("suggestions") or [])
-    sharpness = float(face.get("sharpness") or 0.0)
+    sharpness = face.get("sharpness")
     pose_yaw = float(face.get("pose_yaw") or 0.0)
-    if sharpness < 80.0 or pose_yaw > 0.45:
+    # AdaFace IR101 is specifically calibrated for blurry / low-resolution faces;
+    # only reject unreadable smears (< 15) or near-profile (> 0.55) poses.
+    if pose_yaw > 0.55 or (sharpness is not None and float(sharpness) < 15.0):
         return "rejected_quality"
     if not suggestions:
         return "unknown"
     top = suggestions[0]
+    if float(top.get("similarity", 0.0)) < DEFAULT_SIMILARITY_THRESHOLD_01:
+        return "unknown"
     margin = top.get("score_margin")
     if top.get("is_ambiguous") or (isinstance(margin, (int, float)) and margin < 0.05):
         return "review_required"

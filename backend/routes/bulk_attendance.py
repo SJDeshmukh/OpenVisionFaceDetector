@@ -1229,39 +1229,72 @@ def faculty_save_embedding():
     except Exception:
         return jsonify({"error": "invalid emb_vec encoding"}), 400
 
+    from services.batch_recognition import EMBEDDING_MODEL_VERSION as _EMB_VER
+    from services.bulk_face_engine import EMBEDDING_DIM as _EMB_DIM
+    from utils import invalidate_vendor_emb_cache
+
+    if emb.size != _EMB_DIM:
+        return jsonify({"error": f"Expected {_EMB_DIM}-d embedding, got {emb.size}-d"}), 400
+    emb_norm = float(_np.linalg.norm(emb))
+    if not _np.isfinite(emb_norm) or emb_norm <= 1e-12:
+        return jsonify({"error": "invalid zero embedding"}), 400
+    emb = (emb / emb_norm).astype(_np.float32)
+
     conn   = get_db_connection()
     c      = conn.cursor()
     is_pg  = getattr(conn, "_is_pg", False)
-    ph     = "%s" if is_pg else "?"
 
-    student_row = _student_face(c, vendor_id, person_id)
-    if not student_row:
-        conn.close()
-        return jsonify({"error": "Student not found"}), 404
+    try:
+        student_row = _student_face(c, vendor_id, person_id)
+        if not student_row:
+            return jsonify({"error": "Student not found"}), 404
 
-    scope = class_scope_for(student_row[2])
-    class_year = scope["class_year"]
-    division   = scope["division"]
-    branch     = scope["branch"]
+        scope = class_scope_for(student_row[2])
+        class_year = scope["class_year"]
+        division   = scope["division"]
+        branch     = scope["branch"]
 
-    vec_blob = emb.astype(_np.float32).tobytes()
-    dim      = int(emb.size)
-    now      = datetime.now().isoformat()
+        vec_blob = emb.tobytes()
+        dim      = int(emb.size)
+        now      = datetime.now().isoformat()
 
-    if is_pg:
-        c.execute(
-            """INSERT INTO person_embeddings
-               (vendor_id, person_id, class_year, division, branch, vec, dim, created_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
-            (vendor_id, person_id, class_year, division, branch, vec_blob, dim, now),
-        )
-    else:
-        c.execute(
-            """INSERT INTO person_embeddings
-               (vendor_id, person_id, class_year, division, branch, vec, dim, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (vendor_id, person_id, class_year, division, branch, vec_blob, dim, now),
-        )
+        if is_pg:
+            c.execute(
+                """INSERT INTO person_embeddings
+                   (vendor_id, person_id, class_year, division, branch, vec, dim,
+                    model_version, source, status, confirmed_by, confirmed_at, created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (
+                    vendor_id, person_id, class_year, division, branch, vec_blob, dim,
+                    _EMB_VER, 'faculty_correction', 'trusted',
+                    str(getattr(g, 'username', '') or ''), now, now,
+                ),
+            )
+        else:
+            c.execute(
+                """INSERT INTO person_embeddings
+                   (vendor_id, person_id, class_year, division, branch, vec, dim,
+                    model_version, source, status, confirmed_by, confirmed_at, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    vendor_id, person_id, class_year, division, branch, vec_blob, dim,
+                    _EMB_VER, 'faculty_correction', 'trusted',
+                    str(getattr(g, 'username', '') or ''), now, now,
+                ),
+            )
 
-    conn.commit()
+        conn.commit()
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return jsonify({"error": str(exc)}), 500
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    invalidate_vendor_emb_cache(vendor_id)
     return jsonify({"success": True})

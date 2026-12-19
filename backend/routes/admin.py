@@ -4058,14 +4058,22 @@ def restore_vendor():
             import base64
             vec = base64.b64decode(e.get("vec")) if e.get("vec") else None
             struct_vec = base64.b64decode(e.get("struct_vec")) if e.get("struct_vec") else None
-            
-            sql = """INSERT INTO person_embeddings (person_id, class_year, division, branch, vec, dim, struct_vec, landmarks_3d, created_at, vendor_id) 
-                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""" if is_pg else \
-                  """INSERT INTO person_embeddings (person_id, class_year, division, branch, vec, dim, struct_vec, landmarks_3d, created_at, vendor_id) 
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+            dim_val = e.get("dim")
+            model_ver = e.get("model_version") or (
+                "adaface-ir101-webface12m-v1" if dim_val == 512 else "faceplugin-onnx-v1"
+            )
+
+            sql = """INSERT INTO person_embeddings (person_id, class_year, division, branch, vec, dim, struct_vec, landmarks_3d, model_version, quality_score, source, status, confirmed_by, confirmed_at, created_at, vendor_id) 
+                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""" if is_pg else \
+                  """INSERT INTO person_embeddings (person_id, class_year, division, branch, vec, dim, struct_vec, landmarks_3d, model_version, quality_score, source, status, confirmed_by, confirmed_at, created_at, vendor_id) 
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
             c.execute(sql, (
                 new_person_id, e.get("class_year"), e.get("division"), e.get("branch"),
-                vec, e.get("dim"), struct_vec, e.get("landmarks_3d"), e.get("created_at"), new_vendor_id
+                vec, dim_val, struct_vec, e.get("landmarks_3d"),
+                model_ver, e.get("quality_score"),
+                e.get("source") or "registration", e.get("status") or "trusted",
+                e.get("confirmed_by"), e.get("confirmed_at"),
+                e.get("created_at"), new_vendor_id
             ))
 
         # 10. Restore Student Parents (Mapping)
@@ -4632,10 +4640,17 @@ def portable_import_vendor():
                 vec = _decode_blob(e.get("vec"))
                 struct_vec = _decode_blob(e.get("struct_vec"))
                 lms = _decode_blob(e.get("landmarks_3d")) if e.get("landmarks_3d") else None
-                
-                c.execute("""INSERT INTO person_embeddings (vendor_id, person_id, class_year, division, branch, vec, dim, struct_vec, landmarks_3d)
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                          (new_vendor_id, new_person_id, e.get("class_year"), e.get("division"), e.get("branch"), vec, e.get("dim"), struct_vec, lms))
+                dim_val = e.get("dim")
+                model_ver = e.get("model_version") or (
+                    "adaface-ir101-webface12m-v1" if dim_val == 512 else "faceplugin-onnx-v1"
+                )
+
+                c.execute("""INSERT INTO person_embeddings (vendor_id, person_id, class_year, division, branch, vec, dim, struct_vec, landmarks_3d, model_version, quality_score, source, status, confirmed_by, confirmed_at)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                          (new_vendor_id, new_person_id, e.get("class_year"), e.get("division"), e.get("branch"),
+                           vec, dim_val, struct_vec, lms, model_ver, e.get("quality_score"),
+                           e.get("source") or "registration", e.get("status") or "trusted",
+                           e.get("confirmed_by"), e.get("confirmed_at")))
             
             conn.commit()
             log_audit("portable_import", {"company": v_data.get("company_name"), "faces_count": len(f_list)}, target_vendor_id=new_vendor_id)

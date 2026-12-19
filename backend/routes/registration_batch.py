@@ -165,14 +165,14 @@ def registration_batch_commit(valid_data: RegistrationBatchCommitSchema):
             }), 400
     
     try:
-        from multiple_face_detection import app as mfd_app
+        import cv2
+        from services.bulk_face_engine import EMBEDDING_MODEL_VERSION, extract_gallery_embeddings_from_bgr
     except Exception:
         conn.close()
         return jsonify({"error": "embedder unavailable"}), 500
         
     saved = 0
     from services.face_service import _normalize_vec, _decode_data_uri_to_rgb, _VENDOR_EMB_CACHE
-    from utils import get_face_augmentations
     
     errors = []
     for assignment_index, a in enumerate(assigns):
@@ -258,19 +258,23 @@ def registration_batch_commit(valid_data: RegistrationBatchCommitSchema):
                 c.execute("UPDATE faces SET face_image = ?, name = ?, phone = ?, custom_data = ? WHERE id = ? AND vendor_id = ?",
                           (uri, name, phone, json.dumps(merged_custom, separators=(',', ':')), person_id, vendor_id))
 
-            # Process Embedding
-            # uri is the face thumbnail — already a detected+refined crop from the pipeline.
-            # Augment the crop directly without re-detecting.
+            # Process Embedding using SCRFD-34G + 5-pt alignment + AdaFace IR101 synthetic views
             img_rgb_base = _decode_data_uri_to_rgb(uri)
             all_embs = []
             if img_rgb_base is not None:
-                for aug_img in get_face_augmentations(img_rgb_base):
-                    emb = mfd_app.get_embedder().embed(aug_img)
-                    if emb is not None and emb.size > 0:
-                        all_embs.append(_normalize_vec(emb))
+                img_bgr_base = cv2.cvtColor(img_rgb_base, cv2.COLOR_RGB2BGR)
+                is_prealigned = img_bgr_base.shape[:2] == (112, 112)
+                for emb in extract_gallery_embeddings_from_bgr(
+                    img_bgr_base,
+                    use_synthetic=True,
+                    already_aligned=is_prealigned,
+                ):
+                    emb_n = _normalize_vec(emb)
+                    if emb_n.size > 0:
+                        all_embs.append(emb_n)
             
             if all_embs:
-                # Update embedding
+                # Replace embeddings for this person
                 c.execute("DELETE FROM person_embeddings WHERE person_id = ? AND vendor_id = ?", (person_id, vendor_id))
                 
                 for idx, emb in enumerate(all_embs):
@@ -297,9 +301,10 @@ def registration_batch_commit(valid_data: RegistrationBatchCommitSchema):
                     embedding_division = custom_data.get('division') or ""
                     embedding_branch = custom_data.get('branch') or ""
                     c.execute("""
-                        INSERT INTO person_embeddings (vendor_id, person_id, class_year, division, branch, vec, dim, struct_vec, landmarks_3d) 
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (vendor_id, person_id, embedding_year, embedding_division, embedding_branch, vec_blob, dim, struct_blob, lmks_json))
+                        INSERT INTO person_embeddings
+                        (vendor_id, person_id, class_year, division, branch, vec, dim, struct_vec, landmarks_3d, model_version, source, status)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (vendor_id, person_id, embedding_year, embedding_division, embedding_branch, vec_blob, dim, struct_blob, lmks_json, EMBEDDING_MODEL_VERSION, 'registration_batch', 'trusted'))
 
             selected_scope = class_map.get(str(a.class_id)) if school_student_flow else None
             if selected_scope and selected_scope.get('academic_session_id') and selected_scope.get('program_id'):
@@ -347,13 +352,6 @@ def registration_batch_commit(valid_data: RegistrationBatchCommitSchema):
         pass
 
     # Invalidate cache for this vendor
-    try:
-        prefix = f"{int(vendor_id or 0)}_"
-        keys_to_delete = [k for k in _VENDOR_EMB_CACHE.keys() if str(k).startswith(prefix)]
-        for k in keys_to_delete:
-            del _VENDOR_EMB_CACHE[k]
-    except Exception:
-        pass
     cache_delete_vendor_prefix(vendor_id)
     conn.close()
     return jsonify({"ok": True, "saved": saved, "errors": errors[:20]})

@@ -422,7 +422,9 @@ def build_proj_centroids(W: np.ndarray, items: list) -> dict[int, np.ndarray]:
 # ── Persistence ───────────────────────────────────────────────────────────────
 
 def _model_path(vendor_id: int) -> str:
-    return os.path.join(_MODEL_DIR, f"v{int(vendor_id)}_W.npy")
+    from services.batch_recognition import EMBEDDING_MODEL_VERSION
+    safe_ver = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in EMBEDDING_MODEL_VERSION)
+    return os.path.join(_MODEL_DIR, f"v{int(vendor_id)}_{safe_ver}_W.npy")
 
 
 def save_projection(vendor_id: int, W: np.ndarray) -> None:
@@ -475,8 +477,8 @@ def _load_embeddings_from_db(vendor_id: int) -> dict[int, list[np.ndarray]] | No
         c.execute(
             """SELECT person_id, vec, dim FROM person_embeddings
                WHERE vendor_id = ? AND COALESCE(status, 'trusted') = 'trusted'
-                 AND COALESCE(model_version, ?) = ?""",
-            (int(vendor_id), EMBEDDING_MODEL_VERSION, EMBEDDING_MODEL_VERSION),
+                 AND model_version = ?""",
+            (int(vendor_id), EMBEDDING_MODEL_VERSION),
         )
         rows = c.fetchall() or []
         conn.close()

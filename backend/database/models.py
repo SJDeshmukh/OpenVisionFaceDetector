@@ -589,7 +589,7 @@ class PersonEmbedding(Base):
     dim = Column(Integer)
     struct_vec = Column(LargeBinary)
     landmarks_3d = Column(Text)
-    model_version = Column(String(100), default='faceplugin-onnx-v1')
+    model_version = Column(String(100), default='adaface-ir101-webface12m-v1')
     quality_score = Column(Float)
     source = Column(String(50), default='registration')
     status = Column(String(30), default='trusted')

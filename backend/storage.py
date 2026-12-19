@@ -127,3 +127,17 @@ def presigned_url_for_key(s3_url, expires_seconds=3600):
         Params={"Bucket": bucket, "Key": key},
         ExpiresIn=expires_seconds,
     )
+
+
+def download_image_bytes(s3_url):
+    """Fetch raw image bytes for an ``s3://bucket/key`` object URL."""
+    s3 = get_s3()
+    if not s3 or not s3_url or not str(s3_url).startswith("s3://"):
+        return None
+    _, _, rest = str(s3_url).partition("s3://")
+    bucket, _, key = rest.partition("/")
+    if not bucket or not key:
+        return None
+    resp = s3.get_object(Bucket=bucket, Key=key)
+    body = resp.get("Body")
+    return body.read() if body is not None else None

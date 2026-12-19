@@ -11,8 +11,8 @@ import os
 # Local imports to avoid circular dependencies where needed
 # In a real refactor, these caches should probably live here.
 
-from utils import get_db_connection, _VENDOR_EMB_CACHE, _now_ts, USE_FAISS, _faiss, _FAISS_LOCK, LOW_RAM_MODE, decode_image_to_rgb
-from db_factory import get_table_columns
+from utils import get_db_connection, _VENDOR_EMB_CACHE, _now_ts, USE_FAISS, _faiss, _FAISS_LOCK, LOW_RAM_MODE, decode_image_to_rgb, decode_image_to_bgr
+from db_factory import get_table_columns, set_row_factory
 from services.person_scope_service import (
     class_scope_for,
     class_scope_matches,
@@ -21,7 +21,22 @@ from services.person_scope_service import (
     requested_person_type,
     vendor_vertical,
 )
-from services.batch_recognition import EMBEDDING_MODEL_VERSION
+from services.batch_recognition import EMBEDDING_MODEL_VERSION, classify_face_decision
+from services.bulk_face_engine import (
+    DEFAULT_CONF_THRESHOLD,
+    DEFAULT_DETECTOR,
+    DEFAULT_NMS_THRESHOLD,
+    DEFAULT_RECOGNIZER,
+    DEFAULT_SIMILARITY_THRESHOLD_01,
+    DEFAULT_TILING,
+    align_face_5pt,
+    compute_face_sharpness,
+    estimate_head_pose_3d,
+    estimate_pose_yaw_ratio,
+    extract_embeddings_batch,
+    extract_gallery_embeddings_from_bgr,
+    run_detection,
+)
 
 def get_realtime_engine():
     from app import get_realtime_engine as _get
@@ -102,6 +117,10 @@ def _decode_data_uri_to_rgb(uri: str):
     try:
         if not uri:
             return None
+        if isinstance(uri, str) and uri.startswith('s3://'):
+            from storage import download_image_bytes
+            raw = download_image_bytes(uri)
+            return decode_image_to_rgb(raw) if raw else None
         if uri.startswith('data:'):
             b64 = uri.split(',', 1)[1] if ',' in uri else ''
             raw = base64.b64decode(b64)
@@ -136,32 +155,18 @@ def _estimate_pose_yaw(landmarks) -> float:
 
 def _quality_min_sim(sharpness: float, pose_yaw: float, face_score: float) -> float:
     """
-    Minimum ArcFace cosine similarity (0→1 scale) required to emit a suggestion.
+    Minimum rescaled cosine similarity (0->1 scale) required to emit a suggestion
+    for AdaFace IR101 WebFace12M.
 
-    Quality tiers (Laplacian variance):
-        CLEAR  (≥150) + frontal → 0.72
-        SOFT   (80–150)         → 0.74
-        BLUR   (<80)            → 0.78
-    Pose penalty:
-        yaw 0.30–0.45 → +0.04  (~25-40° turn)
-        yaw >0.45     → +0.07  (>40° turn, semi-profile)
-    Detector-score penalty:
-        score < 0.70  → +0.02
+    Calibrated to C:\\bulk-attendance's Similarity Threshold = 0.35 (raw cosine),
+    which maps to (0.35 + 1.0) / 2.0 = 0.675 in [0, 1] scale.
     """
-    if sharpness < 80:
-        base = 0.76   # BLUR — still strict, just marginally relaxed from 0.78
-    elif sharpness < 150:
-        base = 0.72   # SOFT — aligned with frontend default threshold
-    else:
-        base = 0.68   # CLEAR frontal — reliable enough at this score
+    base = DEFAULT_SIMILARITY_THRESHOLD_01  # 0.675 == raw cosine 0.35
 
     if pose_yaw > 0.45:
-        base += 0.07
+        base += 0.025
     elif pose_yaw > 0.30:
-        base += 0.04
-
-    if face_score < 0.70:
-        base += 0.02
+        base += 0.01
 
     return min(base, 0.92)
 
@@ -216,6 +221,7 @@ def _ensure_vendor_emb_cache(
     class_id: str | None = None,
     force_refresh: bool = False,
 ):
+    conn = None
     try:
         class_y = str(class_year or "")
         div = str(division or "")
@@ -223,9 +229,9 @@ def _ensure_vendor_emb_cache(
         requested_type_key = str(person_type or "").strip().lower()
         class_id_key = str(class_id or "").strip()
         key = f"{vendor_id}_{requested_type_key}_{class_id_key}_{class_y}_{div}_{br}"
-        
+
         conn = get_db_connection()
-        conn.row_factory = sqlite3.Row
+        set_row_factory(conn)
         c = conn.cursor()
 
         vertical = vendor_vertical(c, vendor_id) if vendor_id else ""
@@ -262,21 +268,20 @@ def _ensure_vendor_emb_cache(
             metadata["scope"] = class_scope_for(custom)
             person_metadata[int(metadata["id"])] = metadata
         valid_person_ids = set(person_metadata)
-        
+
         # Fast multi-process staleness check
         try:
             c.execute(
                 """SELECT MAX(id), COUNT(id) FROM person_embeddings
                    WHERE vendor_id = ? AND COALESCE(status, 'trusted') = 'trusted'
-                     AND COALESCE(model_version, ?) = ?""",
-                (int(vendor_id or 0), EMBEDDING_MODEL_VERSION, EMBEDDING_MODEL_VERSION),
+                     AND model_version = ?""",
+                (int(vendor_id or 0), EMBEDDING_MODEL_VERSION),
             )
             sig_row = c.fetchone()
             current_sig = f"{sig_row[0]}_{sig_row[1]}" if sig_row and sig_row[0] is not None else "0_0"
         except Exception:
-            # Table may not exist yet in Postgres; rollback aborted txn before DDL
             try:
-                if hasattr(conn, "rollback"): 
+                if hasattr(conn, "rollback"):
                     conn.rollback()
             except Exception:
                 pass
@@ -284,18 +289,16 @@ def _ensure_vendor_emb_cache(
 
         ent = _VENDOR_EMB_CACHE.get(key)
         if not force_refresh and ent and ent.get('sig') == current_sig and (_now_ts() - ent.get('ts', 0.0)) < ttl_sec and ent.get('items'):
-            conn.close()
             return ent
-            
-        from multiple_face_detection import app as mfd_app
+
         items = []
         try:
             q = """SELECT person_id, vec, dim, struct_vec, class_year, division, branch, quality_score
                    FROM person_embeddings
                    WHERE vendor_id = ? AND COALESCE(status, 'trusted') = 'trusted'
-                     AND COALESCE(model_version, ?) = ?"""
-            args = [int(vendor_id or 0), EMBEDDING_MODEL_VERSION, EMBEDDING_MODEL_VERSION]
-            
+                     AND model_version = ?"""
+            args = [int(vendor_id or 0), EMBEDDING_MODEL_VERSION]
+
             c.execute(q, args)
             rows_emb = c.fetchall() or []
 
@@ -313,13 +316,13 @@ def _ensure_vendor_emb_cache(
                     div = r['division'] if isinstance(r, sqlite3.Row) else r[5]
                     br = r['branch'] if isinstance(r, sqlite3.Row) else r[6]
                     quality_score = r['quality_score'] if isinstance(r, sqlite3.Row) else r[7]
-                    
+
                     s_vec = None
                     if sb:
                         sd = np.frombuffer(sb, dtype=np.float32).copy()
                         if sd.size > 0:
                             s_vec = _normalize_vec(sd)
-                    
+
                     if vb and dim > 0:
                         v = np.frombuffer(vb, dtype=np.float32)
                         if v.size == dim:
@@ -343,51 +346,33 @@ def _ensure_vendor_emb_cache(
                 pid_list = list(id_set)
                 ph = ",".join(["?"] * len(pid_list))
                 try:
-                    # Fetch name AND face_image so we can apply gallery TTA to
-                    # pre-computed embeddings. The stored vec was generated from a
-                    # single frontal capture; averaging it with the flip embedding
-                    # of the same image makes the centroid cover mild head turns.
-                    c.execute(f"SELECT id, name, face_image FROM faces WHERE id IN ({ph})", pid_list)
+                    c.execute(f"SELECT id, name FROM faces WHERE id IN ({ph})", pid_list)
                     nmrows = c.fetchall() or []
                     nmap = {}
-                    flip_map = {}  # pid → flipped embedding
                     for nr in nmrows:
                         nid = int(nr['id'] if isinstance(nr, sqlite3.Row) else nr[0])
                         nmap[nid] = nr['name'] if isinstance(nr, sqlite3.Row) else nr[1]
-                        uri = nr['face_image'] if isinstance(nr, sqlite3.Row) else nr[2]
-                        if uri:
-                            try:
-                                img_rgb = _decode_data_uri_to_rgb(uri)
-                                if img_rgb is not None:
-                                    img_bgr = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)
-                                    flipped_bgr = cv2.flip(img_bgr, 1)
-                                    flipped_rgb = cv2.cvtColor(flipped_bgr, cv2.COLOR_BGR2RGB)
-                                    from multiple_face_detection import app as mfd_app
-                                    emb_f = mfd_app.get_embedder().embed(flipped_rgb)
-                                    emb_f = _normalize_vec(emb_f)
-                                    if emb_f.size > 0:
-                                        flip_map[nid] = emb_f
-                            except Exception:
-                                pass
                     for it in items:
-                        it['name'] = nmap.get(it['person_id'], '')
-                        # Blend stored embedding with flipped embedding to get a
-                        # pose-robust centroid without re-registering anyone.
-                        fv = flip_map.get(it['person_id'])
-                        if fv is not None and fv.size == it['vec'].size:
-                            it['vec'] = _normalize_vec(it['vec'] + fv)
+                        if it['person_id'] in nmap:
+                            it['name'] = nmap[it['person_id']]
                 except Exception:
-                    pass
+                    if hasattr(conn, "rollback"):
+                        try: conn.rollback()
+                        except Exception: pass
         except Exception:
-            pass
+            if hasattr(conn, "rollback"):
+                try: conn.rollback()
+                except Exception: pass
+
         # Check if face_image column exists
         cols = get_table_columns(conn, "faces")
         has_face_img = 'face_image' in cols
         # Build set of person_ids that already have pre-computed embeddings
         emb_pid_set = set(it['person_id'] for it in items)
+        rows = []
         # Load people from faces table if face_image column exists, skipping those with pre-computed embeddings
         if has_face_img:
-            base_query = f"SELECT id, name, face_image, department, custom_data FROM faces"
+            base_query = "SELECT id, name, face_image, department, custom_data FROM faces"
             params = []
             where = []
             if vendor_id:
@@ -396,7 +381,15 @@ def _ensure_vendor_emb_cache(
                 base_query += " WHERE " + " AND ".join(where)
             c.execute(base_query, params)
             rows = c.fetchall() or []
+
+        # Close DB connection before running ONNX gallery fallback extraction
+        try:
             conn.close()
+        except Exception:
+            pass
+        conn = None
+
+        if has_face_img and rows:
             for r in rows:
                 try:
                     pid = int(r['id'] if isinstance(r, sqlite3.Row) else r[0])
@@ -410,111 +403,91 @@ def _ensure_vendor_emb_cache(
                     if img_rgb is None:
                         continue
 
-                    det_ann, det_crops, det_df, _ = mfd_app.detect_faces(
-                        image_input=img_rgb,
-                        enhancer="None",   # no GFPGAN — Real-ESRGAN handles small faces during inference
-                        enhance_level=0.5,
-                        gfpgan_upscale=1,
-                        codeformer_w=0.5,
-                        compute_embeddings=False,
-                        crop_mode="Face",
-                        portrait_scale=3.0,
-                        preclean_whole=False,
-                        preclean_level=0.0,
-                        det_max_side=640
+                    img_bgr = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)
+                    gallery_embs = extract_gallery_embeddings_from_bgr(
+                        img_bgr,
+                        use_synthetic=True,
+                        conf_thresh=0.35,
                     )
-                    crop = det_crops[0] if (isinstance(det_crops, list) and len(det_crops) > 0) else img_rgb
-                    # Extract local landmarks from detection result.
-                    lmks_local_reg = None
-                    if det_df is not None and hasattr(det_df, 'iloc') and len(det_df) > 0:
-                        row0 = det_df.iloc[0]
-                        lmks_global_reg = row0.get('landmarks_3d', [])
-                        if lmks_global_reg and len(lmks_global_reg) >= 68:
-                            bx1_r, by1_r = int(row0['x1']), int(row0['y1'])
-                            lmks_local_reg = np.array(lmks_global_reg, dtype=np.float32)
-                            lmks_local_reg[:, 0] -= bx1_r
-                            lmks_local_reg[:, 1] -= by1_r
-                    
-                    struct_vec_reg = None
-                    if lmks_local_reg is not None:
-                        struct_vec_reg = _extract_structural_vector(lmks_local_reg)
-
-                    emb = mfd_app.get_embedder().embed(crop)
-                    emb = _normalize_vec(emb)
-                    # Gallery TTA: average original + horizontally flipped embedding.
-                    # This creates a centroid that covers mild left/right head turns,
-                    # matching the range of poses seen in classroom photos without
-                    # requiring multiple registration captures per student.
-                    if emb is not None and emb.size > 0:
-                        try:
-                            crop_bgr = cv2.cvtColor(crop, cv2.COLOR_RGB2BGR) if crop.shape[2] == 3 else crop
-                            flipped_crop = cv2.flip(crop_bgr, 1)
-                            flipped_rgb = cv2.cvtColor(flipped_crop, cv2.COLOR_BGR2RGB)
-                            emb_flip = mfd_app.get_embedder().embed(flipped_rgb)
-                            emb_flip = _normalize_vec(emb_flip)
-                            if emb_flip.size == emb.size:
-                                emb = _normalize_vec(emb + emb_flip)
-                        except Exception:
-                            pass
-                    if emb is not None and emb.size > 0:
-                        meta = person_metadata.get(pid, {})
-                        scope = meta.get("scope", {})
-                        items.append({
-                            'person_id': int(pid),
-                            'name': str(nm),
-                            'vec': emb,
-                            'struct_vec': struct_vec_reg,
-                            'class_id': scope.get('class_id', ''),
-                            'class_year': scope.get('class_year', ''),
-                            'division': scope.get('division', ''),
-                            'branch': scope.get('branch', ''),
-                            'person_type': meta.get('person_type'),
-                            'quality_score': None,
-                        })
+                    meta = person_metadata.get(pid, {})
+                    scope = meta.get("scope", {})
+                    for emb in gallery_embs:
+                        emb_n = _normalize_vec(emb)
+                        if emb_n.size > 0:
+                            items.append({
+                                'person_id': int(pid),
+                                'name': str(nm),
+                                'vec': emb_n,
+                                'struct_vec': None,
+                                'class_id': scope.get('class_id', ''),
+                                'class_year': scope.get('class_year', ''),
+                                'division': scope.get('division', ''),
+                                'branch': scope.get('branch', ''),
+                                'person_type': meta.get('person_type'),
+                                'quality_score': None,
+                            })
                 except Exception:
                     continue
-        _VENDOR_EMB_CACHE[key] = {'ts': _now_ts(), 'sig': current_sig, 'items': items, 'dim': (items[0]['vec'].size if items else 0)}
-        if USE_FAISS and items and _VENDOR_EMB_CACHE[key]['dim'] > 0:
+
+        if LOW_RAM_MODE:
             try:
-                dim = _VENDOR_EMB_CACHE[key]['dim']
-                xb = np.vstack([it['vec'] for it in items]).astype(np.float32)
+                max_items = int(os.environ.get("EMB_CACHE_MAX_ITEMS", "10000") or "10000")
+            except Exception:
+                max_items = 10000
+            if len(items) > max_items:
+                items = items[:max_items]
+
+        entry = {
+            'ts': _now_ts(),
+            'sig': current_sig,
+            'items': items,
+            'dim': (items[0]['vec'].size if items else 0),
+        }
+        if items and entry['dim'] > 0:
+            try:
+                entry['matrix'] = np.vstack([it['vec'] for it in items]).astype(np.float32)
+            except Exception:
+                pass
+        if USE_FAISS and items and entry['dim'] > 0:
+            try:
+                dim = entry['dim']
+                xb = entry.get('matrix')
+                if xb is None:
+                    xb = np.vstack([it['vec'] for it in items]).astype(np.float32)
                 index = _faiss.IndexFlatIP(dim)
                 if _FAISS_LOCK:
                     with _FAISS_LOCK:
                         index.add(xb)
                 else:
                     index.add(xb)
-                _VENDOR_EMB_CACHE[key]['faiss_index'] = index
-                _VENDOR_EMB_CACHE[key]['faiss_map'] = [(it['person_id'], it.get('name', '')) for it in items]
+                entry['faiss_index'] = index
+                entry['faiss_map'] = [(it['person_id'], it.get('name', '')) for it in items]
             except Exception:
                 pass
-        if LOW_RAM_MODE:
-            try:
-                # Lower defaults for 512MB RAM instances
-                max_items = int(os.environ.get("EMB_CACHE_MAX_ITEMS", "200") or "200")
-            except Exception:
-                max_items = 200
-            _VENDOR_EMB_CACHE[key]['items'] = _VENDOR_EMB_CACHE[key]['items'][:max_items]
 
-        # ── Always build raw-space per-person centroids ─────────────────────
-        # Enables deterministic centroid-based matching even without the
-        # triplet-trained projection W.  Each person is represented by 1
-        # centroid (mean of their L2-normalized embeddings, re-normalized).
+        # Build raw-space per-person centroids as well for diagnostics / legacy callers.
         if items:
             try:
                 from embedding_cluster import build_person_centroids
                 _raw_centroids = build_person_centroids(items)
                 if _raw_centroids:
-                    _VENDOR_EMB_CACHE[key]['raw_centroids'] = _raw_centroids
+                    entry['raw_centroids'] = _raw_centroids
             except Exception:
                 pass
 
-        return _VENDOR_EMB_CACHE[key]
+        _VENDOR_EMB_CACHE[key] = entry
+        return entry
     except Exception as e:
         import traceback
         print(f"[_ensure_vendor_emb_cache] EXCEPTION: {e}", flush=True)
         traceback.print_exc()
         return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 def _suggest_via_projection(
     vec: np.ndarray,
@@ -649,58 +622,30 @@ def _suggest_from_cache(vec: np.ndarray, cache: dict, topk: int = 3, struct_vec=
             return sorted(best.values(), key=lambda x: x['similarity'], reverse=True)[:topk]
 
         candidates = []
-        if cache.get('faiss_index') is not None and USE_FAISS:
-            try:
-                q = v.reshape(1, -1).astype(np.float32)
-                # Search more than topk to account for refinement and duplicates
-                search_k = min(topk * 10, len(cache['items']))
-                if _FAISS_LOCK:
-                    with _FAISS_LOCK: D, I = cache['faiss_index'].search(q, search_k)
-                else:
-                    D, I = cache['faiss_index'].search(q, search_k)
-                
-                # FAISS map facilitates mapping indices to person_ids
-                fmap = cache.get('faiss_map') or []
-                for rank, idx in enumerate(I[0].tolist()):
-                    if idx < 0 or idx >= len(fmap): continue
-                    pid, nm = fmap[idx]
-                    dot_val = float(D[0][rank]) if D is not None else 0.0
-                    arcface_sim = (dot_val + 1.0) / 2.0
-                    
-                    # Match item for structural and scope data
-                    item = next((x for x in cache['items'] if x['person_id'] == int(pid)), None)
-                    if not item: continue
+        target_year = str(class_year or "").strip().lower()
+        target_div = str(division or "").strip().lower()
+        target_branch = str(branch or "").strip().lower()
+        scope_active = bool(target_year or target_div or target_branch)
 
-                    candidates.append((item, arcface_sim))
-            except Exception: pass
-        
-        if not candidates:
-            # ── Centroid-based fallback (replaces per-embedding linear scan) ──
-            # Use raw-space centroids for deterministic matching: same probe
-            # always matches the same centroid, eliminating score jitter.
-            _raw_c = cache.get('raw_centroids')
-            if _raw_c:
-                from embedding_cluster import match_against_centroids as _match_c
-                _c_results = _match_c(v, _raw_c, topk=topk * 3)
-                for cr in _c_results:
-                    # Find a representative item for scope/struct data
-                    item = next((x for x in cache['items'] if x['person_id'] == cr['person_id']), None)
-                    if item:
-                        candidates.append((item, cr['similarity']))
-            if not candidates:
-                # Ultimate fallback: per-embedding linear scan (legacy path)
-                candidates = [(it, (float(np.dot(it['vec'], v)) + 1.0) / 2.0) for it in cache['items']]
+        # Compare probe against all cached synthetic/registered gallery embeddings
+        # and take the best raw cosine per person (matching C:\bulk-attendance's
+        # `max(np.dot(embedding, ref) for ref in refs)`), vectorized via matrix dot.
+        matrix = cache.get('matrix')
+        items_list = cache.get('items') or []
+        if matrix is not None and len(matrix) == len(items_list) and matrix.shape[1] == v.size:
+            dots = matrix @ v
+            for idx, item in enumerate(items_list):
+                dot_val = float(dots[idx])
+                candidates.append((item, (dot_val + 1.0) / 2.0, dot_val))
+        else:
+            for it in items_list:
+                if it['vec'].size == v.size:
+                    dot_val = float(np.dot(it['vec'], v))
+                    candidates.append((it, (dot_val + 1.0) / 2.0, dot_val))
 
         raw = []
-        for item, arcface_sim in candidates:
-            # 1. SCOPE FILTERING (Case-insensitive & Robust)
+        for item, arcface_sim, raw_cos in candidates:
             is_perfect = True
-            
-            # Use lowercase trimmed strings for comparison
-            target_year = str(class_year or "").strip().lower()
-            target_div = str(division or "").strip().lower()
-            target_branch = str(branch or "").strip().lower()
-            
             item_year = str(item.get('class_year') or "").strip().lower()
             item_div = str(item.get('division') or "").strip().lower()
             item_branch = str(item.get('branch') or "").strip().lower()
@@ -708,32 +653,18 @@ def _suggest_from_cache(vec: np.ndarray, cache: dict, topk: int = 3, struct_vec=
             if target_year and item_year != target_year: is_perfect = False
             if target_div and item_div != target_div: is_perfect = False
             if target_branch and item_branch != target_branch: is_perfect = False
-            
-            # If a strict class scope was requested and this person is not in it, skip.
-            if (target_year or target_div or target_branch) and not is_perfect:
+
+            if scope_active and not is_perfect:
                 continue
 
-            # 2. ADAPTIVE 3D MATCHING
-            sim = arcface_sim
-            struct_sim = 0.0
-            if struct_vec is not None and item.get('struct_vec') is not None:
-                s_u = item['struct_vec']
-                if s_u.size == struct_vec.size and struct_vec.size > 0:
-                    try:
-                        # 3D Mesh Correlation (computed for diagnostics only)
-                        struct_sim = float(np.dot(s_u, struct_vec))
-                        # User requested disabling 3D logic for matching: relying 100% on ArcFace for distinct feature separation
-                        sim = arcface_sim
-
-                    except Exception: pass
-            
             raw.append({
-                'person_id': int(item['person_id']), 
-                'name': str(item.get('name', 'Unknown')), 
-                'similarity': sim,
+                'person_id': int(item['person_id']),
+                'name': str(item.get('name', 'Unknown')),
+                'similarity': arcface_sim,
+                'raw_cosine': round(float(raw_cos), 4),
                 'arcface_pure': arcface_sim,
-                'struct_pure': struct_sim,
-                'perfect_scope': is_perfect
+                'struct_pure': 0.0,
+                'perfect_scope': is_perfect,
             })
             
         # Deduplicate and apply contrastive refinement (Separates top candidates)
@@ -741,11 +672,12 @@ def _suggest_from_cache(vec: np.ndarray, cache: dict, topk: int = 3, struct_vec=
         refined = _apply_contrastive_refinement(deduped)
         
         # 3. IMAGE & METADATA FETCHING
+        img_conn = None
         try:
             pids = [int(r['person_id']) for r in refined]
             if pids:
-                conn = get_db_connection()
-                c = conn.cursor()
+                img_conn = get_db_connection()
+                c = img_conn.cursor()
                 ph = ",".join(["?"]*len(pids))
                 c.execute(f"SELECT id, face_image, custom_data FROM faces WHERE id IN ({ph})", pids)
                 imap = {int(r[0]): (r[1], r[2]) for r in (c.fetchall() or [])}
@@ -757,59 +689,62 @@ def _suggest_from_cache(vec: np.ndarray, cache: dict, topk: int = 3, struct_vec=
                             cd = json.loads(custom) if isinstance(custom, str) else custom
                             r['student_number'] = cd.get('student_id') or cd.get('student_number')
                         except Exception: pass
-                conn.close()
-        except Exception: pass
+        except Exception:
+            pass
+        finally:
+            if img_conn is not None:
+                try:
+                    img_conn.close()
+                except Exception:
+                    pass
         
         return refined
     except Exception:
         return []
 
+def _portrait_box_bounds(x1: int, y1: int, x2: int, y2: int, w: int, h: int, scale: float = 3.0, margin: float = 0.5):
+    face_w = max(1, x2 - x1)
+    face_h = max(1, y2 - y1)
+    cx = (x1 + x2) // 2
+    target_h = int(face_h * scale)
+    target_w = int(target_h * 0.7)
+    top = max(0, int(y1 - margin * face_h))
+    bottom = min(h, top + target_h)
+    left = max(0, cx - target_w // 2)
+    right = min(w, left + target_w)
+    if right == w:
+        left = max(0, w - target_w)
+    return int(max(0, left)), int(max(0, top)), int(min(w, right)), int(min(h, bottom))
+
+
 def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
     try:
         _t0 = time.time()
-        rgb = decode_image_to_rgb(image_bytes)
-        if rgb is None:
+        bgr = decode_image_to_bgr(image_bytes)
+        if bgr is None or bgr.size == 0:
             return [], ''
-        from multiple_face_detection import app as mfd_app
-        lr = LOW_RAM_MODE
-        # fast=True skips all enhancement — ArcFace is robust on raw crops
-        # and GFPGAN adds ~3–5 s per face with no meaningful accuracy gain
-        fast = str(params.get('fast', '')).lower() in ('1', 'true', 'yes') or lr
-        print(f"[FACE_SVC] fast={fast} raw_fast={params.get('fast')!r} LOW_RAM_MODE={lr}", flush=True)
-        crop_mode = params.get('crop_mode') or "Portrait"
-        if fast:
-            enhancer = "None"
-            gfp_up = 1
-            preclean_whole = False
-            preclean_level = 0.0
-            portrait_scale = float(params.get('portrait_scale') or 1.2)
-            # fast=True means skip GFPGAN, NOT degrade detection resolution.
-            # Keep det_max_side at 1280 so tiling works on group photos.
-            det_max_side = int(params.get('det_max_side') or 1280)
-        else:
-            enhancer = params.get('enhancer') or "GFPGAN"
-            portrait_scale = float(params.get('portrait_scale') or 1.5)
-            gfp_up = int(params.get('gfpgan_upscale') or 2)
-            preclean_whole = bool(params.get('preclean_whole') if 'preclean_whole' in params else True)
-            preclean_level = float(params.get('preclean_level') or 0.4)
-            det_max_side = int(params.get('det_max_side') or 1280)
-        annotated, crops, df, df_emb = mfd_app.detect_faces(
-            image_input=rgb,
-            enhancer=enhancer,
-            enhance_level=0.5,
-            gfpgan_upscale=gfp_up,
-            codeformer_w=0.5,
-            compute_embeddings=True,
-            crop_mode=crop_mode,
-            portrait_scale=portrait_scale,
-            preclean_whole=preclean_whole,
-            preclean_level=preclean_level,
-            det_max_side=det_max_side,
+
+        conf_thresh = float(params.get('conf_threshold') or DEFAULT_CONF_THRESHOLD)
+        nms_thresh = float(params.get('nms_threshold') or DEFAULT_NMS_THRESHOLD)
+        tiling = str(params.get('tiling') or DEFAULT_TILING)
+
+        detections = run_detection(
+            bgr,
+            detector_id=DEFAULT_DETECTOR,
+            tiling=tiling,
+            conf_thresh=conf_thresh,
+            nms_thresh=nms_thresh,
+            input_size=(640, 640),
         )
         _t1 = time.time()
-        print(f"[FACE_SVC] detect_faces took {_t1-_t0:.1f}s", flush=True)
-        faces = []
-        class_year = params.get('class_year'); division = params.get('division'); branch = params.get('branch')
+        print(
+            f"[FACE_SVC] SCRFD-34G ({tiling}) detected {len(detections)} faces in {_t1-_t0:.2f}s",
+            flush=True,
+        )
+
+        class_year = params.get('class_year')
+        division = params.get('division')
+        branch = params.get('branch')
         class_id = params.get('class_id')
         person_type = params.get('person_type')
         vcache = _ensure_vendor_emb_cache(
@@ -820,363 +755,148 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
             class_id=class_id,
             person_type=person_type,
         )
-        if isinstance(annotated, tuple) and len(annotated) == 2:
-            img_rgb, anns = annotated
-            draw = cv2.cvtColor(img_rgb.copy(), cv2.COLOR_RGB2BGR)
-            
-            # ── Phase A: Batch-draw ALL 3D meshes on annotated image at once ──
-            _MESH_REGIONS = [
-                (list(range(0, 17)),        (160, 160, 160), False),  # jaw
-                (list(range(17, 22)),       (0, 165, 255),   False),  # left brow
-                (list(range(22, 27)),       (0, 165, 255),   False),  # right brow
-                (list(range(27, 31)),       (0, 255, 255),   False),  # nose bridge
-                (list(range(31, 36)),       (0, 210, 255),   False),  # nose base
-                (list(range(36, 42)) + [36],(255, 230, 0),   True),   # left eye (closed)
-                (list(range(42, 48)) + [42],(255, 230, 0),   True),   # right eye (closed)
-                (list(range(48, 60)) + [48],(80, 50, 255),   True),   # outer lip (closed)
-                (list(range(60, 68)) + [60],(60, 30, 200),   True),   # inner lip (closed)
-            ]
-            mesh_drawn = 0
-            for i, ann in enumerate(anns or []):
-                if df is not None and hasattr(df, 'iloc') and i < len(df):
-                    row = df.iloc[i]
-                    landmarks_3d = row.get('landmarks_3d', [])
-                else:
-                    landmarks_3d = []
-                if landmarks_3d is not None and len(landmarks_3d) >= 68:
-                    try:
-                        pts_2d_global = [(int(pt[0]), int(pt[1])) for pt in landmarks_3d]
-                        for indices, color, _ in _MESH_REGIONS:
-                            for k in range(len(indices) - 1):
-                                p1 = pts_2d_global[indices[k]]
-                                p2 = pts_2d_global[indices[k + 1]]
-                                cv2.line(draw, p1, p2, color, 3, cv2.LINE_AA)
-                        # Z-depth coloring
-                        pts_z = [float(pt[2]) if len(pt) > 2 else 0.0 for pt in landmarks_3d]
-                        z_min, z_max = min(pts_z), max(pts_z)
-                        z_range = max(z_max - z_min, 1.0)
-                        for idx, (px, py) in enumerate(pts_2d_global):
-                            t = (pts_z[idx] - z_min) / z_range
-                            dot_color = (int(255 * t), int(220 * (1 - t)), int(60 + 60 * (1 - t)))
-                            cv2.circle(draw, (px, py), 6, dot_color, -1, cv2.LINE_AA)
-                        mesh_drawn += 1
-                    except Exception:
-                        pass
-            if mesh_drawn > 0:
-                print(f"[FACE_SVC] Drew 68-pt mesh for {mesh_drawn} faces (batch).", flush=True)
 
-            # ── Phase B: Per-face thumbnail generation & embeddings ──
-            face_data = []
-            embeddings_map = {} # {local_index: emb_norm}
-            # LOW_RAM_MODE intentionally disables the optional 3D mesh engine.
-            # Only use mesh presence as a false-positive filter when the engine
-            # produced at least one mesh for this image; otherwise retain the
-            # primary detector's valid boxes.
-            has_any_landmarks = False
-            if df is not None and hasattr(df, 'iloc'):
-                for row_index in range(len(df)):
-                    row_landmarks = df.iloc[row_index].get('landmarks_3d', [])
-                    if row_landmarks is not None and len(row_landmarks) > 0:
-                        has_any_landmarks = True
-                        break
-            for i, ann in enumerate(anns or []):
-                # ann is now a dict: {"box": [x1,y1,x2,y2], "score": float, "landmarks_5": [...]}
-                box = ann.get('box', [0,0,0,0])
-                score_str = str(ann.get('score', 0.0))
-                # Skip drawing the portrait box from ann['box'], calculate true face box first
-                if i < len(crops):
-                    ih, iw = img_rgb.shape[:2]
-                    if df is not None and hasattr(df, 'iloc') and i < len(df):
-                        row = df.iloc[i]
-                        bx1, by1, bx2, by2 = int(row['x1']), int(row['y1']), int(row['x2']), int(row['y2'])
-                        landmarks_3d = row.get('landmarks_3d', [])
-                    else:
-                        bx1, by1, bx2, by2 = [int(v) for v in box]
-                        landmarks_3d = []
-                    
-                    
-                    # If the mesh engine worked for this image, keep its strict
-                    # false-positive filtering. If it is disabled/unavailable,
-                    # fall back to the primary detector instead of returning zero faces.
-                    if has_any_landmarks and (landmarks_3d is None or len(landmarks_3d) == 0):
-                        continue
-                    # Aspect ratio gate: a valid face box is roughly square (0.5–2.0).
-                    # Ears, shoulders, and other body parts produce very narrow boxes
-                    # (width/height < 0.4 or > 2.5) and should be discarded.
-                    _fw = bx2 - bx1; _fh = by2 - by1
-                    if _fh > 0 and not (0.4 <= (_fw / _fh) <= 2.5):
-                        continue
-                    
-                    cv2.rectangle(draw, (bx1, by1), (bx2, by2), (0, 180, 255), 2)
-                    
-                    bx1 = max(0, bx1); by1 = max(0, by1); bx2 = min(iw, bx2); by2 = min(ih, by2)
-                    cx1, cy1, cx2, cy2 = mfd_app._compute_centered_box(bx1, by1, bx2, by2, iw, ih, scale=1.2)
-                    pure_face = img_rgb[cy1:cy2, cx1:cx2]
-                    
-                    if pure_face.size > 0:
-                        lmks_local = None
-                        try:
-                            # For thumbnail mesh and embeddings, we need crop-local landmarks
-                            if landmarks_3d is not None and len(landmarks_3d) > 0:
-                                lmks_local = np.array(landmarks_3d).copy()
-                                lmks_local[:, 0] -= cx1
-                                lmks_local[:, 1] -= cy1
-                        except Exception as e:
-                            print(f"[FACE_SVC] Error processing landmarks: {e}", flush=True)
-                        
-                        # Adaptive upscaling: determine scale factor from face pixel size
-                        _face_min_side = min(pure_face.shape[:2])
-                        if _face_min_side < 80:
-                            _up_scale = 4
-                        elif _face_min_side < 160:
-                            _up_scale = 2
-                        else:
-                            _up_scale = 1
+        ih, iw = bgr.shape[:2]
+        draw = bgr.copy()
+        valid_records = []
+        aligned_crops = []
 
-                        # Use pre-computed batch embedding only for normal-sized faces.
-                        # Tiny/small faces need adaptive upscale + GFPGAN for accurate ArcFace input.
-                        emb_norm = None
-                        if df_emb is not None and i < len(df_emb) and _up_scale == 1:
-                            emb_norm = df_emb[i]
-                            _, face_display = mfd_app.prepare_embedding_crop(pure_face, lmks_local, skip_enhancement=True)
+        for idx, det in enumerate(detections):
+            x1, y1, x2, y2 = det["bbox"]
+            bx1 = max(0, int(round(x1)))
+            by1 = max(0, int(round(y1)))
+            bx2 = min(iw, int(round(x2)))
+            by2 = min(ih, int(round(y2)))
+            fw = bx2 - bx1
+            fh = by2 - by1
+            if fw < 4 or fh < 4 or not (0.4 <= (fw / fh) <= 2.5):
+                continue
 
-                        if emb_norm is None:
-                            embed_face = pure_face
-                            embed_lmks = lmks_local
-                            # RealESRGAN upscale for small faces — preserves real pixel structure,
-                            # no hallucination risk. Skip in fast mode for speed.
-                            if _up_scale > 1 and not fast:
-                                try:
-                                    embed_face = mfd_app.get_realesrgan_manager().upscale(embed_face, scale=_up_scale)
-                                    if embed_lmks is not None:
-                                        embed_lmks = embed_lmks.copy()
-                                        embed_lmks[:, 0] *= _up_scale
-                                        embed_lmks[:, 1] *= _up_scale
-                                except Exception:
-                                    pass
-                            # Never run GFPGAN for embedding — it regenerates face structure from a GAN
-                            # prior and embeds invented features, not the real person's geometry.
-                            # Real-ESRGAN above is sufficient: it upscales without synthesizing.
-                            emb_crop_112, face_display = mfd_app.prepare_embedding_crop(embed_face, embed_lmks, skip_enhancement=True)
-                            emb = mfd_app.get_embedder().embed(emb_crop_112)
-                            emb_norm = _normalize_vec(emb)
-                            # TTA: embed horizontally flipped crop and average with original.
-                            # Robustifies matching against slightly turned faces — the gallery
-                            # has one frontal photo per person; the averaged embedding bridges
-                            # the gap to mild left/right turns without extra registration cost.
-                            if emb_norm.size > 0:
-                                try:
-                                    flipped_112 = cv2.flip(emb_crop_112, 1)
-                                    emb_flip = mfd_app.get_embedder().embed(flipped_112)
-                                    emb_flip = _normalize_vec(emb_flip)
-                                    if emb_flip.size == emb_norm.size:
-                                        emb_norm = _normalize_vec(emb_norm + emb_flip)
-                                except Exception:
-                                    pass
+            landmarks_5 = np.array(det["landmarks"], dtype=np.float32).reshape(5, 2)
+            aligned_bgr = align_face_5pt(bgr, landmarks_5, output_size=112)
+            if aligned_bgr is None or aligned_bgr.size == 0:
+                continue
 
-                        # Extract Structural Vector
-                        struct_vec_val = None
-                        struct_vec_b64 = ''
-                        if landmarks_3d is not None and len(landmarks_3d) > 0:
-                            try:
-                                struct_vec_val = _extract_structural_vector(lmks_local)
-                                if struct_vec_val.size > 0:
-                                    struct_vec_b64 = base64.b64encode(struct_vec_val.astype(np.float32).tobytes()).decode('ascii')
-                            except Exception:
-                                pass
+            aligned_crops.append(aligned_bgr)
+            valid_records.append((idx, bx1, by1, bx2, by2, float(det["score"]), landmarks_5, aligned_bgr))
 
-                        emb_vec_b64 = base64.b64encode(emb_norm.astype(np.float32).tobytes()).decode('ascii') if emb_norm.size > 0 else ''
+        embeddings = extract_embeddings_batch(aligned_crops, recognizer_id=DEFAULT_RECOGNIZER) if aligned_crops else []
+        _t2 = time.time()
+        print(
+            f"[FACE_SVC] AdaFace IR101 batch embedding took {_t2-_t1:.2f}s for {len(aligned_crops)} faces",
+            flush=True,
+        )
 
-                        # Sharpness score — Laplacian variance on raw face crop (before any enhancement).
-                        # Higher = sharper. < 80 = blurry, > 150 = acceptably sharp.
-                        _BLUR_THRESHOLD = 80.0
-                        try:
-                            gray_face = cv2.cvtColor(pure_face, cv2.COLOR_RGB2GRAY)
-                            sharpness_score = float(cv2.Laplacian(gray_face, cv2.CV_64F).var())
-                        except Exception:
-                            sharpness_score = 999.0  # assume sharp on error
-                        is_blurry = sharpness_score < _BLUR_THRESHOLD
+        face_data = []
+        for out_idx, ((orig_idx, bx1, by1, bx2, by2, det_score, landmarks_5, aligned_bgr), emb) in enumerate(
+            zip(valid_records, embeddings)
+        ):
+            emb_norm = _normalize_vec(emb)
+            emb_vec_b64 = (
+                base64.b64encode(emb_norm.astype(np.float32).tobytes()).decode('ascii')
+                if emb_norm.size > 0
+                else ''
+            )
 
-                        # Portrait thumbnail: smooth ALL faces for natural display
-                        try:
-                            px1, py1, px2, py2 = mfd_app._compute_portrait_box(bx1, by1, bx2, by2, iw, ih, scale=3.0, margin=0.5)
-                            portrait = img_rgb[py1:py2, px1:px2]
-                            
-                            is_tiny = min(bx2-bx1, by2-by1) < 60
-                            
-                            if portrait.size > 0 and fast:
-                                # ALWAYS smooth in fast mode — this is lightweight CV (~10ms/face)
-                                ph, pw = portrait.shape[:2]
-                                min_portrait_dim = min(ph, pw)
-                                
-                                # Step 1: Upscale small portraits for smooth display
-                                if min_portrait_dim < 200:
-                                    scale = max(2, int(np.ceil(200 / min_portrait_dim)))
-                                    portrait_enh = cv2.resize(portrait, (pw * scale, ph * scale), interpolation=cv2.INTER_LANCZOS4)
-                                else:
-                                    portrait_enh = portrait.copy()
-                                
-                                # Step 2: Bilateral filter — smooths noise while keeping edges
-                                portrait_enh = cv2.bilateralFilter(portrait_enh, 9, 75, 75)
-                                
-                                # Step 3: Light Gaussian blur to remove remaining blockiness
-                                portrait_enh = cv2.GaussianBlur(portrait_enh, (3, 3), 0.5)
-                            elif portrait.size > 0 and (is_blurry or is_tiny):
-                                # Blurry/tiny portrait: Real-ESRGAN upscale + CLAHE + bilateral.
-                                # Replaced GFPGAN here — it hallucinated facial structure on
-                                # low-quality crops, making displayed faces look uncanny.
-                                ph2, pw2 = portrait.shape[:2]
-                                min_dim2 = min(ph2, pw2)
-                                if min_dim2 < 160:
-                                    up2 = max(2, int(np.ceil(160 / min_dim2)))
-                                    try:
-                                        portrait = mfd_app.get_realesrgan_manager().upscale(portrait, scale=up2)
-                                    except Exception:
-                                        portrait = cv2.resize(portrait, (pw2 * up2, ph2 * up2), interpolation=cv2.INTER_LANCZOS4)
-                                portrait_lab = cv2.cvtColor(portrait, cv2.COLOR_RGB2LAB)
-                                l_ch, a_ch, b_ch = cv2.split(portrait_lab)
-                                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
-                                l_ch = clahe.apply(l_ch)
-                                portrait_lab = cv2.merge([l_ch, a_ch, b_ch])
-                                portrait = cv2.cvtColor(portrait_lab, cv2.COLOR_LAB2RGB)
-                                portrait_enh = cv2.bilateralFilter(portrait, 9, 60, 60)
-                            else:
-                                portrait_enh = portrait.copy() if portrait.size > 0 else None
+            sharpness_score = compute_face_sharpness(aligned_bgr)
+            is_blurry = sharpness_score < 60.0
+            pose_3d = estimate_head_pose_3d(landmarks_5.tolist(), bgr.shape)
+            pose_yaw = estimate_pose_yaw_ratio(landmarks_5)
 
-                            # Draw 3D Landmarks on the portrait thumbnail for immediate visual feedback in the UI gallery
-                            if portrait_enh is not None and landmarks_3d is not None and len(landmarks_3d) > 0:
-                                try:
-                                    for pt in landmarks_3d:
-                                        # Map global coordinates to portrait-local coordinates
-                                        lpx, lpy = int(pt[0] - px1), int(pt[1] - py1)
-                                        if 0 <= lpx < portrait_enh.shape[1] and 0 <= lpy < portrait_enh.shape[0]:
-                                            # Radius 3 for thumbnails (half of the global radius 6)
-                                            cv2.circle(portrait_enh, (lpx, lpy), 3, (0, 255, 0), -1)
-                                except Exception as e:
-                                    print(f"[FACE_SVC] Thumbnail landmark error: {e}", flush=True)
-                        except Exception:
-                            portrait_enh = None
+            # Match against AdaFace gallery embeddings
+            if pose_yaw > 0.55:
+                suggestions = []
+                min_sim = 1.0
+                decision = 'rejected_quality'
+            else:
+                suggestions = _suggest_from_cache(
+                    emb_norm,
+                    vcache,
+                    topk=3,
+                    struct_vec=None,
+                    class_year=class_year,
+                    division=division,
+                    branch=branch,
+                )
+                min_sim = _quality_min_sim(sharpness_score, pose_yaw, det_score)
+                if suggestions:
+                    suggestions = [s for s in suggestions if s['similarity'] >= min_sim]
+                temp_face = {
+                    "sharpness": sharpness_score,
+                    "pose_yaw": pose_yaw,
+                    "suggestions": suggestions,
+                }
+                decision = classify_face_decision(temp_face, suggestions)
 
-                        # ── Smooth the FACE thumbnail (this is what the UI actually shows!) ──
-                        # face_display from prepare_embedding_crop is a raw crop — needs smoothing
-                        if fast and face_display is not None and face_display.size > 0:
-                            fd_h, fd_w = face_display.shape[:2]
-                            fd_min = min(fd_h, fd_w)
-                            if fd_min < 200:
-                                fd_scale = max(2, int(np.ceil(200 / fd_min)))
-                                face_display = cv2.resize(face_display, (fd_w * fd_scale, fd_h * fd_scale), interpolation=cv2.INTER_LANCZOS4)
-                            face_display = cv2.bilateralFilter(face_display, 9, 75, 75)
-                            face_display = cv2.GaussianBlur(face_display, (3, 3), 0.5)
+            # Draw detection box, 5 landmarks, and 3D pose axes on annotated overview
+            box_color = (129, 185, 16) if decision == 'matched' else (0, 180, 255)
+            cv2.rectangle(draw, (bx1, by1), (bx2, by2), box_color, 2)
+            for lx, ly in landmarks_5:
+                cv2.circle(draw, (int(round(lx)), int(round(ly))), max(2, iw // 450), (248, 189, 56), -1, cv2.LINE_AA)
+            axes = pose_3d.get("axes") if isinstance(pose_3d, dict) else None
+            if isinstance(axes, dict):
+                ox, oy = int(round(axes["origin"][0])), int(round(axes["origin"][1]))
+                axis_w = max(2, iw // 350)
+                cv2.line(draw, (ox, oy), (int(round(axes["x"][0])), int(round(axes["x"][1]))), (68, 68, 239), axis_w, cv2.LINE_AA)
+                cv2.line(draw, (ox, oy), (int(round(axes["y"][0])), int(round(axes["y"][1]))), (94, 197, 34), axis_w, cv2.LINE_AA)
+                cv2.line(draw, (ox, oy), (int(round(axes["z"][0])), int(round(axes["z"][1]))), (246, 130, 59), axis_w, cv2.LINE_AA)
 
-                        # Encode thumbnails
-                        ok, buf = cv2.imencode('.jpg', cv2.cvtColor(face_display, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
-                        okp, bufp = cv2.imencode('.jpg', cv2.cvtColor(portrait_enh, cv2.COLOR_RGB2BGR) if portrait_enh is not None else np.zeros((1,1,3), np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 85])
+            # Crisp 112x112 aligned face thumbnail (preserved without blur so re-embedding stays accurate)
+            ok, buf = cv2.imencode('.jpg', aligned_bgr, [cv2.IMWRITE_JPEG_QUALITY, 92])
 
-                        # Landmark mesh thumbnail — crop the face region from the annotated draw buffer
-                        lmk_thumb_b64 = None
-                        if landmarks_3d is not None and len(landmarks_3d) >= 68:
-                            try:
-                                pad_lmk = int(max(bx2 - bx1, by2 - by1) * 0.35)
-                                lx1 = max(0, bx1 - pad_lmk); ly1 = max(0, by1 - pad_lmk)
-                                lx2 = min(draw.shape[1], bx2 + pad_lmk); ly2 = min(draw.shape[0], by2 + pad_lmk)
-                                lmk_region = draw[ly1:ly2, lx1:lx2]
-                                if lmk_region.size > 0:
-                                    lmk_resized = cv2.resize(lmk_region, (240, 240), interpolation=cv2.INTER_AREA)
-                                    ok_lmk, buf_lmk = cv2.imencode('.jpg', lmk_resized, [cv2.IMWRITE_JPEG_QUALITY, 88])
-                                    if ok_lmk:
-                                        lmk_thumb_b64 = f"data:image/jpeg;base64,{base64.b64encode(buf_lmk).decode('ascii')}"
-                            except Exception:
-                                pass
+            portrait_b64 = None
+            try:
+                px1, py1, px2, py2 = _portrait_box_bounds(bx1, by1, bx2, by2, iw, ih, scale=3.0, margin=0.5)
+                portrait_crop = bgr[py1:py2, px1:px2]
+                if portrait_crop.size > 0:
+                    okp, bufp = cv2.imencode('.jpg', portrait_crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                    if okp:
+                        portrait_b64 = f"data:image/jpeg;base64,{base64.b64encode(bufp).decode('ascii')}"
+            except Exception:
+                portrait_b64 = None
 
-                        f_entry = {
-                            "index": i,
-                            "box": [bx1, by1, bx2, by2],
-                            "score": float(score_str) if score_str else None,
-                            "sharpness": round(sharpness_score, 1),
-                            "thumbs": {
-                                "face": f"data:image/jpeg;base64,{base64.b64encode(buf).decode('ascii')}" if ok else None,
-                                "portrait": f"data:image/jpeg;base64,{base64.b64encode(bufp).decode('ascii')}" if (okp and portrait_enh is not None) else None,
-                                "lmk": lmk_thumb_b64
-                            },
-                            "emb_vec": emb_vec_b64,
-                            "struct_vec": struct_vec_b64,
-                            "landmarks_3d": landmarks_3d.tolist() if hasattr(landmarks_3d, 'tolist') else landmarks_3d,
-                            "emb_norm": emb_norm, # Internal use
-                            "struct_vec_val": struct_vec_val # Internal use
-                        }
-                        face_data.append(f_entry)
-                        if emb_norm.size > 0:
-                            embeddings_map[len(face_data)-1] = emb_norm
+            lmk_thumb_b64 = None
+            try:
+                pad_lmk = int(max(bx2 - bx1, by2 - by1) * 0.35)
+                lx1 = max(0, bx1 - pad_lmk)
+                ly1 = max(0, by1 - pad_lmk)
+                lx2 = min(iw, bx2 + pad_lmk)
+                ly2 = min(ih, by2 + pad_lmk)
+                lmk_region = draw[ly1:ly2, lx1:lx2]
+                if lmk_region.size > 0:
+                    lmk_resized = cv2.resize(lmk_region, (240, 240), interpolation=cv2.INTER_AREA)
+                    ok_lmk, buf_lmk = cv2.imencode('.jpg', lmk_resized, [cv2.IMWRITE_JPEG_QUALITY, 88])
+                    if ok_lmk:
+                        lmk_thumb_b64 = f"data:image/jpeg;base64,{base64.b64encode(buf_lmk).decode('ascii')}"
+            except Exception:
+                pass
 
-            # Step 2: Intra-batch Clustering
-            # 0.83: looser than the old 0.90 so multiple crops of the same student
-            # in different poses/lighting get grouped before matching. At 0.90 the
-            # same person shot from slightly different angles was treated as two
-            # separate unknowns and each fell below the confidence threshold alone.
-            clusters = _cluster_batch_embeddings(embeddings_map, threshold=0.83)
+            face_data.append({
+                "index": out_idx,
+                "box": [bx1, by1, bx2, by2],
+                "score": round(det_score, 4),
+                "sharpness": sharpness_score,
+                "is_blurry": is_blurry,
+                "pose_yaw": round(pose_yaw, 3),
+                "pose_3d": pose_3d,
+                "landmarks_5": [[round(float(px), 2), round(float(py), 2)] for px, py in landmarks_5],
+                "landmarks_3d": [],
+                "min_sim": round(min_sim, 3),
+                "suggestions": suggestions,
+                "recognition_decision": decision,
+                "thumbs": {
+                    "face": f"data:image/jpeg;base64,{base64.b64encode(buf).decode('ascii')}" if ok else None,
+                    "portrait": portrait_b64,
+                    "lmk": lmk_thumb_b64,
+                },
+                "emb_vec": emb_vec_b64,
+                "struct_vec": "",
+            })
 
-            # Step 3: Identify Clusters and Assign suggestions
-            for cluster in clusters:
-                centroid = cluster['centroid']
-                best_sv = None
-                best_s = -1.0
-                for f_idx in cluster['indices']:
-                    f = face_data[f_idx]
-                    f_score = f.get('score')
-                    if f_score is not None and float(f_score) > best_s:
-                        best_s = float(f_score)
-                        best_sv = f.get('struct_vec_val')
-                sugg = _suggest_from_cache(centroid, vcache, topk=3, struct_vec=best_sv, class_year=class_year, division=division, branch=branch)
-                for f_idx in cluster['indices']:
-                    face_data[f_idx]['suggestions'] = sugg
-
-            # Step 4: Fallback for any non-clustered faces
-            for f in face_data:
-                if 'suggestions' not in f:
-                    f['suggestions'] = _suggest_from_cache(f['emb_norm'], vcache, topk=3, struct_vec=f['struct_vec_val'], class_year=class_year, division=division, branch=branch)
-                if 'emb_norm' in f: del f['emb_norm']
-                if 'struct_vec_val' in f: del f['struct_vec_val']
-
-            # Step 5: Quality-aware suggestion gate — raise the bar for blurry / extreme-pose faces
-            for f in face_data:
-                f_sharpness  = f.get('sharpness', 999.0)
-                f_lmks       = f.get('landmarks_3d')
-                f_det_score  = float(f.get('score') or 1.0)
-                pose_yaw     = _estimate_pose_yaw(f_lmks) if f_lmks else 0.0
-                f['pose_yaw'] = round(pose_yaw, 3)
-                # Hard pose rejection: yaw > 0.55 means ~50°+ turn (near-profile).
-                # ArcFace embeddings for near-profile faces are too far from the
-                # frontal gallery embedding to produce reliable matches — returning
-                # ambiguous suggestions is worse than returning none at all.
-                if pose_yaw > 0.55:
-                    f['suggestions'] = []
-                    f['min_sim'] = 1.0
-                    f['recognition_decision'] = 'rejected_quality'
-                    continue
-                min_sim      = _quality_min_sim(f_sharpness, pose_yaw, f_det_score)
-                f['min_sim']   = round(min_sim, 3)
-                if f.get('suggestions'):
-                    f['suggestions'] = [s for s in f['suggestions'] if s['similarity'] >= min_sim]
-
-                from services.batch_recognition import classify_face_decision
-                f['recognition_decision'] = classify_face_decision(f)
-
-            # Second-stage filter: only keep faces the 3D engine confirmed as real.
-            # A face with no landmarks_3d is almost certainly a detector false positive
-            # (background blob, partial body part, etc.).
-            # Guard: if the 3D engine isn't running at all (no face has landmarks),
-            # skip filtering so the UI still shows something.
-            faces = face_data
-
-            ok2, ann = cv2.imencode('.jpg', draw, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            annotated_b64 = f"data:image/jpeg;base64,{base64.b64encode(ann.tobytes()).decode('ascii')}" if ok2 else ''
-            _t2 = time.time()
-            print(f"[FACE_SVC] Per-face processing took {_t2-_t1:.1f}s for {len(faces)} faces", flush=True)
-        else:
-            annotated_b64 = ''
-        return faces, annotated_b64
-    except Exception as e:
+        ok2, ann = cv2.imencode('.jpg', draw, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        annotated_b64 = f"data:image/jpeg;base64,{base64.b64encode(ann.tobytes()).decode('ascii')}" if ok2 else ''
+        return face_data, annotated_b64
+    except Exception:
         import traceback
-        pass # print(f"[FACE_DETECT] ERROR: {e}", flush=True)
         traceback.print_exc()
         return [], ''
