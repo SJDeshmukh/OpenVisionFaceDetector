@@ -9,6 +9,12 @@ import { confirmDialog } from '../lib/dialogService';
 const Classes = () => {
   const { user } = useAuth();
   const terminology = getBusinessTerminology(user?.vertical);
+  const groupFields = terminology.groupFields || {
+    primary: 'Department',
+    secondary: 'Team',
+    tertiary: 'Location / Branch',
+    labelPlaceholder: 'Department label (e.g., Engineering)',
+  };
   const [items, setItems] = useState([]);
   const [form, setForm] = useState({ class_year: '', division: '', branch: '', label: '', academic_session_id: '', program_id: '', year_of_study: '', semester: '' });
   const [loading, setLoading] = useState(false);
@@ -34,7 +40,7 @@ const Classes = () => {
       });
       setItems(res.data?.classes || []);
     } catch (e) {
-      alert(e.response?.data?.error || e.message || 'Error loading classes');
+      alert(e.response?.data?.error || e.message || `Error loading ${terminology.groups.toLowerCase()}`);
     } finally {
       setLoading(false);
     }
@@ -302,10 +308,10 @@ const Classes = () => {
             <select required className="p-2 border rounded-lg" value={form.program_id} onChange={e => setForm({ ...form, program_id: e.target.value, year_of_study: '', semester: '' })}><option value="">Program</option>{activePrograms.map(p => <option key={p.id} value={p.id}>{p.code} · {p.duration_years} years</option>)}</select>
             <select required className="p-2 border rounded-lg" value={form.year_of_study} onChange={e => setForm({ ...form, year_of_study: e.target.value, semester: '' })}><option value="">Year</option>{yearOptions.map(year => <option key={year} value={year}>Year {year}</option>)}</select>
             {selectedProgram?.structure === 'SEMESTER' ? <select required className="p-2 border rounded-lg" value={form.semester} onChange={e => setForm({ ...form, semester: e.target.value })}><option value="">Semester</option>{semesterOptions.map(semester => <option key={semester} value={semester}>Semester {semester}</option>)}</select> : null}
-          </> : <input className="p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={terminology.academic ? 'Year' : 'Floor'} value={form.class_year} onChange={e => setForm({ ...form, class_year: e.target.value })} />}
-          <input className="p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={terminology.academic ? 'Division' : 'Block'} value={form.division} onChange={e => setForm({ ...form, division: e.target.value })} />
-          {(!terminology.academic || !hasAcademicConfiguration) && <input className="p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={terminology.academic ? 'Branch' : 'Wing / Building'} value={form.branch} onChange={e => setForm({ ...form, branch: e.target.value })} />}
-          <input className="p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={terminology.academic ? 'Label (e.g., TY-CSE-A)' : 'Room label (e.g., A-101)'} value={form.label} onChange={e => setForm({ ...form, label: e.target.value })} />
+          </> : <input className="p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.primary} value={form.class_year} onChange={e => setForm({ ...form, class_year: e.target.value })} />}
+          <input className="p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.secondary} value={form.division} onChange={e => setForm({ ...form, division: e.target.value })} />
+          {(!terminology.academic || !hasAcademicConfiguration) && <input className="p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.tertiary} value={form.branch} onChange={e => setForm({ ...form, branch: e.target.value })} />}
+          <input className="p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.labelPlaceholder} value={form.label} onChange={e => setForm({ ...form, label: e.target.value })} />
           <button className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 transition-all shadow-sm hover:shadow-md">
             <Plus size={16} /> Add {terminology.group}
           </button>
@@ -380,9 +386,9 @@ const Classes = () => {
             <tr>
               <th className="p-3">Label</th>
               {terminology.academic && <th className="p-3">Session</th>}
-              <th className="p-3">{terminology.academic ? 'Year' : 'Floor'}</th>
-              <th className="p-3">{terminology.academic ? 'Division' : 'Block'}</th>
-              <th className="p-3">{terminology.academic ? 'Branch' : 'Wing / Building'}</th>
+              <th className="p-3">{groupFields.primary}</th>
+              <th className="p-3">{groupFields.secondary}</th>
+              <th className="p-3">{groupFields.tertiary}</th>
               {terminology.academic && <th className="p-3">Subjects/{terminology.staff}</th>}
               {user?.role !== 'faculty' && <th className="p-3 w-48">Actions</th>}
             </tr>

@@ -25,6 +25,12 @@ const PROFILES = {
     dashboard: 'Attendance Dashboard',
     details: 'Student Details',
     parentPortal: 'Parent Portal',
+    groupFields: {
+      primary: 'Year',
+      secondary: 'Division',
+      tertiary: 'Branch',
+      labelPlaceholder: 'Label (e.g., TY-CSE-A)',
+    },
   },
   college: {
     person: 'Student',
@@ -50,6 +56,12 @@ const PROFILES = {
     dashboard: 'Attendance Dashboard',
     details: 'Student Details',
     parentPortal: 'Parent Portal',
+    groupFields: {
+      primary: 'Year',
+      secondary: 'Division',
+      tertiary: 'Branch',
+      labelPlaceholder: 'Label (e.g., TY-CSE-A)',
+    },
   },
   tuition: {
     person: 'Student',
@@ -75,6 +87,12 @@ const PROFILES = {
     dashboard: 'Attendance Dashboard',
     details: 'Student Details',
     parentPortal: 'Parent Portal',
+    groupFields: {
+      primary: 'Level / Course',
+      secondary: 'Group',
+      tertiary: 'Subject / Stream',
+      labelPlaceholder: 'Batch label (e.g., JEE-Morning-A)',
+    },
   },
   hostel: {
     person: 'Resident',
@@ -101,6 +119,12 @@ const PROFILES = {
     dashboard: 'Hostel Operations Dashboard',
     details: 'Resident Details',
     parentPortal: 'Parent Portal',
+    groupFields: {
+      primary: 'Floor',
+      secondary: 'Block',
+      tertiary: 'Wing / Building',
+      labelPlaceholder: 'Room label (e.g., A-101)',
+    },
   },
   daily_wages: {
     person: 'Employee',
@@ -126,6 +150,12 @@ const PROFILES = {
     dashboard: 'Workforce Dashboard',
     details: 'Employee Details',
     parentPortal: 'Parent Portal',
+    groupFields: {
+      primary: 'Department',
+      secondary: 'Team',
+      tertiary: 'Site / Shift',
+      labelPlaceholder: 'Department label (e.g., Civil-Team-A)',
+    },
   },
   wages: {
     person: 'Employee',
@@ -151,6 +181,12 @@ const PROFILES = {
     dashboard: 'Attendance Dashboard',
     details: 'Employee Details',
     parentPortal: 'Parent Portal',
+    groupFields: {
+      primary: 'Department',
+      secondary: 'Team',
+      tertiary: 'Location / Shift',
+      labelPlaceholder: 'Department label (e.g., Operations-A)',
+    },
   },
   factory: {
     person: 'Employee',
@@ -176,6 +212,12 @@ const PROFILES = {
     dashboard: 'Plant Attendance Dashboard',
     details: 'Employee Details',
     parentPortal: 'Parent Portal',
+    groupFields: {
+      primary: 'Department',
+      secondary: 'Unit / Line',
+      tertiary: 'Plant / Wing',
+      labelPlaceholder: 'Department label (e.g., Assembly-Line-1)',
+    },
   },
 };
 
@@ -203,6 +245,12 @@ const DEFAULT_PROFILE = {
   dashboard: 'Dashboard',
   details: 'Details',
   parentPortal: 'Parent Portal',
+  groupFields: {
+    primary: 'Department',
+    secondary: 'Team',
+    tertiary: 'Location / Branch',
+    labelPlaceholder: 'Department label (e.g., Engineering)',
+  },
 };
 
 export const getBusinessTerminology = (vertical) => ({
