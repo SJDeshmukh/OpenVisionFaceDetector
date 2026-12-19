@@ -12,6 +12,7 @@ except ImportError:
     RealDictCursor = None
 import traceback
 from datetime import date, timedelta, datetime
+import threading
 from threading import Lock
 import cachetools
 import logging
