@@ -29,13 +29,13 @@ const Classes = () => {
   const [promotion, setPromotion] = useState({ source_session_id: '', target_session_id: '', students: [] });
   const [showAcademicSetup, setShowAcademicSetup] = useState(false);
 
-  const authConfig = { headers: { Authorization: `Bearer ${user?.token}` } };
+  const authConfig = user?.token ? { headers: { Authorization: `Bearer ${user.token}` } } : {};
 
   const fetchItems = async () => {
     setLoading(true);
     try {
       const res = await axios.get(`${API_URL}/classes`, {
-        headers: { Authorization: `Bearer ${user?.token}` },
+        ...authConfig,
         params: { include_archived: true },
       });
       setItems(res.data?.classes || []);
@@ -48,9 +48,7 @@ const Classes = () => {
 
   const fetchMasterSubjects = async () => {
     try {
-      const res = await axios.get(`${API_URL}/subject-master`, {
-        headers: { Authorization: `Bearer ${user?.token}` }
-      });
+      const res = await axios.get(`${API_URL}/subject-master`, authConfig);
       setMasterSubjects(res.data?.subjects || []);
     } catch (e) {
       console.error('Error fetching master subjects', e);
@@ -59,9 +57,7 @@ const Classes = () => {
 
   const fetchFaculty = async () => {
     try {
-      const res = await axios.get(`${API_URL}/bulk-registration/faculty-logins`, {
-        headers: { Authorization: `Bearer ${user?.token}` }
-      });
+      const res = await axios.get(`${API_URL}/bulk-registration/faculty-logins`, authConfig);
       const emails = (res.data?.logins || [])
         .map(l => l.email || l.username)
         .filter(Boolean);
@@ -82,12 +78,12 @@ const Classes = () => {
   };
 
   useEffect(() => {
-    if (!user?.token) return;
+    if (!user) return;
     fetchItems(); 
     fetchMasterSubjects();
     fetchFaculty();
     fetchAcademicConfig();
-  }, [user?.token]);
+  }, [user?.username, user?.vendor_id, user?.role, terminology.academic]);
 
   const createSession = async (e) => {
     e.preventDefault();
@@ -160,9 +156,7 @@ const Classes = () => {
     e.preventDefault();
     if (!masterForm.subject_name.trim()) return;
     try {
-      await axios.post(`${API_URL}/subject-master`, masterForm, {
-        headers: { Authorization: `Bearer ${user?.token}` }
-      });
+      await axios.post(`${API_URL}/subject-master`, masterForm, authConfig);
       setMasterForm({ ...masterForm, subject_name: '' });
       await fetchMasterSubjects();
     } catch (e) {
@@ -176,9 +170,7 @@ const Classes = () => {
       { title: 'Remove subject?', confirmLabel: 'Remove', tone: 'danger' },
     ))) return;
     try {
-      await axios.delete(`${API_URL}/subject-master/${id}`, {
-        headers: { Authorization: `Bearer ${user?.token}` }
-      });
+      await axios.delete(`${API_URL}/subject-master/${id}`, authConfig);
       fetchMasterSubjects();
     } catch (e) {
       alert(e.response?.data?.error || 'Failed to delete master subject');
@@ -198,11 +190,9 @@ const Classes = () => {
         label: form.label,
         mapped_subjects: [],
       } : { ...form, mapped_subjects: [] };
-      await axios.post(`${API_URL}/classes`, payload, {
-        headers: { Authorization: `Bearer ${user?.token}` }
-      });
+      await axios.post(`${API_URL}/classes`, payload, authConfig);
       setForm({ class_year: '', division: '', branch: '', label: '', academic_session_id: '', program_id: '', year_of_study: '', semester: '' });
-      fetchItems();
+      await fetchItems();
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Create failed');
     }
@@ -218,10 +208,8 @@ const Classes = () => {
 
   const update = async (id, payload) => {
     try {
-      await axios.put(`${API_URL}/classes/${id}`, payload, {
-        headers: { Authorization: `Bearer ${user?.token}` }
-      });
-      fetchItems();
+      await axios.put(`${API_URL}/classes/${id}`, payload, authConfig);
+      await fetchItems();
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Update failed');
     }
@@ -233,10 +221,8 @@ const Classes = () => {
       { title: `Delete ${terminology.group.toLowerCase()}?`, confirmLabel: 'Delete', tone: 'danger' },
     ))) return;
     try {
-      await axios.delete(`${API_URL}/classes/${id}`, {
-        headers: { Authorization: `Bearer ${user?.token}` }
-      });
-      fetchItems();
+      await axios.delete(`${API_URL}/classes/${id}`, authConfig);
+      await fetchItems();
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Delete failed');
     }
