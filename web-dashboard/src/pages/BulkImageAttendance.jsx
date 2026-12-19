@@ -557,11 +557,11 @@ const BulkImageAttendance = () => {
     } catch (e) { }
   };
 
-  const saveMappings = async () => {
+  const commitBatchAssignments = async ({ silent = false } = {}) => {
     const id = batchLsKey ? localStorage.getItem(batchLsKey) : batchId;
     if (!id) {
-      alert('No active session');
-      return;
+      if (!silent) alert('No active session');
+      return { ok: false };
     }
     const assigns = faces
       .filter(f => assign[f.globalIndex])
@@ -572,15 +572,17 @@ const BulkImageAttendance = () => {
         assignment_source: assignmentSources[f.globalIndex] || 'auto_match'
       }));
     if (assigns.length === 0) {
-      alert('Nothing to save');
-      return;
+      if (!silent) alert('Nothing to save');
+      return { ok: false };
     }
     const seenPerImage = new Set();
     for (const assignment of assigns) {
       const key = `${assignment.item_id}:${assignment.person_id}`;
       if (seenPerImage.has(key)) {
-        alert('The same student is assigned to two faces in one image. Correct the duplicate before saving.');
-        return;
+        if (!silent) {
+          alert('The same student is assigned to two faces in one image. Correct the duplicate before saving.');
+        }
+        return { ok: false };
       }
       seenPerImage.add(key);
     }
@@ -594,10 +596,22 @@ const BulkImageAttendance = () => {
         threshold: simThreshold
       });
       const result = response.data || {};
-      alert(`Assignments saved. Trusted templates added: ${result.saved || 0}; automatic matches not learned: ${result.skipped_automatic || 0}; pending outlier review: ${result.pending_review || 0}; quality skips: ${result.skipped_quality || 0}.`);
+      if (!silent) {
+        alert(`Assignments saved. Trusted templates added: ${result.saved || 0}; automatic matches not learned: ${result.skipped_automatic || 0}; pending outlier review: ${result.pending_review || 0}; quality skips: ${result.skipped_quality || 0}.`);
+      }
+      return { ok: true, result };
     } catch (e) {
-      alert(e.response?.data?.error || e.message || 'Save failed');
+      if (!silent) {
+        alert(e.response?.data?.error || e.message || 'Save failed');
+      } else {
+        console.warn('Auto-commit of assignments skipped:', e?.response?.data?.error || e.message);
+      }
+      return { ok: false };
     }
+  };
+
+  const saveMappings = async () => {
+    await commitBatchAssignments({ silent: false });
   };
 
 
@@ -682,6 +696,8 @@ const BulkImageAttendance = () => {
       }));
 
       if (entries.length > 0) {
+        // Persist assignments and teach AdaFace embeddings alongside attendance marking.
+        await commitBatchAssignments({ silent: true });
         if (selectedLectureId) {
           const localNow = new Date().toLocaleString('sv-SE').replace(' ', 'T');
           await axios.post(`${API_URL}/bulk-attendance/lectures/${selectedLectureId}/mark`, {
@@ -1024,9 +1040,9 @@ const BulkImageAttendance = () => {
                         return withLmk.length > 0 ? withLmk : item.mappedFaces;
                       })()).map(f => {
                         const sharpness = typeof f.sharpness === 'number' ? f.sharpness : null;
-                        const isBlurry = sharpness !== null && sharpness < 80;
-                        const isMarginal = sharpness !== null && sharpness >= 80 && sharpness < 150;
-                        const isExtremePose = typeof f.pose_yaw === 'number' && f.pose_yaw > 0.45;
+                        const isBlurry = sharpness !== null && sharpness < 60;
+                        const isMarginal = sharpness !== null && sharpness >= 60 && sharpness < 150;
+                        const isExtremePose = typeof f.pose_yaw === 'number' && f.pose_yaw > 0.55;
                         const hasNoMatch = !Array.isArray(f.suggestions) || f.suggestions.length === 0;
                         const needsReview = f.recognition_decision === 'review_required' || f.duplicate_identity_conflict;
                         return (
@@ -1150,9 +1166,9 @@ const BulkImageAttendance = () => {
                                   )}
                                 </>
                               )
-                              : (typeof f.pose_yaw === 'number' && f.pose_yaw > 0.45)
+                              : (typeof f.pose_yaw === 'number' && f.pose_yaw > 0.55)
                                 ? <span className="text-red-500 font-semibold" title={`Extreme pose angle (yaw ${(f.pose_yaw * 100).toFixed(0)}%) — match confidence too low`}>Extreme angle, no match</span>
-                                : (typeof f.sharpness === 'number' && f.sharpness < 80)
+                                : (typeof f.sharpness === 'number' && f.sharpness < 15)
                                   ? <span className="text-orange-500 font-semibold" title="Face too blurry for reliable identification">Too blurry, no confident match</span>
                                   : <span className="text-slate-400 italic">No confident match</span>}
                           </div>

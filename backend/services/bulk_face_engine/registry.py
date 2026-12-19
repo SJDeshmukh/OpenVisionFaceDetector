@@ -68,14 +68,16 @@ class ModelRegistry:
 
     def _session_options(self) -> ort.SessionOptions:
         opts = ort.SessionOptions()
-        raw_threads = os.environ.get("ONNX_INTRA_OP_THREADS") or os.environ.get("OMP_NUM_THREADS")
-        if raw_threads:
-            try:
+        raw_threads = os.environ.get("ONNX_INTRA_OP_THREADS")
+        try:
+            if raw_threads is not None and str(raw_threads).strip() != "":
                 threads = max(1, int(raw_threads))
-                opts.intra_op_num_threads = threads
-                opts.inter_op_num_threads = 1
-            except (TypeError, ValueError):
-                pass
+            else:
+                threads = min(4, max(1, int(os.cpu_count() or 1)))
+            opts.intra_op_num_threads = threads
+            opts.inter_op_num_threads = 1
+        except (TypeError, ValueError):
+            pass
         return opts
 
     def _chosen_providers(self) -> List[str]:

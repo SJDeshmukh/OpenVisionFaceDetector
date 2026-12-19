@@ -798,8 +798,8 @@ def process_class_batch_items(batch_id, vendor_id, params):
         finally:
             iconn.close()
 
-    # 2 workers on 2-vCPU box: model locks serialize inference, I/O runs in parallel
-    _workers = min(total, int(os.environ.get("BATCH_WORKERS", "2")))
+    # Sequential per-photo ONNX inference avoids CPU thread contention and keeps peak RAM low
+    _workers = min(total, int(os.environ.get("BATCH_WORKERS", "1")))
     if _workers > 1 and total > 1:
         with ThreadPoolExecutor(max_workers=_workers) as pool:
             list(pool.map(_process_item, items))
@@ -886,7 +886,7 @@ def process_registration_batch_items(batch_id, vendor_id, params):
         finally:
             iconn.close()
 
-    _workers = min(total, int(os.environ.get("BATCH_WORKERS", "2")))
+    _workers = min(total, int(os.environ.get("BATCH_WORKERS", "1")))
     if _workers > 1 and total > 1:
         with ThreadPoolExecutor(max_workers=_workers) as pool:
             list(pool.map(_process_item, items))

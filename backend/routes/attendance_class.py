@@ -338,7 +338,7 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 sharpness = float(face.get('sharpness') or 0.0)
                 pose_yaw = float(face.get('pose_yaw') or 0.0)
                 detector_score = float(face.get('score') or 0.0)
-                if sharpness < 60.0 or pose_yaw > 0.45 or detector_score < 0.45:
+                if sharpness < 25.0 or pose_yaw > 0.50 or detector_score < 0.45:
                     skipped_quality += 1
                     continue
                 if not uri:
@@ -414,11 +414,11 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 
                 if embedding_status == 'trusted':
                     saved += 1
-                    # A pending outlier must not replace the profile image used
-                    # as a recognition fallback.
+                    # Populate face_image fallback only if the person has no existing
+                    # profile image, so clean studio/ID portraits are preserved.
                     if uri:
                         c.execute(
-                            "UPDATE faces SET face_image = ? WHERE id = ? AND vendor_id = ?",
+                            "UPDATE faces SET face_image = ? WHERE id = ? AND vendor_id = ? AND COALESCE(face_image, '') = ''",
                             (uri, pid_key, vendor_id),
                         )
                     # Keep the trusted gallery bounded. Legacy registration

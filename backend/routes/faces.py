@@ -2439,19 +2439,22 @@ def regenerate_face():
         
     conn = get_db_connection()
     c = conn.cursor()
-    c.execute("SELECT face_image FROM faces WHERE id = ? AND vendor_id = ?", (person_id, request.vendor_id))
+    if request.vendor_id is not None:
+        c.execute("SELECT face_image FROM faces WHERE id = ? AND vendor_id = ?", (person_id, request.vendor_id))
+    else:
+        c.execute("SELECT face_image FROM faces WHERE id = ?", (person_id,))
     row = c.fetchone()
     conn.close()
-    
+
     if not row or not row[0]:
         return jsonify({"error": "HQ reference image not found for this person"}), 404
-        
+
     ref_b64 = row[0]
-    
+
     try:
-        # Decode target image
         import numpy as np
         import cv2
+        from services.face_service import _decode_data_uri_to_rgb
 
         t_b64 = str(target_b64)
         if ',' in t_b64: t_b64 = t_b64.split(',')[1]
@@ -2462,7 +2465,7 @@ def regenerate_face():
             return jsonify({"error": "Failed to decode target image"}), 400
         target_rgb = cv2.cvtColor(target_bgr, cv2.COLOR_BGR2RGB)
 
-        # Skip enhancement for already-sharp faces â€” warping a reference onto a clear
+        # Skip enhancement for already-sharp faces — warping a reference onto a clear
         # face usually makes it look worse, not better.
         _REGEN_BLUR_THRESHOLD = 150.0
         gray_t = cv2.cvtColor(target_bgr, cv2.COLOR_BGR2GRAY)
@@ -2473,18 +2476,13 @@ def regenerate_face():
                 "image": target_b64,
                 "skipped": True,
                 "sharpness": round(sharpness, 1),
-                "reason": "Face is already sharp â€” enhancement skipped"
+                "reason": "Face is already sharp — enhancement skipped"
             })
-        
-        # Decode reference image
-        r_b64 = str(ref_b64)
-        if ',' in r_b64: r_b64 = r_b64.split(',')[1]
-        ref_bytes = base64.b64decode(r_b64)
-        ref_arr = np.frombuffer(ref_bytes, dtype=np.uint8)
-        ref_bgr = cv2.imdecode(ref_arr, cv2.IMREAD_COLOR)
-        if ref_bgr is None:
+
+        # Decode reference image (supports data URI, raw base64, and s3:// URLs)
+        ref_rgb = _decode_data_uri_to_rgb(ref_b64)
+        if ref_rgb is None:
             return jsonify({"error": "Failed to decode reference image"}), 400
-        ref_rgb = cv2.cvtColor(ref_bgr, cv2.COLOR_BGR2RGB)
         
         # Call restoration logic from app.py
         from multiple_face_detection.app import restore_from_reference
