@@ -588,7 +588,18 @@ const Row = ({ it, onSave, onDelete, onManageSubjects, role, showSubjects, showA
           <input value={edit.label || ''} onChange={e => setEdit({ ...edit, label: e.target.value })} className="p-2 border rounded-lg w-full" />
         )}
       </td>
-      {showAcademicSession && <td className="p-3"><span className="text-sm text-slate-600">{it.session_code || 'Legacy'}</span></td>}
+      {showAcademicSession && (
+        <td className="p-3">
+          <div className="inline-flex items-center gap-1.5">
+            <span className="text-sm text-slate-700 font-medium">{it.session_code || 'Legacy'}</span>
+            {it.status && (
+              <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${it.status === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
+                {it.status}
+              </span>
+            )}
+          </div>
+        </td>
+      )}
       <td className="p-3">
         {isFaculty || it.academic_session_id ? (
           <span className="text-sm text-slate-600">{edit.year_of_study || edit.class_year || '-'}</span>
