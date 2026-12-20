@@ -43,6 +43,7 @@ DEFAULT_LEAVE_RETURN_TEMPLATE = (
 PARENT_NOTIFICATION_EVENTS = (
     "leave_request",
     "leave_cancellation",
+    "leave_approved",
     "face_reset_requested",
     "face_reset_approved",
     "face_reset_rejected",
@@ -81,6 +82,8 @@ def ensure_tables(conn):
             leave_return_voice_template TEXT NOT NULL DEFAULT 'Welcome back, {{student_name}}.',
             parent_leave_request_template TEXT,
             parent_leave_cancellation_template TEXT,
+            parent_leave_approved_template TEXT,
+            leave_approved_recipient TEXT NOT NULL DEFAULT 'both',
             parent_face_reset_requested_template TEXT,
             parent_face_reset_approved_template TEXT,
             parent_face_reset_rejected_template TEXT,
@@ -144,6 +147,14 @@ def ensure_tables(conn):
         c.execute("""
             ALTER TABLE hostel_alert_settings
             ADD COLUMN IF NOT EXISTS parent_leave_cancellation_template TEXT
+        """)
+        c.execute("""
+            ALTER TABLE hostel_alert_settings
+            ADD COLUMN IF NOT EXISTS parent_leave_approved_template TEXT
+        """)
+        c.execute("""
+            ALTER TABLE hostel_alert_settings
+            ADD COLUMN IF NOT EXISTS leave_approved_recipient TEXT NOT NULL DEFAULT 'both'
         """)
         c.execute("""
             ALTER TABLE hostel_alert_settings
@@ -213,6 +224,7 @@ def ensure_tables(conn):
         for column in (
             "parent_leave_request_template",
             "parent_leave_cancellation_template",
+            "parent_leave_approved_template",
             "parent_face_reset_requested_template",
             "parent_face_reset_approved_template",
             "parent_face_reset_rejected_template",
@@ -220,6 +232,8 @@ def ensure_tables(conn):
         ):
             if column not in columns:
                 c.execute(f"ALTER TABLE hostel_alert_settings ADD COLUMN {column} TEXT")
+        if "leave_approved_recipient" not in columns:
+            c.execute("ALTER TABLE hostel_alert_settings ADD COLUMN leave_approved_recipient TEXT NOT NULL DEFAULT 'both'")
         if "parent_message_enabled" not in columns:
             c.execute("ALTER TABLE hostel_alert_settings ADD COLUMN parent_message_enabled TEXT NOT NULL DEFAULT '{}'")
         if "parent_message_templates_i18n" not in columns:
@@ -338,6 +352,9 @@ def validate_settings(data):
     gender_filter = str(payload.get("leave_checkout_gender_filter") or "female_only").strip().lower()
     if gender_filter not in {"female_only", "all"}:
         gender_filter = "female_only"
+    approved_recipient = str(payload.get("leave_approved_recipient") or "both").strip().lower()
+    if approved_recipient not in {"student", "parent", "both"}:
+        approved_recipient = "both"
 
     def message_template(key):
         value = str(payload.get(key) or "").strip()
@@ -405,6 +422,8 @@ def validate_settings(data):
         "leave_return_voice_template": validate_voice_template(payload.get("leave_return_voice_template"), DEFAULT_RETURN_VOICE),
         "parent_leave_request_template": message_template("parent_leave_request_template"),
         "parent_leave_cancellation_template": message_template("parent_leave_cancellation_template"),
+        "parent_leave_approved_template": message_template("parent_leave_approved_template"),
+        "leave_approved_recipient": approved_recipient,
         "parent_face_reset_requested_template": message_template("parent_face_reset_requested_template"),
         "parent_face_reset_approved_template": message_template("parent_face_reset_approved_template"),
         "parent_face_reset_rejected_template": message_template("parent_face_reset_rejected_template"),
@@ -488,11 +507,12 @@ def save_settings(vendor_id, data, connection_factory=None):
                  leave_checkout_voice_enabled, leave_checkout_voice_template,
                  leave_return_voice_enabled, leave_return_voice_template,
                  parent_leave_request_template, parent_leave_cancellation_template,
+                 parent_leave_approved_template, leave_approved_recipient,
                  parent_face_reset_requested_template, parent_face_reset_approved_template,
                  parent_face_reset_rejected_template, parent_face_registration_template,
                  parent_message_enabled, parent_message_templates_i18n,
                  schedule_revision, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
             ON CONFLICT (vendor_id) DO UPDATE SET
                 schedule_revision = CASE WHEN
                     hostel_alert_settings.enabled <> EXCLUDED.enabled OR
@@ -521,6 +541,8 @@ def save_settings(vendor_id, data, connection_factory=None):
                 leave_return_voice_template = EXCLUDED.leave_return_voice_template,
                 parent_leave_request_template = EXCLUDED.parent_leave_request_template,
                 parent_leave_cancellation_template = EXCLUDED.parent_leave_cancellation_template,
+                parent_leave_approved_template = EXCLUDED.parent_leave_approved_template,
+                leave_approved_recipient = EXCLUDED.leave_approved_recipient,
                 parent_face_reset_requested_template = EXCLUDED.parent_face_reset_requested_template,
                 parent_face_reset_approved_template = EXCLUDED.parent_face_reset_approved_template,
                 parent_face_reset_rejected_template = EXCLUDED.parent_face_reset_rejected_template,
@@ -544,6 +566,8 @@ def save_settings(vendor_id, data, connection_factory=None):
             normalized["leave_return_voice_template"],
             normalized["parent_leave_request_template"],
             normalized["parent_leave_cancellation_template"],
+            normalized["parent_leave_approved_template"],
+            normalized["leave_approved_recipient"],
             normalized["parent_face_reset_requested_template"],
             normalized["parent_face_reset_approved_template"],
             normalized["parent_face_reset_rejected_template"],

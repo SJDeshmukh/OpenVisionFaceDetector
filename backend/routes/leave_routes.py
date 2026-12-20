@@ -2603,6 +2603,11 @@ def parent_approve_request():
                 _send_leave_stage_email_async(vendor_id, request_id, nxt_st)
             elif nxt_st is None:
                 _send_student_leave_approved_email_async(vendor_id, request_id)
+                try:
+                    from services.evolution_whatsapp_service import notify_leave_event_async
+                    notify_leave_event_async(vendor_id, request_id, "approved")
+                except Exception:
+                    pass
         return jsonify({"status": "success", "similarity": similarity, "method": verification_method})
     finally:
         conn.close()
@@ -2974,11 +2979,17 @@ def admin_approve_request():
                 _notify_parent_when_current(conn, vendor_id, request_row)
             elif nxt_st is None:
                 _send_student_leave_approved_email_async(vendor_id, request_id)
-        try:
-            from services.evolution_whatsapp_service import notify_leave_event_async
-            notify_leave_event_async(vendor_id, request_id, action)
-        except Exception:
-            pass
+                try:
+                    from services.evolution_whatsapp_service import notify_leave_event_async
+                    notify_leave_event_async(vendor_id, request_id, "approved")
+                except Exception:
+                    pass
+        elif action == "rejected":
+            try:
+                from services.evolution_whatsapp_service import notify_leave_event_async
+                notify_leave_event_async(vendor_id, request_id, action)
+            except Exception:
+                pass
         return jsonify({"status": "success"})
     except (PermissionError, ValueError) as e:
         conn.rollback()

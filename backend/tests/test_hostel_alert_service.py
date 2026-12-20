@@ -22,6 +22,7 @@ def test_parent_security_whatsapp_templates_round_trip(tmp_path):
     templates = {
         "parent_leave_request_template": "New leave for {student_name}: {parent_portal_link}",
         "parent_leave_cancellation_template": "Cancellation for request {request_id}",
+        "parent_leave_approved_template": "Approved #{request_id} for {student_name}",
         "parent_face_reset_requested_template": "Requested for {student_name} at {organization}",
         "parent_face_reset_approved_template": "Approved for {student_id}",
         "parent_face_reset_rejected_template": "Rejected; existing face stays active for {student_name}",
@@ -33,13 +34,16 @@ def test_parent_security_whatsapp_templates_round_trip(tmp_path):
         "cutoff_time": "19:00",
         "escalation_minutes": 60,
         "timezone": "Asia/Kolkata",
+        "leave_approved_recipient": "student",
         **templates,
         "parent_message_enabled": {
             "leave_request": True,
+            "leave_approved": True,
             "face_reset_requested": False,
         },
         "parent_message_templates_i18n": {
             "leave_request": {"hi": "{student_name} ने छुट्टी का अनुरोध भेजा है"},
+            "leave_approved": {"hi": "{student_name} की छुट्टी मंजूर हो गई है"},
             "face_reset_approved": {"mr": "{student_name} साठी चेहरा रीसेट मंजूर झाला"},
         },
     }, connection_factory=factory)
@@ -47,9 +51,13 @@ def test_parent_security_whatsapp_templates_round_trip(tmp_path):
 
     assert {key: saved[key] for key in templates} == templates
     assert {key: loaded[key] for key in templates} == templates
+    assert saved["leave_approved_recipient"] == "student"
+    assert loaded["leave_approved_recipient"] == "student"
+    assert saved["parent_message_enabled"]["leave_approved"] is True
     assert saved["parent_message_enabled"]["face_reset_requested"] is False
     assert loaded["parent_message_enabled"]["face_reset_approved"] is True
     assert loaded["parent_message_templates_i18n"]["leave_request"]["hi"].endswith("है")
+    assert loaded["parent_message_templates_i18n"]["leave_approved"]["hi"].endswith("है")
     assert loaded["parent_message_templates_i18n"]["face_reset_approved"]["mr"].endswith("झाला")
 
 

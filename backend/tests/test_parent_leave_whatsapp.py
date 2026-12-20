@@ -318,3 +318,51 @@ def test_stale_disconnected_flag_is_refreshed_from_live_gateway(monkeypatch):
     assert whatsapp.whatsapp_instance_is_connected(7, "disconnected") is True
     assert updates[0][0] == 7
     assert updates[0][1]["status"] == "connected"
+
+
+def test_leave_approved_completion_skips_incomplete_and_uses_configured_template_and_recipients(tmp_path, monkeypatch):
+    db_path = tmp_path / "leave-approved-whatsapp.db"
+    _create_database(db_path)
+    sent = []
+    _configure_enabled_dispatch(monkeypatch, db_path, sent)
+
+    # 1. Incomplete leave (final_status='pending') must not send completion message
+    skipped = whatsapp.dispatch_leave_event_notification(7, 101, "approved")
+    assert skipped["status"] == "skipped"
+    assert sent == []
+
+    # 2. Mark leave approved and test custom template + 'both' recipients (student + parent)
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE leave_requests SET final_status = 'approved' WHERE id = 101")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(
+        whatsapp,
+        "_hostel_alert_settings_safe",
+        lambda _vendor_id: {
+            "leave_approved_recipient": "both",
+            "parent_leave_approved_template": "Custom approved #{request_id} for {student_name} ({leave_type})",
+            "parent_message_enabled": {"leave_approved": True},
+        },
+    )
+
+    result = whatsapp.dispatch_leave_event_notification(7, 101, "approved")
+    assert result["status"] == "sent"
+    assert [entry[1] for entry in sent] == ["9000000001", "9000000002"]
+    assert sent[0][2] == "Custom approved #101 for Student One (Home Leave)"
+    assert sent[1][2] == "Custom approved #101 for Student One (Home Leave)"
+
+    # 3. Respect disabled toggle in Hostel Alerts
+    sent.clear()
+    monkeypatch.setattr(
+        whatsapp,
+        "_hostel_alert_settings_safe",
+        lambda _vendor_id: {
+            "leave_approved_recipient": "both",
+            "parent_message_enabled": {"leave_approved": False},
+        },
+    )
+    disabled_res = whatsapp.dispatch_leave_event_notification(7, 101, "approved")
+    assert disabled_res == {"status": "skipped", "reason": "Leave approval WhatsApp notification is disabled"}
+    assert sent == []

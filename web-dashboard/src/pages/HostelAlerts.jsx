@@ -15,6 +15,7 @@ const DEFAULT_LEAVE_CHECKOUT_VOICE = 'Safe journey, {student_name}.';
 const DEFAULT_LEAVE_RETURN_VOICE = 'Welcome back, {student_name}.';
 const DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE = '📣 *New Leave Request Raised*\n\nDear Parent/Guardian,\nYour ward *{student_name}* has submitted a leave request.\n\n🆔 *Request:* #{request_id}\n📝 *Type:* {leave_type}\n📅 *Dates:* {start_date} to {end_date}\n🕒 *Time:* {start_time} to {end_time}\n📄 *Reason:* {reason}\n\nOpen TapInX to review the request, follow its approval status, and approve it when it reaches the parent stage:\n{parent_portal_link}\n\nSign in using the student\'s email address and your registered mobile number.\n\n_TapInX Attendance & Leave Portal · Powered by OpenVisionX_';
 const DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE = '🚫 *Leave Cancellation Requested*\n\nDear Parent/Guardian,\nYour ward *{student_name}* has requested to cancel a leave.\n\n🆔 *Request:* #{request_id}\n📝 *Original Leave:* {leave_type}\n📅 *Dates:* {start_date} to {end_date}\n📄 *Cancellation Reason:* {cancellation_reason}\n\nOpen TapInX to review and approve or reject this cancellation request:\n{parent_portal_link}\n\nSign in using the student\'s email address and your registered mobile number.\n\n_TapInX Attendance & Leave Portal · Powered by OpenVisionX_';
+const DEFAULT_LEAVE_APPROVED_TEMPLATE = '✅ *Leave Approved*\n\nHello *{student_name}*,\nYour leave approval cycle is complete and your leave has been approved.\n\n🆔 *Request:* #{request_id}\n📝 *Type:* {leave_type}\n📅 *Dates:* {start_date} to {end_date}\n🕒 *Time:* {start_time} to {end_time}\n📄 *Reason:* {reason}\n\n_TapInX Attendance & Leave Portal · Powered by OpenVisionX_';
 const DEFAULT_PARENT_FACE_RESET_REQUESTED_TEMPLATE = '🔐 *Parent Face Reset Requested*\n\nWe received your request to replace the registered parent face. The current face remains active until the rector reviews it.\n\n*Linked student:* {student_name}\n*Student ID:* {student_id}\n\n_{organization} · Parent Security_';
 const DEFAULT_PARENT_FACE_RESET_APPROVED_TEMPLATE = '🔐 *Parent Face Reset Approved*\n\nThe rector approved your face reset. Sign in to the TapInX Parent Portal and register the replacement face before reviewing leave requests.\n\n*Linked student:* {student_name}\n*Student ID:* {student_id}\n\n_{organization} · Parent Security_';
 const DEFAULT_PARENT_FACE_RESET_REJECTED_TEMPLATE = '🔐 *Parent Face Reset Not Approved*\n\nThe rector did not approve your face reset request. Your existing registered face remains active.\n\n*Linked student:* {student_name}\n*Student ID:* {student_id}\n\n_{organization} · Parent Security_';
@@ -26,8 +27,9 @@ const LEAVE_RETURN_TEMPLATE_FIELDS = ['{student_name}', '{date}', '{arrival_time
 const PARENT_SECURITY_TEMPLATE_FIELDS = ['{student_name}', '{student_id}', '{organization}'];
 const PARENT_LEAVE_REQUEST_FIELDS = ['{student_name}', '{request_id}', '{leave_type}', '{start_date}', '{end_date}', '{start_time}', '{end_time}', '{reason}', '{parent_portal_link}'];
 const PARENT_LEAVE_CANCELLATION_FIELDS = ['{student_name}', '{request_id}', '{leave_type}', '{start_date}', '{end_date}', '{cancellation_reason}', '{parent_portal_link}'];
+const LEAVE_APPROVED_FIELDS = ['{student_name}', '{request_id}', '{leave_type}', '{start_date}', '{end_date}', '{start_time}', '{end_time}', '{reason}'];
 const PARENT_MESSAGE_EVENTS = [
-  'leave_request', 'leave_cancellation', 'face_reset_requested',
+  'leave_request', 'leave_cancellation', 'leave_approved', 'face_reset_requested',
   'face_reset_approved', 'face_reset_rejected', 'face_registration',
 ];
 const PARENT_MESSAGE_ENABLED_DEFAULTS = Object.fromEntries(PARENT_MESSAGE_EVENTS.map((event) => [event, true]));
@@ -75,6 +77,8 @@ const defaults = {
   leave_return_voice_template: DEFAULT_LEAVE_RETURN_VOICE,
   parent_leave_request_template: DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE,
   parent_leave_cancellation_template: DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE,
+  parent_leave_approved_template: DEFAULT_LEAVE_APPROVED_TEMPLATE,
+  leave_approved_recipient: 'both',
   parent_face_reset_requested_template: DEFAULT_PARENT_FACE_RESET_REQUESTED_TEMPLATE,
   parent_face_reset_approved_template: DEFAULT_PARENT_FACE_RESET_APPROVED_TEMPLATE,
   parent_face_reset_rejected_template: DEFAULT_PARENT_FACE_RESET_REJECTED_TEMPLATE,
@@ -101,6 +105,8 @@ const normalizeSettings = (value = {}) => ({
   leave_return_voice_template: value.leave_return_voice_template || DEFAULT_LEAVE_RETURN_VOICE,
   parent_leave_request_template: value.parent_leave_request_template || DEFAULT_PARENT_LEAVE_REQUEST_TEMPLATE,
   parent_leave_cancellation_template: value.parent_leave_cancellation_template || DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE,
+  parent_leave_approved_template: value.parent_leave_approved_template || DEFAULT_LEAVE_APPROVED_TEMPLATE,
+  leave_approved_recipient: ['student', 'parent', 'both'].includes(value.leave_approved_recipient) ? value.leave_approved_recipient : 'both',
   parent_face_reset_requested_template: value.parent_face_reset_requested_template || DEFAULT_PARENT_FACE_RESET_REQUESTED_TEMPLATE,
   parent_face_reset_approved_template: value.parent_face_reset_approved_template || DEFAULT_PARENT_FACE_RESET_APPROVED_TEMPLATE,
   parent_face_reset_rejected_template: value.parent_face_reset_rejected_template || DEFAULT_PARENT_FACE_RESET_REJECTED_TEMPLATE,
@@ -189,7 +195,7 @@ function Toast({ toast, onClose }) {
 
 function MessageEditor({
   title, description, value, onChange, onReset, accent, fields = TEMPLATE_FIELDS,
-  enabled, onEnabledChange, language, onLanguageChange,
+  enabled, onEnabledChange, language, onLanguageChange, extraControls,
 }) {
   const appendField = (field) => onChange(`${value || ''}${value?.endsWith(' ') || !value ? '' : ' '}${field}`);
   const accentStyles = MESSAGE_EDITOR_ACCENTS[accent] || MESSAGE_EDITOR_ACCENTS.indigo;
@@ -205,6 +211,7 @@ function MessageEditor({
             <p className="mt-1 text-xs text-slate-600 leading-relaxed">{description}</p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-3 self-start sm:self-auto">
+            {extraControls}
             {enabled !== undefined && (
               <div className="parent-message-toggle-control flex items-center gap-2 rounded-xl border px-3 py-1.5 shadow-xs">
                 <span className="parent-message-toggle-label text-xs font-semibold">{enabled ? 'Enabled' : 'Disabled'}</span>
@@ -711,6 +718,31 @@ export default function HostelAlerts() {
             description="Sent to the linked parent when the student asks to cancel an approved or pending leave."
             accent="fuchsia"
             fields={PARENT_LEAVE_CANCELLATION_FIELDS}
+          />
+          <ParentMessageEditor
+            settings={settings}
+            setSettings={setSettings}
+            event="leave_approved"
+            templateKey="parent_leave_approved_template"
+            defaultTemplate={DEFAULT_LEAVE_APPROVED_TEMPLATE}
+            title="Leave approval completed"
+            description="Sent on WhatsApp alongside the approval email once the full leave approval cycle finishes and the leave is approved."
+            accent="indigo"
+            fields={LEAVE_APPROVED_FIELDS}
+            extraControls={(
+              <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs">
+                <span>Send to</span>
+                <select
+                  value={settings.leave_approved_recipient || 'both'}
+                  onChange={(event) => update('leave_approved_recipient', event.target.value)}
+                  className="bg-transparent font-semibold text-indigo-700 outline-none cursor-pointer"
+                >
+                  <option value="both">Student &amp; Parent</option>
+                  <option value="student">Student only</option>
+                  <option value="parent">Parent only</option>
+                </select>
+              </label>
+            )}
           />
           <div className="pt-2">
             <h3 className="text-base font-bold text-slate-900">Parent face security messages</h3>

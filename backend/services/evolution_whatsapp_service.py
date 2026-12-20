@@ -397,6 +397,15 @@ DEFAULT_PARENT_LEAVE_CANCELLATION_TEMPLATE = (
     "_TapInX Attendance & Leave Portal · Powered by OpenVisionX_"
 )
 
+DEFAULT_LEAVE_APPROVED_TEMPLATE = (
+    "✅ *Leave Approved*\n\nHello *{student_name}*,\n"
+    "Your leave approval cycle is complete and your leave has been approved.\n\n"
+    "🆔 *Request:* #{request_id}\n📝 *Type:* {leave_type}\n"
+    "📅 *Dates:* {start_date} to {end_date}\n🕒 *Time:* {start_time} to {end_time}\n"
+    "📄 *Reason:* {reason}\n\n"
+    "_TapInX Attendance & Leave Portal · Powered by OpenVisionX_"
+)
+
 
 def _render_configured_message(template, values):
     rendered = str(template or "")[:4000]
@@ -405,15 +414,25 @@ def _render_configured_message(template, values):
     return rendered.strip()
 
 
-def _parent_message_template(vendor_id, event, setting_key, default, preferred_language="en"):
+def _hostel_alert_settings_safe(vendor_id):
+    try:
+        from services.hostel_alert_service import get_settings as get_hostel_alert_settings
+        return get_hostel_alert_settings(vendor_id) or {}
+    except Exception:
+        logger.debug("Unable to load hostel alert settings for vendor %s", vendor_id, exc_info=True)
+        return {}
+
+
+def _parent_message_template(vendor_id, event, setting_key, default, preferred_language="en", alert_settings=None):
     try:
         from services.hostel_alert_service import (
             get_settings as get_hostel_alert_settings,
             resolve_parent_message,
         )
 
+        settings_obj = alert_settings if alert_settings is not None else get_hostel_alert_settings(vendor_id)
         return resolve_parent_message(
-            get_hostel_alert_settings(vendor_id),
+            settings_obj,
             event,
             setting_key,
             default,
@@ -538,6 +557,7 @@ def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update
         start_date = _row_value(row, 1, "start_date")
         end_date = _row_value(row, 2, "end_date")
         reason = _row_value(row, 3, "reason")
+        final_status = _row_value(row, 4, "final_status")
         student_name = _row_value(row, 5, "name")
         student_phone = _row_value(row, 6, "phone")
         custom_data = _row_value(row, 8, "custom_data")
@@ -640,7 +660,73 @@ def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update
                 "result": result,
             }
 
-        status_icon = "✅" if status_label == "APPROVED" else ("❌" if status_label == "REJECTED" else "ℹ️")
+        if status_label in {"APPROVED", "LEAVE_APPROVED"}:
+            if str(final_status or "").strip().lower() != "approved":
+                return {"status": "skipped", "reason": "Leave approval cycle is not complete"}
+            alert_settings = _hostel_alert_settings_safe(vendor_id)
+            recipient_mode = str(alert_settings.get("leave_approved_recipient") or "both").strip().lower()
+            if recipient_mode not in {"student", "parent", "both"}:
+                recipient_mode = "both"
+
+            targets = []
+            seen_digits = set()
+
+            def _add_target(phone_val, language_code):
+                cleaned = clean_phone_number(phone_val)
+                if cleaned and cleaned not in seen_digits:
+                    seen_digits.add(cleaned)
+                    targets.append((phone_val, language_code))
+
+            if recipient_mode in {"student", "both"}:
+                _add_target(student_phone, "en")
+            if recipient_mode in {"parent", "both"}:
+                parent_phone, parent_language = _linked_parent_contact(c, vendor_id, person_id, custom_data)
+                _add_target(parent_phone, parent_language)
+
+            if not targets:
+                return {"status": "skipped", "reason": "No recipient WhatsApp number available"}
+
+            values = {
+                "student_name": _message_field(student_name, "Student", 100),
+                "request_id": int(leave_request_id),
+                "leave_type": _message_field(str(leave_type or "Leave").replace("_", " ").title(), "Leave", 80),
+                "start_date": _message_field(start_date, "-", 20),
+                "end_date": _message_field(end_date, "-", 20),
+                "start_time": _message_field(start_time, "10:00", 20),
+                "end_time": _message_field(end_time, "18:00", 20),
+                "reason": _message_field(reason, "Not provided"),
+            }
+            sent_recipients = []
+            last_result = None
+            disabled = False
+            for phone_val, lang in targets:
+                template = _parent_message_template(
+                    vendor_id,
+                    "leave_approved",
+                    "parent_leave_approved_template",
+                    DEFAULT_LEAVE_APPROVED_TEMPLATE,
+                    lang,
+                    alert_settings=alert_settings or None,
+                )
+                if template is None:
+                    disabled = True
+                    continue
+                message = _render_configured_message(template, values)
+                res = send_whatsapp_text(vendor_id, phone_val, message)
+                last_result = res
+                if res and not res.get("error") and res.get("success", True) is not False:
+                    sent_recipients.append(clean_phone_number(phone_val))
+
+            if disabled and not sent_recipients and last_result is None:
+                return {"status": "skipped", "reason": "Leave approval WhatsApp notification is disabled"}
+            return {
+                "status": "sent" if sent_recipients else "failed",
+                "recipient": sent_recipients[0] if len(sent_recipients) == 1 else (sent_recipients or clean_phone_number(targets[0][0])),
+                "recipients": sent_recipients,
+                "result": last_result,
+            }
+
+        status_icon = "❌" if status_label == "REJECTED" else "ℹ️"
         message = (
             f"{status_icon} *Leave Request Update: {status_label}*\n\n"
             f"👤 *Employee / Student:* {_message_field(student_name, 'Student', 100)}\n"
