@@ -23,6 +23,7 @@ const Classes = () => {
   const [facultyLogins, setFacultyLogins] = useState([]);
   const [showMasterPanel, setShowMasterPanel] = useState(false);
   const [masterForm, setMasterForm] = useState({ class_year: '', branch: '', subject_name: '' });
+  const [editingMasterId, setEditingMasterId] = useState(null);
   const [academicConfig, setAcademicConfig] = useState({ sessions: [], programs: [] });
   const [sessionForm, setSessionForm] = useState({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED' });
   const [editingSessionId, setEditingSessionId] = useState(null);
@@ -237,12 +238,31 @@ const Classes = () => {
     e.preventDefault();
     if (!masterForm.subject_name.trim()) return;
     try {
-      await axios.post(`${API_URL}/subject-master`, masterForm, authConfig);
-      setMasterForm({ ...masterForm, subject_name: '' });
+      if (editingMasterId) {
+        await axios.put(`${API_URL}/subject-master/${editingMasterId}`, masterForm, authConfig);
+      } else {
+        await axios.post(`${API_URL}/subject-master`, masterForm, authConfig);
+      }
+      setEditingMasterId(null);
+      setMasterForm({ class_year: '', branch: '', subject_name: '' });
       await fetchMasterSubjects();
     } catch (e) {
-      alert(e.response?.data?.error || 'Failed to add master subject');
+      alert(e.response?.data?.error || `Failed to ${editingMasterId ? 'update' : 'add'} master subject`);
     }
+  };
+
+  const startEditMasterSubject = (s) => {
+    setEditingMasterId(s.id);
+    setMasterForm({
+      class_year: s.class_year || '',
+      branch: s.branch || '',
+      subject_name: s.subject_name || '',
+    });
+  };
+
+  const cancelEditMasterSubject = () => {
+    setEditingMasterId(null);
+    setMasterForm({ class_year: '', branch: '', subject_name: '' });
   };
 
   const deleteMasterSubject = async (id) => {
@@ -487,8 +507,13 @@ const Classes = () => {
                   <input className="w-full p-2 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="e.g. Data Structures" value={masterForm.subject_name} onChange={e => setMasterForm({...masterForm, subject_name: e.target.value})} required />
                 </div>
                 <button className="px-5 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-all font-medium text-sm shadow-sm hover:shadow-md flex items-center gap-2">
-                  <Plus size={16} /> Add to Master
+                  <Plus size={16} /> {editingMasterId ? 'Save Subject' : 'Add to Master'}
                 </button>
+                {editingMasterId && (
+                  <button type="button" onClick={cancelEditMasterSubject} className="px-4 py-2 border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-50 transition-all font-medium text-sm">
+                    Cancel
+                  </button>
+                )}
               </form>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -503,9 +528,14 @@ const Classes = () => {
                           {s.class_year || 'Any Year'} • {s.branch || 'Any Branch'}
                         </div>
                       </div>
-                      <button onClick={() => deleteMasterSubject(s.id)} className="p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all opacity-0 group-hover:opacity-100">
-                        <Trash2 size={14} />
-                      </button>
+                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-all">
+                        <button type="button" onClick={() => startEditMasterSubject(s)} title="Edit subject" className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all">
+                          <Pencil size={14} />
+                        </button>
+                        <button type="button" onClick={() => deleteMasterSubject(s.id)} title="Delete subject" className="p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all">
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
                     </div>
                   ))
                 )}

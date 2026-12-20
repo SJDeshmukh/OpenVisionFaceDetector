@@ -2199,6 +2199,35 @@ def add_master_subject():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+@vendor_bp.route("/subject-master/<int:sid>", methods=["PUT"])
+@require_feature("classes", "bulk_image_attendance")
+@vendor_required
+def update_master_subject(sid):
+    from app import get_db_connection
+    vendor_id = request.vendor_id
+    data = request.json or {}
+    subject_name = str(data.get("subject_name") or "").strip()
+    class_year = str(data.get("class_year") or "").strip()
+    branch = str(data.get("branch") or "").strip()
+    if not subject_name:
+        return jsonify({"error": "Subject name is required"}), 400
+    try:
+        conn = get_db_connection()
+        c = conn.cursor()
+        c.execute(
+            "UPDATE subject_master SET class_year = ?, branch = ?, subject_name = ? WHERE id = ? AND vendor_id = ?",
+            (class_year, branch, subject_name, sid, vendor_id),
+        )
+        if c.rowcount == 0:
+            conn.close()
+            return jsonify({"error": "Subject not found"}), 404
+        conn.commit()
+        conn.close()
+        return jsonify({"status": "success"})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @vendor_bp.route("/subject-master/<int:sid>", methods=["DELETE"])
 @require_feature("classes", "bulk_image_attendance")
 @vendor_required
