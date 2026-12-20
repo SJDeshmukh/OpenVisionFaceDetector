@@ -2702,9 +2702,9 @@ const People = () => {
                 <p className="text-sm text-slate-500">Click to upload a clear face photo</p>
               </div>
 
-              {nameHeaderObj && <div className="space-y-2">
+              <div className="space-y-2">
                 <label className="text-sm font-medium text-slate-700">
-                  {nameHeader}
+                  {nameHeader || `${personLabel} Name`}
                   <span className="text-red-500 ml-1">*</span>
                 </label>
                 <div className="relative">
@@ -2713,12 +2713,12 @@ const People = () => {
                     type="text"
                     value={formData.name || ''}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    placeholder={`Enter ${nameHeader}`}
+                    placeholder={`Enter ${nameHeader || `${personLabel} Name`}`}
                     className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                     required
                   />
                 </div>
-              </div>}
+              </div>
 
               {registrationColumns.length === 0 && (
                 <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
