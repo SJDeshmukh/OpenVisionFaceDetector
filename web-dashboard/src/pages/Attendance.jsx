@@ -710,7 +710,7 @@ const Attendance = () => {
         </button>
       </div>
 
-      {!isRegularUser && showShiftColumn && filters.sourceType !== 'bulk' && completedShiftSummaries.length > 0 && (
+      {!isRegularUser && user?.features?.includes('shifts') && showShiftColumn && filters.sourceType !== 'bulk' && completedShiftSummaries.length > 0 && (
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm" aria-labelledby="completed-shift-heading">
           <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
             <div>
