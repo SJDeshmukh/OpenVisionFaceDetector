@@ -105,7 +105,8 @@ const Attendance = () => {
       shift: '',
       phone: '',
       name: '',
-      deviceName: ''
+      deviceName: '',
+      sourceType: ''
     };
   });
   const [deviceOptions, setDeviceOptions] = useState([]);
@@ -366,7 +367,15 @@ const Attendance = () => {
     return value || '';
   };
 
-  const groupedLogs = logs.reduce((acc, log) => {
+  const filteredBySource = logs.filter((log) => {
+    if (!filters.sourceType) return true;
+    const isBulk =
+      String(log.device_name || '').trim().toLowerCase() === 'bulk_image_api' ||
+      String(log.shift_name || log.activity || '').trim().toLowerCase().startsWith('lecture:');
+    return filters.sourceType === 'bulk' ? isBulk : !isBulk;
+  });
+
+  const groupedLogs = filteredBySource.reduce((acc, log) => {
     // Group by the immutable shift/operational day from the backend. Grouping
     // by the timestamp's calendar date splits overnight IN/OUT pairs.
     const logDate = operationalDateKey(log);
@@ -661,6 +670,18 @@ const Attendance = () => {
                 {deviceOptions.map(opt => (
                   <option key={opt} value={opt}>{opt}</option>
                 ))}
+              </select>
+            </div>
+
+            <div className="w-full md:w-44">
+              <select
+                value={filters.sourceType || ''}
+                onChange={(e) => setFilters({ ...filters, sourceType: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-600 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              >
+                <option value="">All Sources</option>
+                <option value="bulk">Classroom (Bulk)</option>
+                <option value="hostel">Hostel / Gate</option>
               </select>
             </div>
 

@@ -18,7 +18,7 @@ export const STAFF_NAV_ITEMS = [
   { key: 'hostel_allocation', label: 'Hostel Allocation', path: '/hostel-allocation' },
 ];
 
-export const DEFAULT_STAFF_NAV_KEYS = ['dashboard', 'leave_management'];
+export const DEFAULT_STAFF_NAV_KEYS = ['dashboard', 'leave_management', 'bulk_image_attendance', 'attendance'];
 
 export const BASE_STAFF_NAV_KEYS = ['dashboard', 'people', 'attendance', 'settings'];
 export const STAFF_NAV_FEATURE_REQUIREMENTS = {
