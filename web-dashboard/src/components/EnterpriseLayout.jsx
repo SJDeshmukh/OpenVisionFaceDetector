@@ -238,20 +238,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
                   <path d="M16 8.5L22 23.5H19.4L18.1 20H13.9L12.6 23.5H10L16 8.5ZM14.6 17.8H17.4L16 13.7L14.6 17.8Z" fill="url(#attendxGrad)" />
                 </svg>
               ) : (
-                {user?.features?.includes('bulk_image_attendance') ? (
-            <svg viewBox="0 0 32 32" className="h-8 w-8" aria-label="AttendX">
-              <defs>
-                <linearGradient id="attendxGradMobile" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stopColor="#6366f1" />
-                  <stop offset="100%" stopColor="#ec4899" />
-                </linearGradient>
-              </defs>
-              <rect x="3" y="3" width="26" height="26" rx="7" fill="none" stroke="url(#attendxGradMobile)" strokeWidth="2" />
-              <path d="M16 8.5L22 23.5H19.4L18.1 20H13.9L12.6 23.5H10L16 8.5ZM14.6 17.8H17.4L16 13.7L14.6 17.8Z" fill="url(#attendxGradMobile)" />
-            </svg>
-          ) : (
-            <BrandLogo className="h-8 w-8" />
-          )}
+                <BrandLogo className="h-8 w-8" />
               )}
             </div>
             <div>
