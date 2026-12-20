@@ -322,7 +322,7 @@ const Dashboard = () => {
         </div>
       )}
 
-      {stats.overdue_leaves_count > 0 && (
+      {user?.features?.includes('leave_management') && stats.overdue_leaves_count > 0 && (
         <div className="bg-amber-50 border border-amber-200 text-amber-800 px-6 py-4 rounded-xl flex flex-col md:flex-row justify-between items-start md:items-center gap-4 animate-in fade-in slide-in-from-top-4 duration-500 shadow-sm">
           <div className="flex items-center gap-4">
             <div className="p-3 bg-amber-500 text-white rounded-full shadow-lg shadow-amber-200">
@@ -331,7 +331,7 @@ const Dashboard = () => {
             <div>
               <h3 className="font-bold text-lg">{isHostel ? "Overdue Return Alerts" : "Leave Return Alerts"}</h3>
               <p className="text-sm text-amber-700/80">
-                {stats.overdue_leaves_count} {stats.overdue_leaves_count === 1 ? personLabel : peopleLabel} {stats.overdue_leaves_count === 1 ? 'has' : 'have'} not returned to hostel after their approved leave ended.
+                {stats.overdue_leaves_count} {stats.overdue_leaves_count === 1 ? personLabel : peopleLabel} {stats.overdue_leaves_count === 1 ? 'has' : 'have'} {isHostel ? 'not returned to hostel after their approved leave ended.' : 'not returned after their approved leave ended.'}
               </p>
             </div>
           </div>
