@@ -90,6 +90,32 @@ def academic_session_update(session_id):
         conn.close()
 
 
+@academic_bp.route("/academic/sessions/<int:session_id>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_session_delete(session_id):
+    role_error = _manager_error()
+    if role_error:
+        return role_error
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM academic_sessions WHERE id = %s AND vendor_id = %s",
+                (session_id, g.vendor_id),
+            )
+            if cur.rowcount == 0:
+                return jsonify({"error": "Academic session not found"}), 404
+        conn.commit()
+        log_audit("academic_session_deleted", {"session_id": session_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
 @academic_bp.route("/academic/programs", methods=["POST"])
 @require_auth()
 @require_feature("academic_management", "classes")
@@ -122,6 +148,32 @@ def academic_program_update(program_id):
     try:
         update_academic_program(conn, g.vendor_id, program_id, request.get_json(silent=True) or {})
         log_audit("academic_program_updated", {"program_id": program_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/programs/<int:program_id>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_program_delete(program_id):
+    role_error = _manager_error()
+    if role_error:
+        return role_error
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM academic_programs WHERE id = %s AND vendor_id = %s",
+                (program_id, g.vendor_id),
+            )
+            if cur.rowcount == 0:
+                return jsonify({"error": "Academic program not found"}), 404
+        conn.commit()
+        log_audit("academic_program_deleted", {"program_id": program_id}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True})
     except Exception as exc:
         conn.rollback()

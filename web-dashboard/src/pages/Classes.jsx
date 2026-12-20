@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
-import { Plus, Trash2, Save, BookOpen, X, Search, ChevronDown, GraduationCap } from 'lucide-react';
+import { Plus, Trash2, Save, BookOpen, X, Search, ChevronDown, GraduationCap, Pencil } from 'lucide-react';
 import { getBusinessTerminology } from '../lib/businessTerminology';
 import { confirmDialog } from '../lib/dialogService';
 
@@ -25,7 +25,9 @@ const Classes = () => {
   const [masterForm, setMasterForm] = useState({ class_year: '', branch: '', subject_name: '' });
   const [academicConfig, setAcademicConfig] = useState({ sessions: [], programs: [] });
   const [sessionForm, setSessionForm] = useState({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED' });
+  const [editingSessionId, setEditingSessionId] = useState(null);
   const [programForm, setProgramForm] = useState({ code: '', name: '', duration_years: 3, structure: 'SEMESTER', semesters_per_year: 2 });
+  const [editingProgramId, setEditingProgramId] = useState(null);
   const [promotion, setPromotion] = useState({ source_session_id: '', target_session_id: '', students: [] });
   const [showAcademicSetup, setShowAcademicSetup] = useState(false);
 
@@ -88,11 +90,46 @@ const Classes = () => {
   const createSession = async (e) => {
     e.preventDefault();
     try {
-      await axios.post(`${API_URL}/academic/sessions`, sessionForm, authConfig);
+      if (editingSessionId) {
+        await axios.patch(`${API_URL}/academic/sessions/${editingSessionId}`, sessionForm, authConfig);
+      } else {
+        await axios.post(`${API_URL}/academic/sessions`, sessionForm, authConfig);
+      }
+      setEditingSessionId(null);
       setSessionForm({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED' });
-      await fetchAcademicConfig();
+      await Promise.all([fetchAcademicConfig(), fetchItems()]);
     } catch (e) {
-      alert(e.response?.data?.error || 'Failed to create academic session');
+      alert(e.response?.data?.error || `Failed to ${editingSessionId ? 'update' : 'create'} academic session`);
+    }
+  };
+
+  const startEditSession = (s) => {
+    setEditingSessionId(s.id);
+    setSessionForm({
+      code: s.code || '',
+      name: s.name || '',
+      start_date: s.start_date ? String(s.start_date).slice(0, 10) : '',
+      end_date: s.end_date ? String(s.end_date).slice(0, 10) : '',
+      status: s.status || 'PLANNED',
+    });
+  };
+
+  const cancelEditSession = () => {
+    setEditingSessionId(null);
+    setSessionForm({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED' });
+  };
+
+  const deleteSession = async (sessionId) => {
+    if (!(await confirmDialog(
+      'Delete this academic session? Sessions already linked to classes or enrollments cannot be deleted.',
+      { title: 'Delete academic session?', confirmLabel: 'Delete' },
+    ))) return;
+    try {
+      await axios.delete(`${API_URL}/academic/sessions/${sessionId}`, authConfig);
+      if (editingSessionId === sessionId) cancelEditSession();
+      await Promise.all([fetchAcademicConfig(), fetchItems()]);
+    } catch (e) {
+      alert(e.response?.data?.error || 'Failed to delete academic session');
     }
   };
 
@@ -112,11 +149,46 @@ const Classes = () => {
   const createProgram = async (e) => {
     e.preventDefault();
     try {
-      await axios.post(`${API_URL}/academic/programs`, programForm, authConfig);
+      if (editingProgramId) {
+        await axios.patch(`${API_URL}/academic/programs/${editingProgramId}`, programForm, authConfig);
+      } else {
+        await axios.post(`${API_URL}/academic/programs`, programForm, authConfig);
+      }
+      setEditingProgramId(null);
       setProgramForm({ code: '', name: '', duration_years: 3, structure: 'SEMESTER', semesters_per_year: 2 });
-      await fetchAcademicConfig();
+      await Promise.all([fetchAcademicConfig(), fetchItems()]);
     } catch (e) {
-      alert(e.response?.data?.error || 'Failed to create program');
+      alert(e.response?.data?.error || `Failed to ${editingProgramId ? 'update' : 'create'} program`);
+    }
+  };
+
+  const startEditProgram = (p) => {
+    setEditingProgramId(p.id);
+    setProgramForm({
+      code: p.code || '',
+      name: p.name || '',
+      duration_years: Number(p.duration_years) || 3,
+      structure: p.structure || 'SEMESTER',
+      semesters_per_year: Number(p.semesters_per_year) || 2,
+    });
+  };
+
+  const cancelEditProgram = () => {
+    setEditingProgramId(null);
+    setProgramForm({ code: '', name: '', duration_years: 3, structure: 'SEMESTER', semesters_per_year: 2 });
+  };
+
+  const deleteProgram = async (programId) => {
+    if (!(await confirmDialog(
+      'Delete this program? Programs already linked to classes or enrollments cannot be deleted.',
+      { title: 'Delete program?', confirmLabel: 'Delete' },
+    ))) return;
+    try {
+      await axios.delete(`${API_URL}/academic/programs/${programId}`, authConfig);
+      if (editingProgramId === programId) cancelEditProgram();
+      await Promise.all([fetchAcademicConfig(), fetchItems()]);
+    } catch (e) {
+      alert(e.response?.data?.error || 'Failed to delete program');
     }
   };
 
@@ -248,35 +320,41 @@ const Classes = () => {
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
                 <form onSubmit={createSession} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
                   <div><h3 className="font-semibold text-slate-800">Academic session</h3><p className="text-xs text-slate-500">Example: 2026-27. Only one session should be active.</p></div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input required className="p-2 border rounded-lg" placeholder="Code (2026-27)" value={sessionForm.code} onChange={e => setSessionForm(p => ({ ...p, code: e.target.value }))} />
-                    <input required className="p-2 border rounded-lg" placeholder="Display name" value={sessionForm.name} onChange={e => setSessionForm(p => ({ ...p, name: e.target.value }))} />
-                    <input required type="date" className="p-2 border rounded-lg" value={sessionForm.start_date} onChange={e => setSessionForm(p => ({ ...p, start_date: e.target.value }))} />
-                    <input required type="date" className="p-2 border rounded-lg" value={sessionForm.end_date} onChange={e => setSessionForm(p => ({ ...p, end_date: e.target.value }))} />
-                    <select className="col-span-2 p-2 border rounded-lg" value={sessionForm.status} onChange={e => setSessionForm(p => ({ ...p, status: e.target.value }))}><option value="PLANNED">Planned</option><option value="ACTIVE">Active now</option></select>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="text-xs font-medium text-slate-600">Session Code *<input required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" placeholder="e.g. 2026-27" value={sessionForm.code} onChange={e => setSessionForm(p => ({ ...p, code: e.target.value }))} /></label>
+                    <label className="text-xs font-medium text-slate-600">Display Name *<input required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" placeholder="e.g. Academic Year 2026-27" value={sessionForm.name} onChange={e => setSessionForm(p => ({ ...p, name: e.target.value }))} /></label>
+                    <label className="text-xs font-medium text-slate-600">Start Date *<input required type="date" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={sessionForm.start_date} onChange={e => setSessionForm(p => ({ ...p, start_date: e.target.value }))} /></label>
+                    <label className="text-xs font-medium text-slate-600">End Date *<input required type="date" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={sessionForm.end_date} onChange={e => setSessionForm(p => ({ ...p, end_date: e.target.value }))} /></label>
+                    <label className="col-span-2 text-xs font-medium text-slate-600">Status<select className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={sessionForm.status} onChange={e => setSessionForm(p => ({ ...p, status: e.target.value }))}><option value="PLANNED">Planned</option><option value="ACTIVE">Active now</option><option value="CLOSED">Closed</option></select></label>
                   </div>
-                  <button className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold">Add session</button>
-                  <div className="flex flex-wrap gap-2">{academicConfig.sessions.map(s => <div key={s.id} className={`inline-flex items-center gap-2 px-2 py-1 rounded-full text-xs border ${s.status === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-50 text-slate-600'}`}><span>{s.code} · {s.status}</span>{s.status === 'PLANNED' && <button type="button" onClick={() => activateSession(s.id)} className="font-semibold text-indigo-700 hover:underline">Activate</button>}</div>)}</div>
+                  <div className="flex items-center gap-2">
+                    <button className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold">{editingSessionId ? 'Save session' : 'Add session'}</button>
+                    {editingSessionId && <button type="button" onClick={cancelEditSession} className="px-3 py-2 border border-slate-200 text-slate-600 rounded-lg text-sm font-medium hover:bg-slate-50">Cancel</button>}
+                  </div>
+                  <div className="flex flex-wrap gap-2">{academicConfig.sessions.map(s => <div key={s.id} className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs border ${s.status === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-50 text-slate-600'}`}><span>{s.code} · {s.status}</span>{s.status === 'PLANNED' && <button type="button" onClick={() => activateSession(s.id)} className="font-semibold text-indigo-700 hover:underline">Activate</button>}<button type="button" onClick={() => startEditSession(s)} title="Edit session" className="text-slate-500 hover:text-indigo-600"><Pencil size={12} /></button><button type="button" onClick={() => deleteSession(s.id)} title="Delete session" className="text-slate-400 hover:text-red-600"><Trash2 size={12} /></button></div>)}</div>
                 </form>
                 <form onSubmit={createProgram} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
                   <div><h3 className="font-semibold text-slate-800">Program</h3><p className="text-xs text-slate-500">Duration controls whether a course runs for 1, 2, 3, 4 or more years.</p></div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input required className="p-2 border rounded-lg" placeholder="Code (BSC-CS)" value={programForm.code} onChange={e => setProgramForm(p => ({ ...p, code: e.target.value }))} />
-                    <input required className="p-2 border rounded-lg" placeholder="Program name" value={programForm.name} onChange={e => setProgramForm(p => ({ ...p, name: e.target.value }))} />
-                    <input required type="number" min="1" max="12" className="p-2 border rounded-lg" value={programForm.duration_years} onChange={e => setProgramForm(p => ({ ...p, duration_years: Number(e.target.value) }))} />
-                    <select className="p-2 border rounded-lg" value={programForm.structure} onChange={e => setProgramForm(p => ({ ...p, structure: e.target.value, semesters_per_year: e.target.value === 'ANNUAL' ? 1 : (p.semesters_per_year || 2) }))}><option value="SEMESTER">Semester</option><option value="ANNUAL">Annual</option></select>
-                    {programForm.structure === 'SEMESTER' && <label className="col-span-2 text-xs font-medium text-slate-600">Terms per year<input required type="number" min="1" max="4" className="mt-1 w-full p-2 border rounded-lg text-sm" value={programForm.semesters_per_year} onChange={e => setProgramForm(p => ({ ...p, semesters_per_year: Number(e.target.value) }))} /></label>}
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="text-xs font-medium text-slate-600">Program Code *<input required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" placeholder="e.g. BSC-CS" value={programForm.code} onChange={e => setProgramForm(p => ({ ...p, code: e.target.value }))} /></label>
+                    <label className="text-xs font-medium text-slate-600">Program Name *<input required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" placeholder="e.g. B.Sc. Computer Science" value={programForm.name} onChange={e => setProgramForm(p => ({ ...p, name: e.target.value }))} /></label>
+                    <label className="text-xs font-medium text-slate-600">Duration (Years) *<input required type="number" min="1" max="12" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={programForm.duration_years} onChange={e => setProgramForm(p => ({ ...p, duration_years: Number(e.target.value) }))} /></label>
+                    <label className="text-xs font-medium text-slate-600">Structure<select className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={programForm.structure} onChange={e => setProgramForm(p => ({ ...p, structure: e.target.value, semesters_per_year: e.target.value === 'ANNUAL' ? 1 : (p.semesters_per_year || 2) }))}><option value="SEMESTER">Semester</option><option value="ANNUAL">Annual</option></select></label>
+                    {programForm.structure === 'SEMESTER' && <label className="col-span-2 text-xs font-medium text-slate-600">Terms per year<input required type="number" min="1" max="4" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={programForm.semesters_per_year} onChange={e => setProgramForm(p => ({ ...p, semesters_per_year: Number(e.target.value) }))} /></label>}
                   </div>
-                  <button className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold">Add program</button>
-                  <div className="flex flex-wrap gap-2">{activePrograms.map(p => <span key={p.id} className="px-2 py-1 rounded-full text-xs border bg-white text-slate-700">{p.code} · {p.duration_years} year{Number(p.duration_years) === 1 ? '' : 's'}</span>)}</div>
+                  <div className="flex items-center gap-2">
+                    <button className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold">{editingProgramId ? 'Save program' : 'Add program'}</button>
+                    {editingProgramId && <button type="button" onClick={cancelEditProgram} className="px-3 py-2 border border-slate-200 text-slate-600 rounded-lg text-sm font-medium hover:bg-slate-50">Cancel</button>}
+                  </div>
+                  <div className="flex flex-wrap gap-2">{activePrograms.map(p => <span key={p.id} className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs border bg-white text-slate-700"><span>{p.code} · {p.duration_years} year{Number(p.duration_years) === 1 ? '' : 's'}</span><button type="button" onClick={() => startEditProgram(p)} title="Edit program" className="text-slate-500 hover:text-indigo-600"><Pencil size={12} /></button><button type="button" onClick={() => deleteProgram(p.id)} title="Delete program" className="text-slate-400 hover:text-red-600"><Trash2 size={12} /></button></span>)}</div>
                 </form>
               </div>
               {academicConfig.sessions.length >= 2 && (
                 <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
                   <div><h3 className="font-semibold text-slate-800">Promotion and graduation</h3><p className="text-xs text-slate-500">Preview every student before applying. Final-year students are suggested for graduation.</p></div>
-                  <div className="flex flex-wrap gap-2">
-                    <select className="p-2 border rounded-lg" value={promotion.source_session_id} onChange={e => setPromotion(p => ({ ...p, source_session_id: e.target.value, students: [] }))}><option value="">Source session</option>{academicConfig.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select>
-                    <select className="p-2 border rounded-lg" value={promotion.target_session_id} onChange={e => setPromotion(p => ({ ...p, target_session_id: e.target.value, students: [] }))}><option value="">Active target session</option>{academicConfig.sessions.filter(s => s.status === 'ACTIVE').map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select>
+                  <div className="flex flex-wrap items-end gap-3">
+                    <label className="text-xs font-medium text-slate-600">From Session<select className="mt-1 block p-2 border rounded-lg text-sm text-slate-800" value={promotion.source_session_id} onChange={e => setPromotion(p => ({ ...p, source_session_id: e.target.value, students: [] }))}><option value="">Source session</option>{academicConfig.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select></label>
+                    <label className="text-xs font-medium text-slate-600">To Session<select className="mt-1 block p-2 border rounded-lg text-sm text-slate-800" value={promotion.target_session_id} onChange={e => setPromotion(p => ({ ...p, target_session_id: e.target.value, students: [] }))}><option value="">Active target session</option>{academicConfig.sessions.filter(s => s.status === 'ACTIVE').map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select></label>
                     <button type="button" onClick={previewPromotions} className="px-4 py-2 border border-indigo-200 text-indigo-700 rounded-lg text-sm font-semibold">Preview</button>
                     {promotion.students.length > 0 && <button type="button" onClick={executePromotions} className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-semibold">Apply decisions</button>}
                   </div>
