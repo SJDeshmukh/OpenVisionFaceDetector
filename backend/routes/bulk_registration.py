@@ -1017,8 +1017,16 @@ def create_faculty_single():
     conn = get_db_connection()
     c = conn.cursor()
     try:
-        c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (email,))
-        if c.fetchone():
+        c.execute("SELECT username, vendor_id, role FROM system_users WHERE LOWER(username) = LOWER(?)", (email,))
+        existing_user = c.fetchone()
+        if existing_user:
+            existing_vendor_id = existing_user["vendor_id"] if hasattr(existing_user, "keys") else existing_user[1]
+            existing_role = (existing_user["role"] if hasattr(existing_user, "keys") else existing_user[2]) or ""
+            if existing_vendor_id == vendor_id and str(existing_role).strip().lower() in ("hod", "staff", "warden", "faculty"):
+                return jsonify({
+                    "success": True,
+                    "message": f"{email} is already configured ({existing_role}) and available for subject mapping with their existing login.",
+                })
             return jsonify({"error": "A faculty account with this email already exists"}), 409
 
         name_val = name or email.split('@')[0]
@@ -1184,10 +1192,10 @@ def list_faculty_logins():
         # Join with faces to get Name, Phone, Designation
         c.execute("""
             SELECT u.username, u.last_active_at, u.has_set_password,
-                   f.name, f.phone, f.designation
+                   f.name, f.phone, f.designation, u.role
             FROM system_users u
             LEFT JOIN faces f ON u.person_id = f.id
-            WHERE u.vendor_id = ? AND u.role = 'faculty'
+            WHERE u.vendor_id = ? AND LOWER(u.role) IN ('faculty', 'hod', 'staff', 'warden')
             ORDER BY u.username ASC
         """, (vendor_id,))
         rows = c.fetchall()
@@ -1198,7 +1206,7 @@ def list_faculty_logins():
             except Exception:
                 r = {
                     "username": row[0], "last_active_at": row[1],
-                    "has_set_password": row[2], "name": row[3], "phone": row[4], "designation": row[5]
+                    "has_set_password": row[2], "name": row[3], "phone": row[4], "designation": row[5], "role": row[6]
                 }
             logins.append({
                 "email": r.get("username"),
@@ -1206,7 +1214,7 @@ def list_faculty_logins():
                 "status": "CHANGED" if r.get("has_set_password") == 1 else "DEFAULT",
                 "name": r.get("name") or "",
                 "phone": r.get("phone") or "",
-                "designation": r.get("designation") or ""
+                "designation": r.get("designation") or (r.get("role") or "").upper()
             })
         return jsonify({"success": True, "logins": logins})
     except Exception as e:
