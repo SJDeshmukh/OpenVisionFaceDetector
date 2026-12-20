@@ -36,10 +36,7 @@ const Classes = () => {
   const fetchItems = async () => {
     setLoading(true);
     try {
-      const res = await axios.get(`${API_URL}/classes`, {
-        ...authConfig,
-        params: { include_archived: true },
-      });
+      const res = await axios.get(`${API_URL}/classes`, authConfig);
       setItems(res.data?.classes || []);
     } catch (e) {
       alert(e.response?.data?.error || e.message || `Error loading ${terminology.groups.toLowerCase()}`);

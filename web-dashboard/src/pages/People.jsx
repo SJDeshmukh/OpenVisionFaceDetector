@@ -2832,16 +2832,16 @@ const People = () => {
                     </label>
                     <div className="relative">
                       <select
-                        value={formData.class_id || ''}
+                        value={formData.class_id != null ? String(formData.class_id) : ''}
                         onChange={(e) => {
                           const cid = e.target.value;
                           const sel = vendorClasses.find(c => String(c.id) === String(cid));
+                          const classKey = normalizedFieldKey(classField);
                           if (sel) {
-                            const classKey = normalizedFieldKey(classField);
                             const classDisplayValue = sel.label || [sel.class_year, sel.branch, sel.division].filter(Boolean).join(' ');
                             setFormData(prev => ({ 
                               ...prev, 
-                              class_id: cid,
+                              class_id: String(cid),
                               [classKey]: classDisplayValue,
                               class_year: sel.class_year,
                               division: sel.division,
@@ -2850,8 +2850,7 @@ const People = () => {
                               Department: sel.branch // Compatibility
                             }));
                           } else {
-                            const classKey = normalizedFieldKey(classField);
-                            setFormData(prev => ({ ...prev, class_id: '', [classKey]: '' }));
+                            setFormData(prev => ({ ...prev, class_id: cid ? String(cid) : '', [classKey]: '' }));
                           }
                         }}
                         className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
@@ -2859,8 +2858,8 @@ const People = () => {
                       >
                         <option value="">{isHostel ? `-- None (Allocate Later) --` : `-- Choose ${groupLabel} --`}</option>
                         {vendorClasses.map(c => (
-                          <option key={c.id} value={c.id}>
-                            {c.class_year} - {c.branch} ({c.division})
+                          <option key={c.id} value={String(c.id)}>
+                            {c.label || `${c.class_year} - ${c.branch} (${c.division})`}
                           </option>
                         ))}
                       </select>
