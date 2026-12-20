@@ -103,13 +103,25 @@ const Classes = () => {
     }
   };
 
+  const toDateInputValue = (val) => {
+    if (!val) return '';
+    const str = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+    const parsed = new Date(str);
+    if (Number.isNaN(parsed.getTime())) return '';
+    const yyyy = parsed.getFullYear();
+    const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+    const dd = String(parsed.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
   const startEditSession = (s) => {
     setEditingSessionId(s.id);
     setSessionForm({
       code: s.code || '',
       name: s.name || '',
-      start_date: s.start_date ? String(s.start_date).slice(0, 10) : '',
-      end_date: s.end_date ? String(s.end_date).slice(0, 10) : '',
+      start_date: toDateInputValue(s.start_date),
+      end_date: toDateInputValue(s.end_date),
       status: s.status || 'PLANNED',
     });
   };

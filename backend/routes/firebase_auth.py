@@ -332,9 +332,6 @@ def google_login():
         if int(web_login_enabled or 0) != 1:
             conn.rollback()
             return jsonify({"error": "Web login is disabled for this institution"}), 403
-        if str(vertical or "").strip().lower() != "hostel":
-            conn.rollback()
-            return jsonify({"error": "Google sign-in is currently enabled for hostel accounts only"}), 403
 
         if account.get("person_id"):
             face_columns = get_table_columns(conn, "faces")
