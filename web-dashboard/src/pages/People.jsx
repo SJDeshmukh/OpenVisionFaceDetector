@@ -2841,8 +2841,8 @@ const People = () => {
                             const classDisplayValue = sel.label || [sel.class_year, sel.branch, sel.division].filter(Boolean).join(' ');
                             setFormData(prev => ({ 
                               ...prev, 
+                              ...(classKey && classKey !== 'class_id' ? { [classKey]: classDisplayValue } : {}),
                               class_id: String(cid),
-                              [classKey]: classDisplayValue,
                               class_year: sel.class_year,
                               division: sel.division,
                               branch: sel.branch,
@@ -2850,7 +2850,11 @@ const People = () => {
                               Department: sel.branch // Compatibility
                             }));
                           } else {
-                            setFormData(prev => ({ ...prev, class_id: cid ? String(cid) : '', [classKey]: '' }));
+                            setFormData(prev => ({
+                              ...prev,
+                              ...(classKey && classKey !== 'class_id' ? { [classKey]: '' } : {}),
+                              class_id: cid ? String(cid) : '',
+                            }));
                           }
                         }}
                         className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
