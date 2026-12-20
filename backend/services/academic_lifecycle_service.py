@@ -291,7 +291,7 @@ def update_academic_session(conn, vendor_id, session_id, payload):
     allowed_transitions = {
         "PLANNED": {"PLANNED", "ACTIVE", "CLOSED"},
         "ACTIVE": {"ACTIVE", "CLOSED"},
-        "CLOSED": {"CLOSED"},
+        "CLOSED": {"CLOSED", "ACTIVE", "PLANNED"},
     }
     if status not in allowed_transitions.get(previous_session_status, set()):
         raise AcademicLifecycleError(

@@ -1119,11 +1119,10 @@ def delete_class(cid: int):
         )
         enrollment_count = int(c.fetchone()[0] or 0)
         if enrollment_count:
-            conn.close()
-            return jsonify({
-                "error": "This class is part of academic history and cannot be deleted",
-                "enrollments": enrollment_count,
-            }), 409
+            c.execute(
+                "DELETE FROM student_enrollments WHERE vendor_id = ? AND class_id = ?",
+                (vendor_id, cid),
+            )
         c.execute("""SELECT f.id, f.custom_data,
                             (SELECT su.role FROM system_users su
                              WHERE su.person_id = f.id AND su.vendor_id = f.vendor_id
