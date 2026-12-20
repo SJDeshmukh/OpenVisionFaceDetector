@@ -321,8 +321,24 @@ const Classes = () => {
             <div className="flex items-center gap-3 text-left">
               <div className="p-2 bg-indigo-50 text-indigo-600 rounded-lg"><GraduationCap size={20} /></div>
               <div>
-                <h2 className="font-bold text-slate-800">Academic lifecycle</h2>
-                <p className="text-xs text-slate-500">Configure sessions and programs of any duration, then promote students without replacing their face record.</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-bold text-slate-800">Academic lifecycle</h2>
+                  {academicConfig.sessions.find(s => s.status === 'ACTIVE') ? (
+                    <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Active: {academicConfig.sessions.find(s => s.status === 'ACTIVE').code}
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                      No active session
+                    </span>
+                  )}
+                  {activePrograms.length > 0 && (
+                    <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                      {activePrograms.length} Program{activePrograms.length === 1 ? '' : 's'}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">Configure sessions and programs of any duration, then promote students without replacing their face record.</p>
               </div>
             </div>
             <ChevronDown size={20} className={`text-slate-400 transition-transform ${showAcademicSetup ? 'rotate-180' : ''}`} />
@@ -378,19 +394,64 @@ const Classes = () => {
         </div>
       )}
       {user?.role !== 'faculty' && (
-        <form onSubmit={create} className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 md:grid-cols-5 gap-3">
-          {terminology.academic && hasAcademicConfiguration ? <>
-            <select required className="p-2 border rounded-lg" value={form.academic_session_id} onChange={e => setForm({ ...form, academic_session_id: e.target.value })}><option value="">Active academic session</option>{academicConfig.sessions.filter(s => s.status === 'ACTIVE').map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select>
-            <select required className="p-2 border rounded-lg" value={form.program_id} onChange={e => setForm({ ...form, program_id: e.target.value, year_of_study: '', semester: '' })}><option value="">Program</option>{activePrograms.map(p => <option key={p.id} value={p.id}>{p.code} · {p.duration_years} years</option>)}</select>
-            <select required className="p-2 border rounded-lg" value={form.year_of_study} onChange={e => setForm({ ...form, year_of_study: e.target.value, semester: '' })}><option value="">Year</option>{yearOptions.map(year => <option key={year} value={year}>Year {year}</option>)}</select>
-            {selectedProgram?.structure === 'SEMESTER' ? <select required className="p-2 border rounded-lg" value={form.semester} onChange={e => setForm({ ...form, semester: e.target.value })}><option value="">Semester</option>{semesterOptions.map(semester => <option key={semester} value={semester}>Semester {semester}</option>)}</select> : null}
-          </> : <input className="p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.primary} value={form.class_year} onChange={e => setForm({ ...form, class_year: e.target.value })} />}
-          <input className="p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.secondary} value={form.division} onChange={e => setForm({ ...form, division: e.target.value })} />
-          {(!terminology.academic || !hasAcademicConfiguration) && <input className="p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.tertiary} value={form.branch} onChange={e => setForm({ ...form, branch: e.target.value })} />}
-          <input className="p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.labelPlaceholder} value={form.label} onChange={e => setForm({ ...form, label: e.target.value })} />
-          <button className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 transition-all shadow-sm hover:shadow-md">
-            <Plus size={16} /> Add {terminology.group}
-          </button>
+        <form onSubmit={create} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+          <div className="text-sm font-semibold text-slate-800">Add {terminology.group}</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+            {terminology.academic && hasAcademicConfiguration ? <>
+              <label className="text-xs font-medium text-slate-600">
+                Active Session *
+                <select required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.academic_session_id} onChange={e => setForm({ ...form, academic_session_id: e.target.value })}>
+                  <option value="">Select session</option>
+                  {academicConfig.sessions.filter(s => s.status === 'ACTIVE').map(s => <option key={s.id} value={s.id}>{s.code}</option>)}
+                </select>
+              </label>
+              <label className="text-xs font-medium text-slate-600">
+                Program *
+                <select required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.program_id} onChange={e => setForm({ ...form, program_id: e.target.value, year_of_study: '', semester: '' })}>
+                  <option value="">Select program</option>
+                  {activePrograms.map(p => <option key={p.id} value={p.id}>{p.code} · {p.duration_years} yrs</option>)}
+                </select>
+              </label>
+              <label className="text-xs font-medium text-slate-600">
+                Year *
+                <select required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.year_of_study} onChange={e => setForm({ ...form, year_of_study: e.target.value, semester: '' })}>
+                  <option value="">Select year</option>
+                  {yearOptions.map(year => <option key={year} value={year}>Year {year}</option>)}
+                </select>
+              </label>
+              {selectedProgram?.structure === 'SEMESTER' && (
+                <label className="text-xs font-medium text-slate-600">
+                  Semester *
+                  <select required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.semester} onChange={e => setForm({ ...form, semester: e.target.value })}>
+                    <option value="">Select semester</option>
+                    {semesterOptions.map(semester => <option key={semester} value={semester}>Sem {semester}</option>)}
+                  </select>
+                </label>
+              )}
+            </> : (
+              <label className="text-xs font-medium text-slate-600">
+                {groupFields.primary}
+                <input className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.primary} value={form.class_year} onChange={e => setForm({ ...form, class_year: e.target.value })} />
+              </label>
+            )}
+            <label className="text-xs font-medium text-slate-600">
+              {groupFields.secondary}
+              <input className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.secondary} value={form.division} onChange={e => setForm({ ...form, division: e.target.value })} />
+            </label>
+            {(!terminology.academic || !hasAcademicConfiguration) && (
+              <label className="text-xs font-medium text-slate-600">
+                {groupFields.tertiary}
+                <input className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.tertiary} value={form.branch} onChange={e => setForm({ ...form, branch: e.target.value })} />
+              </label>
+            )}
+            <label className="text-xs font-medium text-slate-600">
+              Label
+              <input className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.labelPlaceholder} value={form.label} onChange={e => setForm({ ...form, label: e.target.value })} />
+            </label>
+            <button className="h-[38px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 transition-all shadow-sm hover:shadow-md whitespace-nowrap">
+              <Plus size={16} /> Add {terminology.group}
+            </button>
+          </div>
         </form>
       )}
 
