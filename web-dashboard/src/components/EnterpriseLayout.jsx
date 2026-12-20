@@ -229,9 +229,11 @@ export const Sidebar = ({ isOpen, onClose }) => {
               <BrandLogo className="h-8 w-8" />
             </div>
             <div>
-              <p className="text-[15px] font-bold leading-tight tracking-tight" style={{ color: 'var(--text-main)' }}>TapInX</p>
+              <p className="text-[15px] font-bold leading-tight tracking-tight" style={{ color: 'var(--text-main)' }}>
+                {user?.features?.includes('bulk_image_attendance') ? 'AttendX' : 'TapInX'}
+              </p>
               <p className="text-[9px] font-semibold tracking-[0.2em] uppercase" style={{ color: 'var(--brand-subtitle)' }}>
-                AttendX
+                Powered by OpenVisionX
               </p>
             </div>
           </div>
@@ -362,7 +364,9 @@ export const Topbar = ({ onToggleSidebar }) => {
 
         <div className="flex items-center gap-2 lg:hidden">
           <BrandLogo className="h-8 w-8" />
-          <span className="text-sm font-bold" style={{ color: 'var(--text-main)' }}>TapInX</span>
+          <span className="text-sm font-bold" style={{ color: 'var(--text-main)' }}>
+            {user?.features?.includes('bulk_image_attendance') ? 'AttendX' : 'TapInX'}
+          </span>
         </div>
       </div>
 
