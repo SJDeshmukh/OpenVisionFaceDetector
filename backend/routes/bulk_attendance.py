@@ -242,7 +242,12 @@ def _faculty_student_ids(c, vendor_id, assigned_classes):
     )
     for enrollment in c.fetchall() or []:
         for scope in assigned_classes:
-            class_match = enrollment[1] is not None and int(enrollment[1]) == int(scope["id"])
+            scope_id = scope.get("id")
+            class_match = (
+                enrollment[1] is not None
+                and scope_id not in (None, "")
+                and int(enrollment[1]) == int(scope_id)
+            )
             academic_match = (
                 scope.get("academic_session_id") is not None
                 and int(enrollment[2] or 0) == int(scope["academic_session_id"])
@@ -1806,16 +1811,37 @@ def faculty_class_students():
         division = str(assigned_class.get("division") or "")
         branch = str(assigned_class.get("branch") or "")
 
-    enrolled_ids = _faculty_student_ids(c, vendor_id, [assigned_class]) if assigned_class else set()
-    if class_id and not assigned_class:
+    roster_scope = assigned_class
+    if class_id and not roster_scope:
         c.execute(
-            "SELECT person_id FROM student_enrollments WHERE vendor_id = ? AND class_id = ? AND status = 'ACTIVE'",
+            """SELECT id, class_year, division, branch, academic_session_id,
+                      program_id, year_of_study, semester
+               FROM classes WHERE vendor_id = ? AND id = ?""",
             (vendor_id, class_id),
         )
-        enrolled_ids = {int(row[0]) for row in (c.fetchall() or [])}
+        scope_row = c.fetchone()
+        if not scope_row:
+            conn.close()
+            return jsonify({"error": "Class not found"}), 404
+        roster_scope = {
+            "id": scope_row[0], "class_year": scope_row[1],
+            "division": scope_row[2], "branch": scope_row[3],
+            "academic_session_id": scope_row[4], "program_id": scope_row[5],
+            "year_of_study": scope_row[6], "semester": scope_row[7],
+        }
+    if not roster_scope:
+        roster_scope = {
+            "id": None, "class_year": class_year, "division": division,
+            "branch": branch, "academic_session_id": None,
+            "program_id": None, "year_of_study": None, "semester": None,
+        }
 
-    c.execute(
-        f"""SELECT f.id, f.name, f.custom_data, f.display_id,
+    roster_ids = _faculty_student_ids(c, vendor_id, [roster_scope])
+    rows = []
+    if roster_ids:
+        marks = ",".join([ph] * len(roster_ids))
+        c.execute(
+            f"""SELECT f.id, f.name, f.custom_data, f.display_id,
                    CASE WHEN COALESCE(f.face_image, '') <> '' THEN 1 ELSE 0 END AS has_face,
                    (SELECT COUNT(*) FROM person_embeddings pe
                     WHERE pe.vendor_id = f.vendor_id AND pe.person_id = f.id
@@ -1824,20 +1850,17 @@ def faculty_class_students():
                     WHERE su.person_id = f.id AND su.vendor_id = f.vendor_id
                     ORDER BY CASE WHEN LOWER(su.role) = 'faculty' THEN 0 ELSE 1 END
                     LIMIT 1) AS system_role
-            FROM faces f WHERE f.vendor_id = {ph} ORDER BY f.display_id ASC""",
-        (vendor_id,),
+             FROM faces f
+             WHERE f.vendor_id = {ph} AND f.id IN ({marks})
+             ORDER BY f.display_id ASC""",
+            (vendor_id, *sorted(roster_ids)),
+        )
+        rows = list(c.fetchall() or [])
+
+    logger.info(
+        "Faculty student roster username=%s vendor_id=%s class_id=%s resolved=%s returned=%s",
+        g.username, vendor_id, class_id or "legacy-scope", len(roster_ids), len(rows),
     )
-    vertical = vendor_vertical(c, vendor_id)
-    rows = []
-    for face_row in c.fetchall() or []:
-        if person_type_for(face_row[2], face_row[6], vertical) != "student":
-            continue
-        if int(face_row[0]) not in enrolled_ids and not class_scope_matches(
-            face_row[2], class_id=class_id, class_year=class_year,
-            division=division, branch=branch,
-        ):
-            continue
-        rows.append(face_row)
 
     conn.close()
 

@@ -65,6 +65,7 @@ def _active_report_filters():
     """Return the registry filters selected on the Reports page."""
     return (
         {
+            "person_id": request.args.get("person_id", "").strip(),
             "department": request.args.get("department", "").strip(),
             "designation": request.args.get("designation", "").strip(),
             "shift": request.args.get("shift", "").strip(),
@@ -250,11 +251,12 @@ def get_report_filters():
 
     # ---- collect active request-level filters for cascading ----
     req_standard = {key: request.args.get(key, '') for key in STANDARD_FILTERS}
+    req_standard['person_id'] = request.args.get('person_id', '').strip()
     req_dyn   = _parse_dynamic_args()
 
     # ---- fetch all faces for this vendor ----
     c.execute(
-        """SELECT f.department, f.designation, f.shift, f.phone, f.custom_data,
+        """SELECT f.id, f.name, f.display_id, f.department, f.designation, f.shift, f.phone, f.custom_data,
                   (SELECT su.role FROM system_users su
                    WHERE su.person_id = f.id AND su.vendor_id = f.vendor_id
                    ORDER BY CASE WHEN LOWER(su.role) = 'faculty' THEN 0 ELSE 1 END
@@ -303,6 +305,23 @@ def get_report_filters():
         candidates = [face for face in faces if face_matches(face, req_standard, req_dyn, exclude_standard=key)]
         standard_options[key] = sorted({str(face.get(key)).strip() for face in candidates if face.get(key)}) if visible_standard_filters[key] else []
 
+    person_candidates = [
+        face for face in faces
+        if face_matches(face, req_standard, req_dyn, exclude_standard='person_id')
+    ]
+    people = [
+        {
+            'id': str(face.get('id')),
+            'name': str(face.get('name') or '').strip(),
+            'display_id': str(face.get('display_id') or '').strip(),
+        }
+        for face in sorted(
+            person_candidates,
+            key=lambda item: (str(item.get('name') or '').casefold(), str(item.get('id') or '')),
+        )
+        if face.get('id') is not None
+    ]
+
     # ---- build dynamic filter option lists ----
     dynamic_filters = {}
     for field in enabled_dynamic_fields:
@@ -325,6 +344,7 @@ def get_report_filters():
 
     return jsonify({
         'vendor_name': vendor_name,
+        'people': people,
         'departments': standard_options['department'],
         'designations': standard_options['designation'],
         'shifts': standard_options['shift'],

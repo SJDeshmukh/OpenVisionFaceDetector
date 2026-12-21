@@ -80,6 +80,10 @@ def _matches_filters(person, filters):
     if not filters or not isinstance(filters, dict):
         return True
 
+    expected_person_id = str(filters.get("person_id") or "").strip()
+    if expected_person_id and str(person.get("id") or "").strip() != expected_person_id:
+        return False
+
     # 1. Standard filters: department, designation, shift, phone
     standard_keys = ("department", "designation", "shift", "phone")
     for key in standard_keys:
@@ -95,7 +99,7 @@ def _matches_filters(person, filters):
         dynamic_filters.update(filters["custom_filters"])
 
     skip_keys = set(standard_keys) | {
-        "dynamic", "custom_filters", "month", "person_type",
+        "dynamic", "custom_filters", "month", "person_type", "person_id",
         "startDate", "endDate", "type", "start_date", "end_date",
     }
     for k, v in filters.items():

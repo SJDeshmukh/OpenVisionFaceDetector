@@ -116,6 +116,11 @@ def merge_filter_configuration(registration_config, bulk_fields):
 
 
 def face_matches(face, standard_values, dynamic_values, exclude_standard=None, exclude_dynamic=None):
+    expected_person_id = str((standard_values or {}).get("person_id") or "").strip()
+    if exclude_standard != "person_id" and expected_person_id:
+        actual_person_id = face.get("id") if face.get("id") is not None else face.get("person_id")
+        if str(actual_person_id or "").strip() != expected_person_id:
+            return False
     for key in STANDARD_FILTERS:
         expected = str((standard_values or {}).get(key) or "").strip()
         if key != exclude_standard and expected and str(face.get(key) or "").strip() != expected:

@@ -83,6 +83,18 @@ def test_selected_report_filters_are_combined_with_and_logic():
     assert face_matches(face, standard, {"site": "Plant B"}) is False
 
 
+def test_person_id_filter_targets_one_registered_person():
+    assert face_matches({"id": 17, "custom": {}}, {"person_id": "17"}, {}) is True
+    assert face_matches({"id": 18, "custom": {}}, {"person_id": "17"}, {}) is False
+    assert face_matches({"person_id": 17, "custom": {}}, {"person_id": "17"}, {}) is True
+    assert face_matches(
+        {"id": 18, "custom": {}},
+        {"person_id": "17"},
+        {},
+        exclude_standard="person_id",
+    ) is True
+
+
 def test_configured_dropdown_options_are_narrowed_by_available_employee_values():
     configured = ["Mumbai", "Pune", "Nagpur"]
     assert facet_options({"Pune", "Mumbai"}, configured) == ["Mumbai", "Pune"]

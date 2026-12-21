@@ -39,6 +39,7 @@ import PageLoader from '../components/PageLoader';
 const COLORS = ['#22c55e', '#f59e0b', '#ef4444'];
 
 const EMPTY_FILTER_OPTIONS = {
+  people: [],
   departments: [],
   designations: [],
   shifts: [],
@@ -51,6 +52,8 @@ const EMPTY_FILTER_OPTIONS = {
 
 const normalizeFiltersForOptions = (currentFilters, options) => {
   const normalized = { ...currentFilters };
+  const allowedPeople = new Set((options?.people || []).map(item => String(item.id)));
+  if (normalized.person_id && !allowedPeople.has(String(normalized.person_id))) normalized.person_id = '';
   const visible = options?.visible_standard_filters || {};
   const optionLists = {
     department: options?.departments || [],
@@ -89,6 +92,7 @@ const Reports = () => {
   const [employeeReportModalOpen, setEmployeeReportModalOpen] = useState(false);
   const [employeeReportMonth, setEmployeeReportMonth] = useState('');
   const [employeeReportFilters, setEmployeeReportFilters] = useState({
+    person_id: '',
     department: '',
     designation: '',
     shift: '',
@@ -115,6 +119,7 @@ const Reports = () => {
   const [filters, setFilters] = useState({
     startDate: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
     endDate: new Date().toISOString().split('T')[0],
+    person_id: '',
     department: '',
     designation: '',
     shift: '',
@@ -149,6 +154,7 @@ const Reports = () => {
     const f = activeFilters || {};
     const params = new URLSearchParams();
     if (schoolFlow) params.append('person_type', personType);
+    if (f.person_id) params.append('person_id', f.person_id);
     ['department', 'designation', 'shift', 'phone'].forEach((key) => {
       if (f[key]) params.append(key, f[key]);
     });
@@ -230,6 +236,7 @@ const Reports = () => {
     params.append('start_date', filters.startDate);
     params.append('end_date', filters.endDate);
     if (schoolFlow) params.append('person_type', personType);
+    if (filters.person_id) params.append('person_id', filters.person_id);
     if (filters.department) params.append('department', filters.department);
     if (filters.designation) params.append('designation', filters.designation);
     if (filters.shift) params.append('shift', filters.shift);
@@ -257,6 +264,7 @@ const Reports = () => {
     params.append('start_date', filters.startDate);
     params.append('end_date', filters.endDate);
     if (schoolFlow) params.append('person_type', personType);
+    if (filters.person_id) params.append('person_id', filters.person_id);
     if (filters.department) params.append('department', filters.department);
     if (filters.designation) params.append('designation', filters.designation);
     if (filters.shift) params.append('shift', filters.shift);
@@ -307,6 +315,7 @@ const Reports = () => {
     setEmailNotice(null);
     const initialMonth = selectedReportMonth;
     const initialFilters = {
+      person_id: filters.person_id || '',
       department: filters.department || '',
       designation: filters.designation || '',
       shift: filters.shift || '',
@@ -482,7 +491,7 @@ const Reports = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      const cleared = { department: '', designation: '', shift: '', phone: '', dynamic: {} };
+                      const cleared = { person_id: '', department: '', designation: '', shift: '', phone: '', dynamic: {} };
                       updateEmployeeReportFilters(cleared);
                     }}
                     className="text-xs text-violet-600 hover:text-violet-800 font-semibold"
@@ -496,6 +505,20 @@ const Reports = () => {
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">{schoolFlow ? terminology.person : 'Employee'}</label>
+                    <select
+                      value={employeeReportFilters.person_id || ''}
+                      onChange={(e) => updateEmployeeReportFilters({ ...employeeReportFilters, person_id: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-violet-500 focus:ring-2 focus:ring-violet-200"
+                    >
+                      <option value="">All {personLabelPlural}</option>
+                      {(employeeFilterOptions.people || []).map((person) => (
+                        <option key={person.id} value={person.id}>{person.name}{person.display_id ? ` (#${person.display_id})` : ''}</option>
+                      ))}
+                    </select>
+                  </div>
+
                   {/* Department */}
                   {employeeFilterOptions.visible_standard_filters?.department && <div>
                     <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -924,6 +947,20 @@ const Reports = () => {
                   onChange={(e) => setFilters({ ...filters, endDate: e.target.value })}
                   className="w-full rounded-lg border-slate-200 text-sm focus:ring-blue-500 focus:border-blue-500"
                 />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">{schoolFlow ? terminology.person : 'Employee'}</label>
+                <select
+                  value={filters.person_id || ''}
+                  onChange={(e) => setFilters({ ...filters, person_id: e.target.value })}
+                  className="w-full rounded-lg border-slate-200 text-sm focus:ring-blue-500 focus:border-blue-500"
+                >
+                  <option value="">All {personLabelPlural}</option>
+                  {(filterOptions.people || []).map((person) => (
+                    <option key={person.id} value={person.id}>{person.name}{person.display_id ? ` (#${person.display_id})` : ''}</option>
+                  ))}
+                </select>
               </div>
 
               {(filterOptions.visible_standard_filters?.department ?? false) && (
