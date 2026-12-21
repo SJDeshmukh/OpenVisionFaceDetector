@@ -145,6 +145,63 @@ def test_program_duration_and_semester_rules_are_tenant_configured(academic_db):
         )
 
 
+def test_program_term_structure_can_change_when_existing_semesters_remain_compatible(academic_db):
+    session_id = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
+    program_id = _program(academic_db)
+    enroll_student(
+        academic_db,
+        8,
+        1,
+        {
+            "academic_session_id": session_id,
+            "program_id": program_id,
+            "year_of_study": 1,
+            "semester": 1,
+            "division": "A",
+        },
+        "admin@example.com",
+    )
+
+    update_academic_program(
+        academic_db,
+        8,
+        program_id,
+        {"semesters_per_year": 3},
+    )
+
+    row = academic_db.execute(
+        "SELECT semesters_per_year FROM academic_programs WHERE id = ?",
+        (program_id,),
+    ).fetchone()
+    assert row[0] == 3
+
+
+def test_program_term_structure_rejects_historical_semester_remapping(academic_db):
+    session_id = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
+    program_id = _program(academic_db)
+    enroll_student(
+        academic_db,
+        8,
+        1,
+        {
+            "academic_session_id": session_id,
+            "program_id": program_id,
+            "year_of_study": 2,
+            "semester": 3,
+            "division": "A",
+        },
+        "admin@example.com",
+    )
+
+    with pytest.raises(AcademicLifecycleError, match="would move semester 3 from year 2 to year 1"):
+        update_academic_program(
+            academic_db,
+            8,
+            program_id,
+            {"semesters_per_year": 3},
+        )
+
+
 def test_reupload_is_idempotent_and_new_session_preserves_history(academic_db):
     first_session = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
     program_id = _program(academic_db)
@@ -351,7 +408,7 @@ def test_used_session_and_program_structure_are_history_locked(academic_db):
 
     with pytest.raises(AcademicLifecycleError, match="cannot change"):
         update_academic_session(academic_db, 8, session_id, {"code": "RENAMED"})
-    with pytest.raises(AcademicLifecycleError, match="cannot change"):
+    with pytest.raises(AcademicLifecycleError, match="Cannot switch to annual structure"):
         update_academic_program(academic_db, 8, program_id, {"structure": "ANNUAL"})
     with pytest.raises(AcademicLifecycleError, match="enrolled year 2"):
         update_academic_program(academic_db, 8, program_id, {"duration_years": 1})

@@ -291,7 +291,7 @@ def update_academic_session(conn, vendor_id, session_id, payload):
     allowed_transitions = {
         "PLANNED": {"PLANNED", "ACTIVE", "CLOSED"},
         "ACTIVE": {"ACTIVE", "CLOSED"},
-        "CLOSED": {"CLOSED", "ACTIVE", "PLANNED"},
+        "CLOSED": {"CLOSED"},
     }
     if status not in allowed_transitions.get(previous_session_status, set()):
         raise AcademicLifecycleError(
@@ -368,11 +368,9 @@ def update_academic_program(conn, vendor_id, program_id, payload):
     if int(usage_count or 0) > 0 and (
         code != str(row["code"])
         or department_code != str(row.get("department_code") or row["code"])
-        or structure != str(row["structure"])
-        or semesters != int(row["semesters_per_year"])
     ):
         raise AcademicLifecycleError(
-            "Program code and term structure cannot change after students are enrolled",
+            "Program code and department cannot change after students are enrolled",
             "PROGRAM_HISTORY_LOCKED",
             409,
         )
@@ -382,6 +380,39 @@ def update_academic_program(conn, vendor_id, program_id, payload):
             "PROGRAM_DURATION_CONFLICT",
             409,
         )
+    term_structure_changed = (
+        structure != str(row["structure"])
+        or semesters != int(row["semesters_per_year"])
+    )
+    if term_structure_changed:
+        cursor.execute(
+            """SELECT year_of_study, semester, 'student enrolment' AS source
+                 FROM student_enrollments
+                WHERE vendor_id = ? AND program_id = ?
+               UNION ALL
+               SELECT year_of_study, semester, 'configured class' AS source
+                 FROM classes
+                WHERE vendor_id = ? AND program_id = ? AND academic_session_id IS NOT NULL""",
+            (vendor_id, program_id, vendor_id, program_id),
+        )
+        for academic_year, existing_semester, source in cursor.fetchall() or []:
+            if existing_semester in (None, ""):
+                continue
+            semester_number = int(existing_semester)
+            if structure == "ANNUAL":
+                raise AcademicLifecycleError(
+                    f"Cannot switch to annual structure because {source} data already uses semester {semester_number}",
+                    "PROGRAM_TERM_STRUCTURE_CONFLICT",
+                    409,
+                )
+            expected_year = ((semester_number - 1) // semesters) + 1
+            if expected_year != int(academic_year or 0) or semester_number > duration * semesters:
+                raise AcademicLifecycleError(
+                    f"The new semester structure would move semester {semester_number} from year {academic_year} "
+                    f"to year {expected_year}. Update the affected {source} records first.",
+                    "PROGRAM_TERM_STRUCTURE_CONFLICT",
+                    409,
+                )
     cursor.execute(
         "UPDATE academic_programs SET code = ?, name = ?, department_code = ?, duration_years = ?, structure = ?, "
         "semesters_per_year = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP "
