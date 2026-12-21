@@ -828,15 +828,16 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
                 }
                 decision = classify_face_decision(temp_face, suggestions)
 
-            # Draw high-visibility corner brackets and the post-processing result.
-            # BGR colors: green=recognized, amber=review, red=quality rejected.
+            # Draw restrained status brackets and a compact, neutral result tag.
+            # Keep the overview readable in crowded classrooms: status is
+            # communicated by a slim accent instead of oversized coloured text.
             box_color = (
-                (52, 211, 34) if decision == 'matched'
-                else (0, 77, 239) if decision == 'rejected_quality'
-                else (0, 200, 255)
+                (113, 158, 16) if decision == 'matched'
+                else (82, 82, 220) if decision == 'rejected_quality'
+                else (22, 143, 234)
             )
-            line_width = max(2, iw // 500)
-            corner = max(10, min(bx2 - bx1, by2 - by1) // 4)
+            line_width = max(1, iw // 1200)
+            corner = max(7, min(bx2 - bx1, by2 - by1) // 5)
             for start, end in (
                 ((bx1, by1), (bx1 + corner, by1)), ((bx1, by1), (bx1, by1 + corner)),
                 ((bx2, by1), (bx2 - corner, by1)), ((bx2, by1), (bx2, by1 + corner)),
@@ -847,25 +848,50 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
             top_match = suggestions[0] if suggestions else None
             if top_match:
                 safe_name = str(top_match.get("name") or "Recognized").encode("ascii", "ignore").decode("ascii")[:24] or "Recognized"
-                label = f"{safe_name} {float(top_match.get('similarity') or 0) * 100:.0f}%"
+                label = f"{safe_name}  {float(top_match.get('similarity') or 0) * 100:.0f}%"
             elif decision == 'rejected_quality':
-                label = "QUALITY CHECK REQUIRED"
+                label = "Retake photo"
             else:
-                label = "IDENTITY VERIFICATION REQUIRED"
-            font_scale = max(0.42, min(0.75, iw / 1800.0))
-            (label_w, label_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, line_width)
-            label_y = max(label_h + 8, by1 - 5)
-            cv2.rectangle(draw, (bx1, label_y - label_h - 8), (min(iw - 1, bx1 + label_w + 10), label_y + 3), (18, 23, 31), -1)
-            cv2.putText(draw, label, (bx1 + 5, label_y - 3), cv2.FONT_HERSHEY_SIMPLEX, font_scale, box_color, line_width, cv2.LINE_AA)
+                label = "Review identity"
+            font_face = cv2.FONT_HERSHEY_DUPLEX
+            font_scale = max(0.30, min(0.50, iw / 3200.0))
+            text_thickness = 1
+            (label_w, label_h), baseline = cv2.getTextSize(
+                label, font_face, font_scale, text_thickness,
+            )
+            pad_x, pad_y = 5, 4
+            tag_w = min(iw, label_w + (pad_x * 2) + 3)
+            tag_h = label_h + baseline + (pad_y * 2)
+            tag_x1 = max(0, min(iw - tag_w, bx1))
+            tag_y2 = by1 - 3 if by1 >= tag_h + 3 else min(ih, by1 + tag_h)
+            tag_y1 = max(0, tag_y2 - tag_h)
+            tag_x2 = min(iw, tag_x1 + tag_w)
+            if tag_x2 > tag_x1 and tag_y2 > tag_y1:
+                region = draw[tag_y1:tag_y2, tag_x1:tag_x2]
+                neutral_tag = np.full_like(region, (24, 30, 40))
+                cv2.addWeighted(neutral_tag, 0.82, region, 0.18, 0, region)
+                cv2.rectangle(draw, (tag_x1, tag_y1), (tag_x2 - 1, tag_y2 - 1), (71, 85, 105), 1, cv2.LINE_AA)
+                cv2.rectangle(draw, (tag_x1, tag_y1), (min(tag_x2 - 1, tag_x1 + 2), tag_y2 - 1), box_color, -1)
+                text_y = min(tag_y2 - baseline - pad_y, tag_y1 + pad_y + label_h)
+                cv2.putText(
+                    draw, label, (tag_x1 + pad_x + 3, text_y), font_face,
+                    font_scale, (241, 245, 249), text_thickness, cv2.LINE_AA,
+                )
             for lx, ly in landmarks_5:
-                cv2.circle(draw, (int(round(lx)), int(round(ly))), max(2, iw // 450), (248, 189, 56), -1, cv2.LINE_AA)
+                cv2.circle(
+                    draw, (int(round(lx)), int(round(ly))), max(1, iw // 1000),
+                    box_color, -1, cv2.LINE_AA,
+                )
             axes = pose_3d.get("axes") if isinstance(pose_3d, dict) else None
             if isinstance(axes, dict):
                 ox, oy = int(round(axes["origin"][0])), int(round(axes["origin"][1]))
-                axis_w = max(2, iw // 350)
-                cv2.line(draw, (ox, oy), (int(round(axes["x"][0])), int(round(axes["x"][1]))), (68, 68, 239), axis_w, cv2.LINE_AA)
-                cv2.line(draw, (ox, oy), (int(round(axes["y"][0])), int(round(axes["y"][1]))), (94, 197, 34), axis_w, cv2.LINE_AA)
-                cv2.line(draw, (ox, oy), (int(round(axes["z"][0])), int(round(axes["z"][1]))), (246, 130, 59), axis_w, cv2.LINE_AA)
+                axis_w = 1
+                axis_alpha = 0.55
+                axis_layer = draw.copy()
+                cv2.line(axis_layer, (ox, oy), (int(round(axes["x"][0])), int(round(axes["x"][1]))), (82, 82, 220), axis_w, cv2.LINE_AA)
+                cv2.line(axis_layer, (ox, oy), (int(round(axes["y"][0])), int(round(axes["y"][1]))), (113, 158, 16), axis_w, cv2.LINE_AA)
+                cv2.line(axis_layer, (ox, oy), (int(round(axes["z"][0])), int(round(axes["z"][1]))), (234, 143, 22), axis_w, cv2.LINE_AA)
+                cv2.addWeighted(axis_layer, axis_alpha, draw, 1.0 - axis_alpha, 0, draw)
 
             # Crisp 112x112 aligned face thumbnail (preserved without blur so re-embedding stays accurate)
             ok, buf = cv2.imencode('.jpg', aligned_bgr, [cv2.IMWRITE_JPEG_QUALITY, 92])

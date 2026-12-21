@@ -1108,22 +1108,21 @@ const BulkImageAttendance = () => {
                       }}
                   />
                   {item.status === 'done' && (frameViews[item.id] || 'annotated') === 'annotated' && (
-                    <div className="absolute top-2 left-2 px-2.5 py-1 text-[10px] font-bold tracking-wide rounded-lg bg-slate-950/75 text-white border border-white/20 backdrop-blur">
-                      ATTENDANCE ANALYSIS · {item.mappedFaces?.length || 0} FACES DETECTED
+                    <div className="absolute top-2 left-2 rounded-md border border-white/15 bg-slate-950/75 px-2 py-1 text-[10px] font-medium tracking-[0.02em] text-slate-100 backdrop-blur-sm">
+                      Analysis · {item.mappedFaces?.length || 0} faces detected
                     </div>
                   )}
-                  <div className={`absolute top-2 right-2 px-2 py-1 text-xs font-bold rounded-lg shadow-sm backdrop-blur border 
-                    ${item.status === 'done' ? 'bg-emerald-500/90 text-white border-emerald-600' :
-                      item.status === 'processing' ? 'bg-amber-500/90 text-white border-amber-600' :
-                        item.status === 'failed' ? 'bg-red-500/90 text-white border-red-600' :
-                          'bg-slate-800/80 text-white border-slate-700'}`}>
-                    {item.status === 'done' ? 'ANALYSIS COMPLETE' : item.status === 'processing' ? 'ANALYSING' : item.status === 'failed' ? 'ANALYSIS FAILED' : 'WAITING'}
+                  <div className="absolute right-2 top-2 flex items-center gap-1.5 rounded-md border border-white/15 bg-slate-950/75 px-2 py-1 text-[10px] font-medium tracking-[0.02em] text-slate-100 shadow-sm backdrop-blur-sm">
+                    <span className={`h-1.5 w-1.5 rounded-full ${item.status === 'done' ? 'bg-emerald-400' :
+                      item.status === 'processing' ? 'bg-amber-400' :
+                        item.status === 'failed' ? 'bg-rose-400' : 'bg-slate-400'}`} aria-hidden="true" />
+                    {item.status === 'done' ? 'Analysis complete' : item.status === 'processing' ? 'Analysing' : item.status === 'failed' ? 'Analysis failed' : 'Waiting'}
                   </div>
                   {item.status === 'done' && (frameViews[item.id] || 'annotated') === 'annotated' && item.mappedFaces?.length > 0 && (
-                    <div className="absolute bottom-2 left-2 right-2 flex flex-wrap items-center gap-2 rounded-lg bg-slate-950/75 px-2.5 py-1.5 text-[10px] font-semibold text-white backdrop-blur border border-white/10">
-                      <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-emerald-400" />Matched automatically</span>
-                      <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-amber-400" />Manual verification required</span>
-                      <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-red-500" />Image quality issue</span>
+                    <div className="absolute bottom-2 left-2 right-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-white/10 bg-slate-950/75 px-2.5 py-1.5 text-[10px] font-normal text-slate-100 backdrop-blur-sm">
+                      <span className="flex items-center gap-1.5"><i className="h-1.5 w-1.5 rounded-full bg-emerald-400" />Matched automatically</span>
+                      <span className="flex items-center gap-1.5"><i className="h-1.5 w-1.5 rounded-full bg-amber-400" />Manual verification required</span>
+                      <span className="flex items-center gap-1.5"><i className="h-1.5 w-1.5 rounded-full bg-rose-400" />Image quality issue</span>
                     </div>
                   )}
                 </div>
@@ -1199,29 +1198,29 @@ const BulkImageAttendance = () => {
 
                             {/* Quality / Sharpness Badge */}
                             {isBlurry ? (
-                              <div className="absolute top-1 left-1 bg-orange-500 border border-orange-400 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow" title={`Sharpness: ${sharpness} — blurry face, enhance recommended`}>
+                              <div className="absolute left-1 top-1 rounded-md border border-orange-300/70 bg-orange-600/85 px-1.5 py-0.5 text-[9px] font-medium tracking-[0.01em] text-white shadow-sm backdrop-blur-sm" title={`Sharpness: ${sharpness} — blurry face, enhance recommended`}>
                                 Blurred
                               </div>
                             ) : isMarginal ? (
-                              <div className="absolute top-1 left-1 bg-amber-400 border border-amber-300 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow" title={`Sharpness: ${sharpness} — slightly soft`}>
+                              <div className="absolute left-1 top-1 rounded-md border border-amber-300/70 bg-amber-500/85 px-1.5 py-0.5 text-[9px] font-medium tracking-[0.01em] text-white shadow-sm backdrop-blur-sm" title={`Sharpness: ${sharpness} — slightly soft`}>
                                 Low sharpness
                               </div>
                             ) : sharpness !== null ? (
-                              <div className="absolute top-1 left-1 bg-emerald-600/80 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow" title={`Sharpness: ${sharpness} — clear`}>
+                              <div className="absolute left-1 top-1 rounded-md border border-emerald-300/50 bg-emerald-700/75 px-1.5 py-0.5 text-[9px] font-medium tracking-[0.01em] text-white shadow-sm backdrop-blur-sm" title={`Sharpness: ${sharpness} — clear`}>
                                 Good quality
                               </div>
                             ) : null}
 
                             {/* Extreme pose badge */}
                             {isExtremePose && (
-                              <div className="absolute top-1 left-10 bg-red-500 border border-red-400 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow" title={`Extreme angle (yaw ${typeof f.pose_yaw === 'number' ? (f.pose_yaw * 100).toFixed(0) : '?'}%) — identification unreliable`}>
+                              <div className="absolute left-10 top-1 rounded-md border border-rose-300/70 bg-rose-600/85 px-1.5 py-0.5 text-[9px] font-medium tracking-[0.01em] text-white shadow-sm backdrop-blur-sm" title={`Extreme angle (yaw ${typeof f.pose_yaw === 'number' ? (f.pose_yaw * 100).toFixed(0) : '?'}%) — identification unreliable`}>
                                 Side angle
                               </div>
                             )}
 
                             {needsReview && (
-                              <div className="absolute bottom-1 left-1 bg-amber-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow" title={f.duplicate_identity_conflict ? 'Another face in this image has the same predicted identity' : 'The top candidates are too close for automatic attendance'}>
-                                Verify
+                              <div className="absolute bottom-1 left-1 rounded-md border border-amber-300/70 bg-amber-600/85 px-1.5 py-0.5 text-[9px] font-medium tracking-[0.01em] text-white shadow-sm backdrop-blur-sm" title={f.duplicate_identity_conflict ? 'Another face in this image has the same predicted identity' : 'The top candidates are too close for automatic attendance'}>
+                                Verify identity
                               </div>
                             )}
 
@@ -1287,7 +1286,7 @@ const BulkImageAttendance = () => {
                                     </span>
                                   )}
                                   {f.suggestions[0].is_ambiguous && (
-                                    <span className="ml-1 text-[9px] px-1 bg-amber-500 text-white rounded font-bold animate-pulse" title="Top two candidates are too close. Please verify this face manually.">
+                                    <span className="ml-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[9px] font-medium text-amber-700" title="Top two candidates are too close. Please verify this face manually.">
                                       Verify identity
                                     </span>
                                   )}

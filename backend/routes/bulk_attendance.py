@@ -1462,13 +1462,6 @@ def faculty_dashboard():
                 for row in c.fetchall() or []
             }
 
-        c.execute(
-            """SELECT COUNT(*) FROM person_embeddings
-               WHERE vendor_id = ? AND LOWER(COALESCE(confirmed_by, '')) = LOWER(?)
-                 AND source = 'faculty_correction'""",
-            (vendor_id, g.username),
-        )
-        correction_count = int((c.fetchone() or [0])[0] or 0)
         today = date.today().isoformat()
         recent = []
         for row in lecture_rows[:8]:
@@ -1493,6 +1486,127 @@ def faculty_dashboard():
             for scope in assigned for mapping in scope.get("mapped_subjects") or []
             if mapping.get("subject")
         })
+
+        # Preload bounded, faculty-scoped drill-down rows for the dashboard
+        # summary cards.  The browser only switches between these datasets;
+        # it never supplies IDs that could broaden the faculty member's scope.
+        student_details = []
+        if student_ids:
+            student_marks = ",".join("?" for _ in student_ids)
+            c.execute(
+                f"""SELECT id, name, display_id, custom_data
+                     FROM faces
+                     WHERE vendor_id = ? AND id IN ({student_marks})
+                     ORDER BY name, display_id LIMIT 200""",
+                (vendor_id, *sorted(student_ids)),
+            )
+            for student in c.fetchall() or []:
+                scope = class_scope_for(student[3])
+                student_details.append({
+                    "id": int(student[0]),
+                    "name": student[1] or "",
+                    "display_id": student[2] or "",
+                    "branch": scope.get("branch") or "",
+                    "class_year": scope.get("class_year") or "",
+                    "division": scope.get("division") or "",
+                })
+
+        class_details = [{
+            "id": int(scope["id"]),
+            "session": scope.get("session_code") or "",
+            "branch": scope.get("program_code") or scope.get("branch") or "",
+            "program": scope.get("program_name") or "",
+            "class_year": scope.get("year_of_study") or scope.get("class_year") or "",
+            "semester": scope.get("semester"),
+            "division": scope.get("division") or "",
+            "label": scope.get("label") or "",
+            "subjects": sorted({
+                str(mapping.get("subject") or "").strip()
+                for mapping in scope.get("mapped_subjects") or []
+                if str(mapping.get("subject") or "").strip()
+            }),
+        } for scope in assigned]
+
+        subject_details = []
+        for subject_name in subjects:
+            matching_scopes = [scope for scope in class_details if subject_name in scope["subjects"]]
+            subject_details.append({
+                "name": subject_name,
+                "scope_count": len(matching_scopes),
+                "scopes": [scope["label"] for scope in matching_scopes if scope["label"]],
+            })
+
+        lecture_lookup = {
+            int(row[0]): {
+                "subject": row[1] or "", "class_year": row[2] or "",
+                "division": row[3] or "", "branch": row[4] or "",
+                "lecture_date": str(row[5])[:10], "start_time": row[6] or "",
+            }
+            for row in lecture_rows
+        }
+        present_today_details = []
+        validated_details = []
+        if lecture_ids:
+            marks = ",".join("?" for _ in lecture_ids)
+            c.execute(
+                f"""SELECT la.lecture_id, la.person_id, la.status, la.marked_at,
+                            f.name, f.display_id
+                     FROM lecture_attendance la
+                     JOIN faces f ON f.id = la.person_id AND f.vendor_id = la.vendor_id
+                     WHERE la.vendor_id = ? AND la.lecture_id IN ({marks})
+                     ORDER BY la.marked_at DESC, la.lecture_id DESC LIMIT 200""",
+                (vendor_id, *lecture_ids),
+            )
+            for attendance in c.fetchall() or []:
+                lecture = lecture_lookup.get(int(attendance[0]), {})
+                detail = {
+                    "lecture_id": int(attendance[0]),
+                    "person_id": int(attendance[1]),
+                    "status": str(attendance[2] or "absent").lower(),
+                    "marked_at": str(attendance[3] or ""),
+                    "student": attendance[4] or "",
+                    "display_id": attendance[5] or "",
+                    **lecture,
+                }
+                validated_details.append(detail)
+                if detail["lecture_date"] == today and detail["status"] == "present":
+                    present_today_details.append(detail)
+
+        correction_details = []
+        correction_count = 0
+        if student_ids:
+            student_marks = ",".join("?" for _ in student_ids)
+            correction_params = (vendor_id, g.username, *sorted(student_ids))
+            c.execute(
+                f"""SELECT COUNT(*) FROM person_embeddings pe
+                     WHERE pe.vendor_id = ?
+                       AND LOWER(COALESCE(pe.confirmed_by, '')) = LOWER(?)
+                       AND pe.source = 'faculty_correction'
+                       AND pe.person_id IN ({student_marks})""",
+                correction_params,
+            )
+            correction_count = int((c.fetchone() or [0])[0] or 0)
+            c.execute(
+                f"""SELECT pe.id, pe.person_id, f.name, f.display_id,
+                            pe.class_year, pe.division, pe.branch,
+                            pe.confirmed_at, pe.created_at
+                     FROM person_embeddings pe
+                     JOIN faces f ON f.id = pe.person_id AND f.vendor_id = pe.vendor_id
+                     WHERE pe.vendor_id = ?
+                       AND LOWER(COALESCE(pe.confirmed_by, '')) = LOWER(?)
+                       AND pe.source = 'faculty_correction'
+                       AND pe.person_id IN ({student_marks})
+                     ORDER BY COALESCE(pe.confirmed_at, pe.created_at) DESC LIMIT 200""",
+                correction_params,
+            )
+            correction_details = [{
+                "id": int(row[0]), "person_id": int(row[1]),
+                "student": row[2] or "", "display_id": row[3] or "",
+                "class_year": row[4] or "", "division": row[5] or "",
+                "branch": row[6] or "",
+                "corrected_at": str(row[7] or row[8] or ""),
+            } for row in c.fetchall() or []]
+
         return jsonify({
             "summary": {
                 "assigned_classes": len(assigned), "assigned_subjects": len(subjects),
@@ -1506,6 +1620,14 @@ def faculty_dashboard():
             },
             "classes": assigned, "subjects": subjects,
             "recent_lectures": recent, "trend": trend,
+            "details": {
+                "students": student_details,
+                "assigned_classes": class_details,
+                "assigned_subjects": subject_details,
+                "present_today": present_today_details,
+                "validated_records": validated_details,
+                "model_corrections": correction_details,
+            },
         })
     finally:
         conn.close()

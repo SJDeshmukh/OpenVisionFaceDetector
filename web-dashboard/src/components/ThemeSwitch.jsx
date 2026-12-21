@@ -1,11 +1,24 @@
 import { useEffect, useState } from 'react';
 
+const readThemePreference = () => {
+  try {
+    const savedTheme = localStorage.getItem('theme');
+    return savedTheme === 'dark' || savedTheme === 'light' ? savedTheme : 'light';
+  } catch {
+    return 'light';
+  }
+};
+
 const ThemeSwitch = () => {
-  const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'dark');
+  const [theme, setTheme] = useState(readThemePreference);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('theme', theme);
+    try {
+      localStorage.setItem('theme', theme);
+    } catch {
+      // The selected theme still applies for this session when storage is unavailable.
+    }
   }, [theme]);
 
   const isDark = theme === 'dark';
