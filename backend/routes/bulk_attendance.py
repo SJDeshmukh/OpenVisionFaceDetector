@@ -209,6 +209,30 @@ def _faculty_student_ids(c, vendor_id, assigned_classes):
     if not assigned_classes:
         return set()
     allowed = set()
+    # Legacy migrations can leave duplicate class rows for one cohort. Only
+    # accept an alternate ID when the complete normalized academic and branch
+    # scope is identical to a class explicitly assigned to this faculty user.
+    equivalent_class_ids = set()
+    for scope in assigned_classes:
+        scope_id = scope.get("id")
+        if scope_id not in (None, ""):
+            equivalent_class_ids.add(str(scope_id))
+        if scope.get("academic_session_id") is None or scope.get("program_id") is None:
+            continue
+        c.execute(
+            """SELECT id FROM classes
+               WHERE vendor_id = ? AND academic_session_id = ? AND program_id = ?
+                 AND year_of_study = ? AND COALESCE(semester, 0) = ?
+                 AND LOWER(TRIM(COALESCE(division, ''))) = LOWER(TRIM(?))
+                 AND LOWER(TRIM(COALESCE(branch, ''))) = LOWER(TRIM(?))
+                 AND COALESCE(status, 'ACTIVE') = 'ACTIVE'""",
+            (
+                vendor_id, scope["academic_session_id"], scope["program_id"],
+                scope.get("year_of_study"), scope.get("semester") or 0,
+                scope.get("division") or "", scope.get("branch") or "",
+            ),
+        )
+        equivalent_class_ids.update(str(row[0]) for row in (c.fetchall() or []))
     c.execute(
         """SELECT person_id, class_id, academic_session_id, program_id,
                   year_of_study, semester, division
@@ -244,6 +268,9 @@ def _faculty_student_ids(c, vendor_id, assigned_classes):
     vertical = vendor_vertical(c, vendor_id)
     for person_id, custom_data, system_role in c.fetchall() or []:
         if person_type_for(custom_data, system_role, vertical) != "student":
+            continue
+        if class_scope_for(custom_data).get("class_id") in equivalent_class_ids:
+            allowed.add(int(person_id))
             continue
         if any(
             class_scope_matches(

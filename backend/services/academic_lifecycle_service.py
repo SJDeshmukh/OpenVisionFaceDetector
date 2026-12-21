@@ -558,6 +558,34 @@ def ensure_academic_class(conn, vendor_id, scope):
     return cursor.lastrowid
 
 
+def resolve_submitted_class(conn, vendor_id, scope, class_id):
+    """Resolve an explicitly selected class without substituting an equivalent row."""
+    if class_id in (None, ""):
+        return ensure_academic_class(conn, vendor_id, scope)
+    try:
+        selected_id = int(class_id)
+    except (TypeError, ValueError):
+        raise AcademicLifecycleError("The selected class is invalid", "CLASS_NOT_FOUND", 400)
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id FROM classes WHERE id = ? AND vendor_id = ? "
+        "AND academic_session_id = ? AND program_id = ? AND year_of_study = ? "
+        "AND COALESCE(semester, 0) = ? "
+        "AND LOWER(TRIM(COALESCE(division, ''))) = LOWER(TRIM(?)) "
+        "AND COALESCE(status, 'ACTIVE') = 'ACTIVE' LIMIT 1",
+        (
+            selected_id, vendor_id, scope["session"]["id"], scope["program"]["id"],
+            scope["year_of_study"], scope["semester"] or 0, scope["division"],
+        ),
+    )
+    if not cursor.fetchone():
+        raise AcademicLifecycleError(
+            "The selected class does not match the enrollment scope",
+            "CLASS_SCOPE_MISMATCH", 409,
+        )
+    return selected_id
+
+
 def _audit(cursor, vendor_id, person_id, enrollment_id, action, previous, new, actor):
     cursor.execute(
         "INSERT INTO student_enrollment_audit "
@@ -603,7 +631,7 @@ def enroll_student(
 ):
     scope = validate_enrollment_scope(conn, vendor_id, payload, ensure_schema=ensure_schema)
     cursor = conn.cursor()
-    class_id = ensure_academic_class(conn, vendor_id, scope)
+    class_id = resolve_submitted_class(conn, vendor_id, scope, payload.get("class_id"))
     session_id = scope["session"]["id"]
     cursor.execute(
         "SELECT id, vendor_id, person_id, academic_session_id, program_id, class_id, year_of_study, "

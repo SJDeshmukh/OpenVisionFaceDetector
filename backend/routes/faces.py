@@ -995,6 +995,7 @@ def upload_face():
             })
             if class_row[3] and class_row[4]:
                 submitted_academic_payload = {
+                    'class_id': int(submitted_class_id),
                     'academic_session_id': class_row[3],
                     'program_id': class_row[4],
                     'year_of_study': class_row[5] or class_year,
@@ -2150,16 +2151,25 @@ def delete_face(name):
 
 
 @faces_bp.route("/sync/delete/id/<int:person_id>", methods=["DELETE"])
-@require_feature("mobile_app", "enable_attendance", "manage_users", "employee_management")
+@require_feature("mobile_app", "enable_attendance", "manage_users", "employee_management", "bulk_image_attendance")
 def delete_face_by_id(person_id):
     from app import get_db_connection, socketio, is_testing
     from services.auth_service import extract_token, verify_token
     delete_started = time.perf_counter()
     vendor_id, error = authenticate_vendor_access()
     if error: return error
+    if getattr(g, "user_role", None) not in {"super_admin", "vendor_admin", "admin", "branch_admin"}:
+        return jsonify({"error": "Vendor administrator access is required to delete people"}), 403
     conn = get_db_connection()
     c = conn.cursor()
     try:
+        if (
+            getattr(g, "user_role", None) == "branch_admin"
+            and not branch_admin_can_access_student(
+                conn, vendor_id, g.username, person_id,
+            )
+        ):
+            return jsonify({"error": "This student is outside your assigned branch"}), 403
         # Get name for message and scoping
         target_vendor_id = vendor_id
         phone = None

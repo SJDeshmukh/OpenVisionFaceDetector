@@ -257,6 +257,41 @@ def test_reupload_is_idempotent_and_new_session_preserves_history(academic_db):
     assert academic_db.execute("SELECT department FROM faces WHERE id = 1").fetchone()[0] == "CSE"
 
 
+def test_enrollment_preserves_explicit_class_when_equivalent_rows_exist(academic_db):
+    session_id = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
+    program_id = _program(academic_db)
+    columns = (
+        "vendor_id, class_year, division, branch, label, mapped_subjects, "
+        "academic_session_id, program_id, year_of_study, semester, status"
+    )
+    values = (8, "1", "", "BSC-CS", "FE-CSE-SEM1", "[]", session_id, program_id, 1, 1, "ACTIVE")
+    first = academic_db.execute(
+        f"INSERT INTO classes ({columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values,
+    ).lastrowid
+    selected = academic_db.execute(
+        f"INSERT INTO classes ({columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values,
+    ).lastrowid
+    assert first != selected
+
+    enrollment, result = enroll_student(
+        academic_db, 8, 1,
+        {
+            "class_id": selected,
+            "academic_session_id": session_id,
+            "program_id": program_id,
+            "year_of_study": 1,
+            "semester": 1,
+            "division": "",
+        },
+        "admin",
+    )
+
+    assert result == "created"
+    assert enrollment["class_id"] == selected
+    custom = json.loads(academic_db.execute("SELECT custom_data FROM faces WHERE id = 1").fetchone()[0])
+    assert custom["class_id"] == str(selected)
+
+
 def test_promotion_preview_graduates_final_year_and_executes_atomically(academic_db):
     source_session = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
     program_id = _program(academic_db, "DIPLOMA", years=2)
