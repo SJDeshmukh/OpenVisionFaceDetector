@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
 import Webcam from 'react-webcam';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
@@ -25,6 +25,8 @@ const BulkImageAttendance = () => {
     return saved ? JSON.parse(saved) : { class_year: '', division: '', branch: '' };
   });
   const [selectedSubject, setSelectedSubject] = useState('');
+  const [todaySchedule, setTodaySchedule] = useState([]);
+  const [selectedScheduleKey, setSelectedScheduleKey] = useState('');
 
   // ── Lecture mode state ────────────────────────────────────────────────────
   const [lectures, setLectures] = useState([]);
@@ -51,6 +53,22 @@ const BulkImageAttendance = () => {
   const overridesRef = useRef(new Map()); // key: `${itemId}:${faceIndex}` -> dataURL
   const [useClientAI, setUseClientAI] = useState(false);
   const [showMeshFaces, setShowMeshFaces] = useState({}); // key: globalIndex -> bool
+  const selectedClassRecord = useMemo(
+    () => classes.find(c => c.class_year === selectedClass.class_year && c.division === selectedClass.division && c.branch === selectedClass.branch),
+    [classes, selectedClass],
+  );
+  const selectedSchedule = useMemo(
+    () => todaySchedule.find(item => `${item.source}:${item.id}` === selectedScheduleKey),
+    [todaySchedule, selectedScheduleKey],
+  );
+  const attendanceSchedule = useMemo(
+    () => todaySchedule.filter(item => item.attendance_mode !== 'DISABLED' && item.subject_name),
+    [todaySchedule],
+  );
+  const blockedSchedule = useMemo(
+    () => todaySchedule.find(item => item.attendance_mode === 'DISABLED' && item.period_number == null),
+    [todaySchedule],
+  );
 
   // The lecture response is the authoritative roster for the selected class.
   // Merge it with /persons so faculty-scoped queries cannot leave the count or
@@ -222,6 +240,30 @@ const BulkImageAttendance = () => {
     fetchLectures();
   }, [user?.id]);
 
+  useEffect(() => {
+    if (!selectedClassRecord?.id) {
+      setTodaySchedule([]);
+      setSelectedScheduleKey('');
+      return;
+    }
+    const scheduleDate = new Date().toLocaleDateString('en-CA');
+    axios.get(`${API_URL}/academic/schedule`, { params: { date: scheduleDate, class_id: selectedClassRecord.id } })
+      .then(response => {
+        const items = response.data?.items || [];
+        setTodaySchedule(items);
+        const allowed = items.filter(item => item.attendance_mode !== 'DISABLED' && item.subject_name);
+        if (allowed.length === 1) {
+          setSelectedScheduleKey(`${allowed[0].source}:${allowed[0].id}`);
+          setSelectedSubject(allowed[0].subject_name || '');
+        } else {
+          setSelectedScheduleKey('');
+          setSelectedSubject('');
+          setSelectedLectureId('');
+        }
+      })
+      .catch(() => { setTodaySchedule([]); setSelectedScheduleKey(''); });
+  }, [selectedClassRecord?.id, user?.username]);
+
   // Implicitly handle lecture creation/selection based on Subject Dropdown
   useEffect(() => {
     const manageLectureAssoc = async () => {
@@ -235,12 +277,17 @@ const BulkImageAttendance = () => {
         if (lec && lec.subject === selectedSubject) return;
       }
 
-      const today = new Date().toISOString().split('T')[0];
+      const today = new Date().toLocaleDateString('en-CA');
       const match = lectures.find(l =>
         l.class_year === selectedClass.class_year &&
         l.division === selectedClass.division &&
         l.branch === selectedClass.branch &&
         l.subject === selectedSubject &&
+        (!selectedSchedule || (
+          selectedSchedule.source === 'CALENDAR'
+            ? String(l.academic_calendar_event_id || '') === String(selectedSchedule.id)
+            : String(l.timetable_entry_id || '') === String(selectedSchedule.id)
+        )) &&
         l.lecture_date === today
       );
 
@@ -260,7 +307,9 @@ const BulkImageAttendance = () => {
             subject: selectedSubject,
             teacher: autoTeacher,
             lecture_date: today,
-            start_time: new Date().toTimeString().slice(0, 5)
+            start_time: selectedSchedule?.start_time || new Date().toTimeString().slice(0, 5),
+            schedule_source: selectedSchedule?.source || '',
+            schedule_id: selectedSchedule?.id || null,
           });
           await fetchLectures();
           const newId = String(res.data?.lecture_id || '');
@@ -272,7 +321,7 @@ const BulkImageAttendance = () => {
       }
     };
     manageLectureAssoc();
-  }, [selectedClass, selectedSubject, lectures]); // Add lectures to deps so we can find a match when list loads
+  }, [selectedClass, selectedSubject, selectedSchedule, lectures]); // Add lectures to deps so we can find a match when list loads
 
   // Fetch roster whenever selected lecture changes
   useEffect(() => {
@@ -801,6 +850,8 @@ const BulkImageAttendance = () => {
               setSelectedClass(newClass);
               localStorage.setItem('lastClassFilter', JSON.stringify(newClass));
               setSelectedSubject(''); // reset subject on class change
+              setSelectedScheduleKey('');
+              setSelectedLectureId('');
             }}
           >
             <option value="||">Select Class Scope</option>
@@ -810,6 +861,25 @@ const BulkImageAttendance = () => {
               </option>
             ))}
           </select>
+
+          {todaySchedule.length > 0 && (
+            <select
+              className={`p-2 border rounded-lg ${blockedSchedule ? 'bg-amber-50 text-amber-800' : 'bg-white'}`}
+              value={selectedScheduleKey}
+              disabled={Boolean(blockedSchedule)}
+              onChange={e => {
+                const key = e.target.value;
+                const scheduled = todaySchedule.find(item => `${item.source}:${item.id}` === key);
+                setSelectedScheduleKey(key);
+                setSelectedSubject(scheduled?.subject_name || '');
+                setSelectedLectureId('');
+                localStorage.removeItem('active_lecture_id');
+              }}
+            >
+              <option value="">{blockedSchedule ? `${blockedSchedule.title} — attendance disabled` : 'Select today’s scheduled period'}</option>
+              {!blockedSchedule && attendanceSchedule.map(item => <option key={`${item.source}:${item.id}`} value={`${item.source}:${item.id}`}>Period {item.period_number} · {item.event_type_name} · {item.subject_name} · {item.start_time || 'time not set'}</option>)}
+            </select>
+          )}
 
           {(() => {
             const currentClass = selectedClass && selectedClass.class_year ? classes.find(c => c.class_year === selectedClass.class_year && c.division === selectedClass.division && c.branch === selectedClass.branch) : null;
@@ -830,9 +900,10 @@ const BulkImageAttendance = () => {
               <select
                 value={selectedSubject}
                 onChange={e => setSelectedSubject(e.target.value)}
+                disabled={todaySchedule.length > 0}
                 className="p-2 border border-slate-200 rounded-lg bg-white"
               >
-                <option value="">Select Subject</option>
+                <option value="">{todaySchedule.length > 0 ? 'Select scheduled period first' : 'Select Subject'}</option>
                 {filteredMapped.map(s => <option key={s.subject} value={s.subject}>{s.subject}</option>)}
               </select>
             );

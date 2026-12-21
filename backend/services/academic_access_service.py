@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 import json
+from datetime import date, time
 
 from services.academic_lifecycle_service import AcademicLifecycleError, ensure_academic_tables
 
 
 INSTITUTION_ADMIN_ROLES = {"super_admin", "vendor_admin", "admin", "owner"}
 ACADEMIC_ACCESS_ROLES = INSTITUTION_ADMIN_ROLES | {"year_admin", "branch_admin"}
+ACADEMIC_EVENT_CATEGORIES = {"LECTURE", "EXAM", "HOLIDAY", "LEAVE", "OTHER"}
+ACADEMIC_ATTENDANCE_MODES = {"REQUIRED", "OPTIONAL", "DISABLED"}
+DEFAULT_ACADEMIC_EVENT_TYPES = (
+    ("Special Lecture", "LECTURE", "REQUIRED", "#2563eb"),
+    ("Preparatory Leave", "LEAVE", "DISABLED", "#d97706"),
+    ("Holiday", "HOLIDAY", "DISABLED", "#dc2626"),
+    ("In-semester Exam", "EXAM", "REQUIRED", "#7c3aed"),
+    ("End-semester Exam", "EXAM", "REQUIRED", "#9333ea"),
+    ("Practical Exam", "EXAM", "REQUIRED", "#0891b2"),
+)
 
 
 def _is_pg(conn):
@@ -55,15 +66,177 @@ def ensure_academic_access_tables(conn):
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(vendor_id, class_id, weekday, period_number))""",
+        f"""CREATE TABLE IF NOT EXISTS academic_event_types (
+            id {serial}, vendor_id INTEGER NOT NULL, program_id INTEGER NOT NULL,
+            name TEXT NOT NULL, category TEXT NOT NULL, attendance_mode TEXT NOT NULL,
+            color TEXT, is_active INTEGER NOT NULL DEFAULT 1, created_by TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(vendor_id, program_id, name))""",
+        f"""CREATE TABLE IF NOT EXISTS academic_calendar_events (
+            id {serial}, vendor_id INTEGER NOT NULL, class_id INTEGER NOT NULL,
+            event_type_id INTEGER NOT NULL, event_date DATE NOT NULL,
+            period_number INTEGER, start_time TEXT, end_time TEXT,
+            subject_name TEXT, faculty_username TEXT, title TEXT NOT NULL,
+            room TEXT, notes TEXT, created_by TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""",
+        f"""CREATE TABLE IF NOT EXISTS academic_institution_holidays (
+            id {serial}, vendor_id INTEGER NOT NULL, academic_session_id INTEGER NOT NULL,
+            name TEXT NOT NULL, holiday_date DATE NOT NULL, notes TEXT, created_by TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(vendor_id, academic_session_id, holiday_date))""",
+        f"""CREATE TABLE IF NOT EXISTS academic_subjects (
+            id {serial}, vendor_id INTEGER NOT NULL, academic_session_id INTEGER NOT NULL,
+            program_id INTEGER NOT NULL,
+            year_of_study INTEGER NOT NULL, name TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1, created_by TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(vendor_id, academic_session_id, program_id, year_of_study, name))""",
         "CREATE INDEX IF NOT EXISTS idx_academic_admin_scope_lookup ON academic_admin_scopes(vendor_id, username, is_active, academic_session_id, year_of_study)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_academic_admin_scope ON academic_admin_scopes(vendor_id, username, academic_session_id, COALESCE(program_id, 0), year_of_study)",
         "CREATE INDEX IF NOT EXISTS idx_faculty_assignment_class ON faculty_academic_assignments(vendor_id, class_id, subject_name)",
         "CREATE INDEX IF NOT EXISTS idx_branch_admin_scope_lookup ON academic_branch_admin_scopes(vendor_id, username, is_active, academic_session_id, program_id)",
         "CREATE INDEX IF NOT EXISTS idx_academic_timetable_class ON academic_timetable_entries(vendor_id, class_id, weekday, period_number)",
+        "CREATE INDEX IF NOT EXISTS idx_academic_event_types_program ON academic_event_types(vendor_id, program_id, is_active)",
+        "CREATE INDEX IF NOT EXISTS idx_academic_calendar_class_date ON academic_calendar_events(vendor_id, class_id, event_date, period_number)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_academic_calendar_period ON academic_calendar_events(vendor_id, class_id, event_date, COALESCE(period_number, 0))",
+        "CREATE INDEX IF NOT EXISTS idx_academic_institution_holiday ON academic_institution_holidays(vendor_id, academic_session_id, holiday_date)",
+        "CREATE INDEX IF NOT EXISTS idx_academic_subject_scope ON academic_subjects(vendor_id, academic_session_id, program_id, year_of_study, is_active)",
     ]
     for statement in statements:
         cursor.execute(statement)
+    if _is_pg(conn):
+        cursor.execute("ALTER TABLE lectures ADD COLUMN IF NOT EXISTS academic_calendar_event_id INTEGER")
+        cursor.execute("ALTER TABLE lectures ADD COLUMN IF NOT EXISTS timetable_entry_id INTEGER")
+    else:
+        for column in ("academic_calendar_event_id INTEGER", "timetable_entry_id INTEGER"):
+            try:
+                cursor.execute(f"ALTER TABLE lectures ADD COLUMN {column}")
+            except Exception:
+                pass
     conn.commit()
+
+
+def _normalize_event_type_payload(payload):
+    name = " ".join(str(payload.get("name") or "").strip().split())
+    category = str(payload.get("category") or "OTHER").strip().upper()
+    attendance_mode = str(payload.get("attendance_mode") or "DISABLED").strip().upper()
+    color = str(payload.get("color") or "#64748b").strip()[:20]
+    if not name or len(name) > 100:
+        raise AcademicLifecycleError("Event type name is required and must be 100 characters or fewer")
+    if category not in ACADEMIC_EVENT_CATEGORIES:
+        raise AcademicLifecycleError("Invalid academic event category")
+    if attendance_mode not in ACADEMIC_ATTENDANCE_MODES:
+        raise AcademicLifecycleError("Invalid attendance mode")
+    if len(color) != 7 or not color.startswith("#") or any(char not in "0123456789abcdefABCDEF" for char in color[1:]):
+        raise AcademicLifecycleError("Event type color must be a six-digit hex color")
+    if category in {"HOLIDAY", "LEAVE"}:
+        attendance_mode = "DISABLED"
+    return name, category, attendance_mode, color
+
+
+def _program_in_branch_scope(conn, vendor_id, username, program_id):
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT 1 FROM academic_branch_admin_scopes
+           WHERE vendor_id = ? AND LOWER(username) = LOWER(?) AND program_id = ?
+             AND is_active = 1 LIMIT 1""",
+        (vendor_id, username, program_id),
+    )
+    return bool(cursor.fetchone())
+
+
+def _class_in_actor_scope(conn, vendor_id, username, role, class_id):
+    if role in INSTITUTION_ADMIN_ROLES:
+        cursor = conn.cursor()
+        cursor.execute("SELECT 1 FROM classes WHERE id = ? AND vendor_id = ?", (class_id, vendor_id))
+        return bool(cursor.fetchone())
+    if role == "year_admin":
+        return class_in_year_admin_scope(conn, vendor_id, username, class_id)
+    if role == "branch_admin":
+        return class_in_branch_admin_scope(conn, vendor_id, username, class_id)
+    return False
+
+
+def ensure_default_academic_event_types(conn, vendor_id, program_ids, actor):
+    cursor = conn.cursor()
+    for program_id in sorted({int(value) for value in program_ids if value not in (None, "")}):
+        for name, category, attendance_mode, color in DEFAULT_ACADEMIC_EVENT_TYPES:
+            cursor.execute(
+                """INSERT INTO academic_event_types
+                   (vendor_id, program_id, name, category, attendance_mode, color, created_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(vendor_id, program_id, name) DO NOTHING""",
+                (vendor_id, program_id, name, category, attendance_mode, color, actor),
+            )
+
+
+def save_academic_event_type(conn, vendor_id, actor, actor_role, payload):
+    ensure_academic_access_tables(conn)
+    if actor_role != "branch_admin":
+        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if not isinstance(payload, dict):
+        raise AcademicLifecycleError("Academic event type payload must be an object")
+    try:
+        program_id = int(payload.get("program_id"))
+    except (TypeError, ValueError) as exc:
+        raise AcademicLifecycleError("A branch/program is required") from exc
+    if not _program_in_branch_scope(conn, vendor_id, actor, program_id):
+        raise AcademicLifecycleError("This event type is outside your assigned branch", "FORBIDDEN", 403)
+    cursor = conn.cursor()
+    cursor.execute("SELECT 1 FROM academic_programs WHERE id = ? AND vendor_id = ? AND is_active = 1", (program_id, vendor_id))
+    if not cursor.fetchone():
+        raise AcademicLifecycleError("Branch/program not found", "PROGRAM_NOT_FOUND", 404)
+    name, category, attendance_mode, color = _normalize_event_type_payload(payload)
+    entry_id = payload.get("id")
+    if entry_id not in (None, ""):
+        try:
+            entry_id = int(entry_id)
+        except (TypeError, ValueError) as exc:
+            raise AcademicLifecycleError("Invalid event type") from exc
+        cursor.execute(
+            """UPDATE academic_event_types SET name = ?, category = ?, attendance_mode = ?,
+                      color = ?, updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND vendor_id = ? AND program_id = ?""",
+            (name, category, attendance_mode, color, entry_id, vendor_id, program_id),
+        )
+        if cursor.rowcount != 1:
+            raise AcademicLifecycleError("Event type not found", "EVENT_TYPE_NOT_FOUND", 404)
+        return entry_id
+    try:
+        cursor.execute(
+            """INSERT INTO academic_event_types
+               (vendor_id, program_id, name, category, attendance_mode, color, created_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (vendor_id, program_id, name, category, attendance_mode, color, actor),
+        )
+    except Exception as exc:
+        if "unique" in str(exc).lower() or "duplicate" in str(exc).lower():
+            raise AcademicLifecycleError("This event type already exists for the branch", "EVENT_TYPE_EXISTS", 409) from exc
+        raise
+    return cursor.lastrowid
+
+
+def delete_academic_event_type(conn, vendor_id, actor, actor_role, event_type_id):
+    if actor_role != "branch_admin":
+        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    cursor = conn.cursor()
+    cursor.execute("SELECT program_id, name FROM academic_event_types WHERE id = ? AND vendor_id = ?", (event_type_id, vendor_id))
+    row = cursor.fetchone()
+    if not row:
+        raise AcademicLifecycleError("Event type not found", "EVENT_TYPE_NOT_FOUND", 404)
+    program_id = int(row[0])
+    if str(row[1]) in {item[0] for item in DEFAULT_ACADEMIC_EVENT_TYPES}:
+        raise AcademicLifecycleError("Default academic event types cannot be deleted", "DEFAULT_EVENT_TYPE", 409)
+    if not _program_in_branch_scope(conn, vendor_id, actor, program_id):
+        raise AcademicLifecycleError("This event type is outside your assigned branch", "FORBIDDEN", 403)
+    cursor.execute("SELECT 1 FROM academic_calendar_events WHERE vendor_id = ? AND event_type_id = ? LIMIT 1", (vendor_id, event_type_id))
+    if cursor.fetchone():
+        raise AcademicLifecycleError("This event type is used by scheduled events", "EVENT_TYPE_IN_USE", 409)
+    cursor.execute("DELETE FROM academic_event_types WHERE id = ? AND vendor_id = ?", (event_type_id, vendor_id))
 
 
 def _scope_values(conn, vendor_id, payload):
@@ -212,6 +385,127 @@ def class_in_branch_admin_scope(conn, vendor_id, username, class_id):
     return bool(cursor.fetchone())
 
 
+def save_institution_holiday(conn, vendor_id, actor, payload):
+    ensure_academic_access_tables(conn)
+    if not isinstance(payload, dict):
+        raise AcademicLifecycleError("Holiday payload must be an object")
+    try:
+        session_id = int(payload.get("academic_session_id"))
+        holiday_date = date.fromisoformat(str(payload.get("holiday_date") or "")[:10])
+    except (TypeError, ValueError) as exc:
+        raise AcademicLifecycleError("A valid academic session and holiday date are required") from exc
+    name = " ".join(str(payload.get("name") or "").strip().split())
+    notes = str(payload.get("notes") or "").strip()
+    if not name or len(name) > 150 or len(notes) > 500:
+        raise AcademicLifecycleError("Holiday name is required (maximum 150 characters) and notes may contain up to 500 characters")
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT start_date, end_date FROM academic_sessions WHERE id = ? AND vendor_id = ?",
+        (session_id, vendor_id),
+    )
+    session = cursor.fetchone()
+    if not session:
+        raise AcademicLifecycleError("Academic session not found", "SESSION_NOT_FOUND", 404)
+    start_date = date.fromisoformat(str(session[0])[:10])
+    end_date = date.fromisoformat(str(session[1])[:10])
+    if holiday_date < start_date or holiday_date > end_date:
+        raise AcademicLifecycleError("Holiday date must fall within the selected academic session")
+    holiday_id = payload.get("id")
+    if holiday_id not in (None, ""):
+        try:
+            holiday_id = int(holiday_id)
+        except (TypeError, ValueError) as exc:
+            raise AcademicLifecycleError("Invalid holiday") from exc
+        cursor.execute(
+            "SELECT 1 FROM academic_institution_holidays WHERE id = ? AND vendor_id = ?",
+            (holiday_id, vendor_id),
+        )
+        if not cursor.fetchone():
+            raise AcademicLifecycleError("Holiday not found", "HOLIDAY_NOT_FOUND", 404)
+        cursor.execute(
+            """UPDATE academic_institution_holidays
+               SET academic_session_id = ?, name = ?, holiday_date = ?, notes = ?,
+                   updated_at = CURRENT_TIMESTAMP WHERE id = ? AND vendor_id = ?""",
+            (session_id, name, holiday_date.isoformat(), notes or None, holiday_id, vendor_id),
+        )
+        return holiday_id
+    try:
+        cursor.execute(
+            """INSERT INTO academic_institution_holidays
+               (vendor_id, academic_session_id, name, holiday_date, notes, created_by)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (vendor_id, session_id, name, holiday_date.isoformat(), notes or None, actor),
+        )
+    except Exception as exc:
+        if "unique" in str(exc).lower() or "duplicate" in str(exc).lower():
+            raise AcademicLifecycleError("A college holiday already exists on this date", "HOLIDAY_CONFLICT", 409) from exc
+        raise
+    return int(cursor.lastrowid)
+
+
+def delete_institution_holiday(conn, vendor_id, holiday_id):
+    ensure_academic_access_tables(conn)
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM academic_institution_holidays WHERE id = ? AND vendor_id = ?", (holiday_id, vendor_id))
+    if not cursor.rowcount:
+        raise AcademicLifecycleError("Holiday not found", "HOLIDAY_NOT_FOUND", 404)
+
+
+def save_academic_subject(conn, vendor_id, actor, payload):
+    ensure_academic_access_tables(conn)
+    if not isinstance(payload, dict):
+        raise AcademicLifecycleError("Subject payload must be an object")
+    try:
+        class_id = int(payload.get("class_id"))
+    except (TypeError, ValueError) as exc:
+        raise AcademicLifecycleError("A branch and year class is required") from exc
+    name = " ".join(str(payload.get("name") or "").strip().split())
+    if not name or len(name) > 150:
+        raise AcademicLifecycleError("Subject name is required and must be 150 characters or fewer")
+    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
+        raise AcademicLifecycleError("This branch and year are outside your assigned branch", "FORBIDDEN", 403)
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT academic_session_id, program_id, year_of_study FROM classes WHERE id = ? AND vendor_id = ?",
+        (class_id, vendor_id),
+    )
+    class_row = cursor.fetchone()
+    if not class_row or any(value is None for value in class_row[:3]):
+        raise AcademicLifecycleError("The selected class is not linked to a branch and year")
+    cursor.execute(
+        """INSERT INTO academic_subjects
+           (vendor_id, academic_session_id, program_id, year_of_study, name, created_by)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(vendor_id, academic_session_id, program_id, year_of_study, name)
+           DO UPDATE SET is_active = 1, updated_at = CURRENT_TIMESTAMP""",
+        (vendor_id, int(class_row[0]), int(class_row[1]), int(class_row[2]), name, actor),
+    )
+
+
+def delete_academic_subject(conn, vendor_id, actor, subject_id):
+    ensure_academic_access_tables(conn)
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT academic_session_id, program_id, year_of_study, name FROM academic_subjects WHERE id = ? AND vendor_id = ?",
+        (subject_id, vendor_id),
+    )
+    subject = cursor.fetchone()
+    if not subject:
+        raise AcademicLifecycleError("Subject not found", "SUBJECT_NOT_FOUND", 404)
+    session_id, program_id, year_of_study, name = int(subject[0]), int(subject[1]), int(subject[2]), subject[3]
+    if not _program_in_branch_scope(conn, vendor_id, actor, program_id):
+        raise AcademicLifecycleError("This subject is outside your assigned branch", "FORBIDDEN", 403)
+    cursor.execute(
+        """SELECT 1 FROM faculty_academic_assignments a JOIN classes c ON c.id = a.class_id AND c.vendor_id = a.vendor_id
+           WHERE a.vendor_id = ? AND c.academic_session_id = ? AND c.program_id = ? AND c.year_of_study = ?
+             AND LOWER(a.subject_name) = LOWER(?) LIMIT 1""",
+        (vendor_id, session_id, program_id, year_of_study, name),
+    )
+    if cursor.fetchone():
+        raise AcademicLifecycleError("Remove this subject's faculty assignments before deleting it", "SUBJECT_IN_USE", 409)
+    cursor.execute("DELETE FROM academic_subjects WHERE id = ? AND vendor_id = ?", (subject_id, vendor_id))
+
+
 def list_academic_access(conn, vendor_id, username, role):
     ensure_academic_access_tables(conn)
     cursor = conn.cursor()
@@ -353,11 +647,104 @@ def list_academic_access(conn, vendor_id, username, role):
         )
         timetable_cols = ["id", "class_id", "faculty_username", "subject_name", "weekday", "period_number", "start_time", "end_time", "room", "class_label"]
         timetable = [_dict(row, timetable_cols) for row in (cursor.fetchall() or [])]
-    return {"scopes": scopes, "branch_scopes": branch_scopes, "classes": classes, "faculty": faculty, "assignments": assignments, "timetable": timetable}
+    program_ids = {int(item["program_id"]) for item in classes if item.get("program_id") is not None}
+    ensure_default_academic_event_types(conn, vendor_id, program_ids, username)
+    event_types = []
+    calendar_events = []
+    if program_ids:
+        marks = ",".join("?" for _ in program_ids)
+        cursor.execute(
+            f"""SELECT t.id, t.program_id, t.name, t.category, t.attendance_mode,
+                       t.color, t.is_active, p.code AS program_code, p.name AS program_name
+                FROM academic_event_types t JOIN academic_programs p ON p.id = t.program_id AND p.vendor_id = t.vendor_id
+                WHERE t.vendor_id = ? AND t.program_id IN ({marks}) AND t.is_active = 1
+                ORDER BY p.code, t.category, t.name""",
+            (vendor_id, *sorted(program_ids)),
+        )
+        event_type_cols = ["id", "program_id", "name", "category", "attendance_mode", "color", "is_active", "program_code", "program_name"]
+        event_types = [_dict(row, event_type_cols) for row in (cursor.fetchall() or [])]
+        default_names = {item[0] for item in DEFAULT_ACADEMIC_EVENT_TYPES}
+        for item in event_types:
+            item["is_default"] = item.get("name") in default_names
+    if class_ids:
+        marks = ",".join("?" for _ in class_ids)
+        cursor.execute(
+            f"""SELECT e.id, e.class_id, e.event_type_id, e.event_date, e.period_number,
+                       e.start_time, e.end_time, e.subject_name, e.faculty_username,
+                       e.title, e.room, e.notes, t.name AS event_type_name,
+                       t.category, t.attendance_mode, t.color, c.label AS class_label
+                FROM academic_calendar_events e
+                JOIN academic_event_types t ON t.id = e.event_type_id AND t.vendor_id = e.vendor_id
+                JOIN classes c ON c.id = e.class_id AND c.vendor_id = e.vendor_id
+                WHERE e.vendor_id = ? AND e.class_id IN ({marks})
+                ORDER BY e.event_date DESC, COALESCE(e.period_number, 0), e.start_time""",
+            (vendor_id, *class_ids),
+        )
+        event_cols = ["id", "class_id", "event_type_id", "event_date", "period_number", "start_time", "end_time", "subject_name", "faculty_username", "title", "room", "notes", "event_type_name", "category", "attendance_mode", "color", "class_label"]
+        calendar_events = [_dict(row, event_cols) for row in (cursor.fetchall() or [])]
+        for item in calendar_events:
+            value = item.get("event_date")
+            if hasattr(value, "isoformat"):
+                item["event_date"] = value.isoformat()
+    subjects = []
+    scope_pairs = sorted({(int(item["academic_session_id"]), int(item["program_id"]), int(item["year_of_study"])) for item in classes if item.get("academic_session_id") is not None and item.get("program_id") is not None and item.get("year_of_study") is not None})
+    for session_id, program_id, year_of_study in scope_pairs:
+        cursor.execute(
+            """INSERT INTO academic_subjects (vendor_id, academic_session_id, program_id, year_of_study, name, created_by)
+               SELECT DISTINCT a.vendor_id, c.academic_session_id, c.program_id, c.year_of_study, a.subject_name, a.assigned_by
+               FROM faculty_academic_assignments a JOIN classes c ON c.id = a.class_id AND c.vendor_id = a.vendor_id
+               WHERE a.vendor_id = ? AND c.academic_session_id = ? AND c.program_id = ? AND c.year_of_study = ?
+               ON CONFLICT(vendor_id, academic_session_id, program_id, year_of_study, name) DO NOTHING""",
+            (vendor_id, session_id, program_id, year_of_study),
+        )
+        cursor.execute(
+            """SELECT s.id, s.academic_session_id, s.program_id, s.year_of_study, s.name, p.code AS program_code
+               FROM academic_subjects s JOIN academic_programs p ON p.id = s.program_id AND p.vendor_id = s.vendor_id
+               WHERE s.vendor_id = ? AND s.academic_session_id = ? AND s.program_id = ? AND s.year_of_study = ? AND s.is_active = 1
+               ORDER BY s.name""",
+            (vendor_id, session_id, program_id, year_of_study),
+        )
+        subject_cols = ["id", "academic_session_id", "program_id", "year_of_study", "name", "program_code"]
+        subjects.extend(_dict(row, subject_cols) for row in (cursor.fetchall() or []))
+    session_ids = sorted({int(item["academic_session_id"]) for item in classes if item.get("academic_session_id") is not None})
+    institution_holidays = []
+    if role in INSTITUTION_ADMIN_ROLES:
+        cursor.execute(
+            """SELECT h.id, h.academic_session_id, h.name, h.holiday_date, h.notes, s.code AS session_code
+               FROM academic_institution_holidays h
+               JOIN academic_sessions s ON s.id = h.academic_session_id AND s.vendor_id = h.vendor_id
+               WHERE h.vendor_id = ? ORDER BY h.holiday_date DESC, h.name""",
+            (vendor_id,),
+        )
+    elif session_ids:
+        marks = ",".join("?" for _ in session_ids)
+        cursor.execute(
+            f"""SELECT h.id, h.academic_session_id, h.name, h.holiday_date, h.notes, s.code AS session_code
+                FROM academic_institution_holidays h
+                JOIN academic_sessions s ON s.id = h.academic_session_id AND s.vendor_id = h.vendor_id
+                WHERE h.vendor_id = ? AND h.academic_session_id IN ({marks})
+                ORDER BY h.holiday_date DESC, h.name""",
+            (vendor_id, *session_ids),
+        )
+    if role in INSTITUTION_ADMIN_ROLES or session_ids:
+        holiday_cols = ["id", "academic_session_id", "name", "holiday_date", "notes", "session_code"]
+        institution_holidays = [_dict(row, holiday_cols) for row in (cursor.fetchall() or [])]
+        for item in institution_holidays:
+            if hasattr(item.get("holiday_date"), "isoformat"):
+                item["holiday_date"] = item["holiday_date"].isoformat()
+    conn.commit()
+    return {
+        "scopes": scopes, "branch_scopes": branch_scopes, "classes": classes,
+        "faculty": faculty, "assignments": assignments, "timetable": timetable,
+        "event_types": event_types, "calendar_events": calendar_events,
+        "subjects": subjects, "institution_holidays": institution_holidays,
+    }
 
 
 def assign_faculty(conn, vendor_id, actor, actor_role, payload):
     ensure_academic_access_tables(conn)
+    if actor_role != "branch_admin":
+        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
     email = str(payload.get("faculty_username") or "").strip().lower()
     subject = " ".join(str(payload.get("subject_name") or "").strip().split())
     try:
@@ -373,14 +760,20 @@ def assign_faculty(conn, vendor_id, actor, actor_role, payload):
     )
     if not cursor.fetchone():
         raise AcademicLifecycleError("Registered faculty account not found", "FACULTY_NOT_FOUND", 404)
-    cursor.execute("SELECT mapped_subjects FROM classes WHERE id = ? AND vendor_id = ?", (class_id, vendor_id))
+    cursor.execute("SELECT mapped_subjects, academic_session_id, program_id, year_of_study FROM classes WHERE id = ? AND vendor_id = ?", (class_id, vendor_id))
     class_row = cursor.fetchone()
     if not class_row:
         raise AcademicLifecycleError("Class not found", "CLASS_NOT_FOUND", 404)
-    if actor_role == "year_admin" and not class_in_year_admin_scope(conn, vendor_id, actor, class_id):
-        raise AcademicLifecycleError("This class is outside your assigned year", "FORBIDDEN", 403)
-    if actor_role == "branch_admin" and not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
+    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
         raise AcademicLifecycleError("This class is outside your assigned branch", "FORBIDDEN", 403)
+    cursor.execute(
+        """SELECT 1 FROM academic_subjects
+           WHERE vendor_id = ? AND academic_session_id = ? AND program_id = ? AND year_of_study = ?
+             AND LOWER(name) = LOWER(?) AND is_active = 1 LIMIT 1""",
+        (vendor_id, class_row[1], class_row[2], class_row[3], subject),
+    )
+    if not cursor.fetchone():
+        raise AcademicLifecycleError("Create this subject for the selected branch and year before assigning faculty", "SUBJECT_NOT_FOUND", 404)
     cursor.execute(
         """INSERT INTO faculty_academic_assignments
            (vendor_id, faculty_username, class_id, subject_name, assigned_by)
@@ -408,6 +801,12 @@ def sync_class_faculty_assignments(conn, vendor_id, class_id, mapped_subjects, a
     cursor.execute("SELECT 1 FROM classes WHERE id = ? AND vendor_id = ?", (class_id, vendor_id))
     if not cursor.fetchone():
         raise AcademicLifecycleError("Class not found", "CLASS_NOT_FOUND", 404)
+    cursor.execute("SELECT 1 FROM academic_calendar_events WHERE vendor_id = ? AND class_id = ? LIMIT 1", (vendor_id, class_id))
+    if cursor.fetchone():
+        raise AcademicLifecycleError(
+            "Delete this class's scheduled calendar events before replacing its faculty mappings",
+            "FACULTY_ASSIGNMENT_IN_USE", 409,
+        )
     cursor.execute("DELETE FROM academic_timetable_entries WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
     cursor.execute("DELETE FROM faculty_academic_assignments WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
     seen = set()
@@ -436,6 +835,8 @@ def sync_class_faculty_assignments(conn, vendor_id, class_id, mapped_subjects, a
 
 def remove_faculty_assignment(conn, vendor_id, actor, actor_role, assignment_id):
     ensure_academic_access_tables(conn)
+    if actor_role != "branch_admin":
+        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
     cursor = conn.cursor()
     cursor.execute(
         "SELECT faculty_username, class_id, subject_name FROM faculty_academic_assignments WHERE id = ? AND vendor_id = ?",
@@ -445,10 +846,19 @@ def remove_faculty_assignment(conn, vendor_id, actor, actor_role, assignment_id)
     if not row:
         raise AcademicLifecycleError("Faculty assignment not found", "ASSIGNMENT_NOT_FOUND", 404)
     faculty, class_id, subject = row[0], int(row[1]), row[2]
-    if actor_role == "year_admin" and not class_in_year_admin_scope(conn, vendor_id, actor, class_id):
-        raise AcademicLifecycleError("This class is outside your assigned year", "FORBIDDEN", 403)
-    if actor_role == "branch_admin" and not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
+    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
         raise AcademicLifecycleError("This class is outside your assigned branch", "FORBIDDEN", 403)
+    cursor.execute(
+        """SELECT 1 FROM academic_calendar_events
+           WHERE vendor_id = ? AND class_id = ? AND LOWER(faculty_username) = LOWER(?)
+             AND LOWER(subject_name) = LOWER(?) LIMIT 1""",
+        (vendor_id, class_id, faculty, subject),
+    )
+    if cursor.fetchone():
+        raise AcademicLifecycleError(
+            "Delete this faculty member's scheduled calendar events before removing the assignment",
+            "FACULTY_ASSIGNMENT_IN_USE", 409,
+        )
     cursor.execute(
         """DELETE FROM academic_timetable_entries
            WHERE vendor_id = ? AND class_id = ? AND LOWER(faculty_username) = LOWER(?)
@@ -471,6 +881,8 @@ def remove_faculty_assignment(conn, vendor_id, actor, actor_role, assignment_id)
 
 
 def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
+    if actor_role != "branch_admin":
+        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
     try:
         class_id = int(payload.get("class_id"))
         weekday = int(payload.get("weekday"))
@@ -479,10 +891,8 @@ def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
         raise AcademicLifecycleError("Class, weekday and period number are required") from exc
     if weekday < 1 or weekday > 7 or period_number < 1 or period_number > 20:
         raise AcademicLifecycleError("Weekday must be 1-7 and period must be 1-20")
-    if actor_role == "branch_admin" and not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
+    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
         raise AcademicLifecycleError("This class is outside your assigned branch", "FORBIDDEN", 403)
-    if actor_role == "year_admin" and not class_in_year_admin_scope(conn, vendor_id, actor, class_id):
-        raise AcademicLifecycleError("This class is outside your assigned year", "FORBIDDEN", 403)
     faculty = str(payload.get("faculty_username") or "").strip().lower()
     subject = " ".join(str(payload.get("subject_name") or "").strip().split())[:150]
     start_time = str(payload.get("start_time") or "").strip()[:8] or None
@@ -536,6 +946,8 @@ def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
 
 
 def delete_timetable_entry(conn, vendor_id, actor, actor_role, entry_id):
+    if actor_role != "branch_admin":
+        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
     cursor = conn.cursor()
     cursor.execute(
         "SELECT class_id FROM academic_timetable_entries WHERE id = ? AND vendor_id = ?",
@@ -545,8 +957,252 @@ def delete_timetable_entry(conn, vendor_id, actor, actor_role, entry_id):
     if not row:
         raise AcademicLifecycleError("Timetable entry not found", "TIMETABLE_NOT_FOUND", 404)
     class_id = int(row[0])
-    if actor_role == "branch_admin" and not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
+    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
         raise AcademicLifecycleError("This class is outside your assigned branch", "FORBIDDEN", 403)
-    if actor_role == "year_admin" and not class_in_year_admin_scope(conn, vendor_id, actor, class_id):
-        raise AcademicLifecycleError("This class is outside your assigned year", "FORBIDDEN", 403)
     cursor.execute("DELETE FROM academic_timetable_entries WHERE id = ? AND vendor_id = ?", (entry_id, vendor_id))
+
+
+def save_academic_calendar_event(conn, vendor_id, actor, actor_role, payload):
+    ensure_academic_access_tables(conn)
+    if actor_role != "branch_admin":
+        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if not isinstance(payload, dict):
+        raise AcademicLifecycleError("Academic calendar event payload must be an object")
+    try:
+        class_id = int(payload.get("class_id"))
+        event_type_id = int(payload.get("event_type_id"))
+    except (TypeError, ValueError) as exc:
+        raise AcademicLifecycleError("Class and event type are required") from exc
+    if not _class_in_actor_scope(conn, vendor_id, actor, actor_role, class_id):
+        raise AcademicLifecycleError("This class is outside your academic scope", "FORBIDDEN", 403)
+    raw_date = str(payload.get("event_date") or "").strip()
+    try:
+        event_date = date.fromisoformat(raw_date)
+    except ValueError as exc:
+        raise AcademicLifecycleError("A valid event date is required") from exc
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT t.category, t.attendance_mode, t.program_id, t.name, c.program_id,
+                  s.start_date, s.end_date
+           FROM academic_event_types t JOIN classes c ON c.id = ? AND c.vendor_id = t.vendor_id
+           JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
+           WHERE t.id = ? AND t.vendor_id = ? AND t.is_active = 1""",
+        (class_id, event_type_id, vendor_id),
+    )
+    type_row = cursor.fetchone()
+    if not type_row:
+        raise AcademicLifecycleError("Event type not found", "EVENT_TYPE_NOT_FOUND", 404)
+    category, attendance_mode = str(type_row[0]), str(type_row[1])
+    if int(type_row[2]) != int(type_row[4]):
+        raise AcademicLifecycleError("The event type belongs to a different branch", "EVENT_TYPE_SCOPE_MISMATCH", 409)
+    session_start = date.fromisoformat(str(type_row[5])[:10])
+    session_end = date.fromisoformat(str(type_row[6])[:10])
+    if event_date < session_start or event_date > session_end:
+        raise AcademicLifecycleError("Event date must be inside the class academic session", "EVENT_DATE_OUTSIDE_SESSION", 409)
+    period_raw = payload.get("period_number")
+    period_number = None
+    if period_raw not in (None, ""):
+        try:
+            period_number = int(period_raw)
+        except (TypeError, ValueError) as exc:
+            raise AcademicLifecycleError("Period number must be between 1 and 20") from exc
+        if period_number < 1 or period_number > 20:
+            raise AcademicLifecycleError("Period number must be between 1 and 20")
+    if category in {"LECTURE", "EXAM"} and period_number is None:
+        raise AcademicLifecycleError("A period is required for lectures and exams")
+    subject = " ".join(str(payload.get("subject_name") or "").strip().split())[:150] or None
+    faculty = str(payload.get("faculty_username") or "").strip().lower() or None
+    if attendance_mode != "DISABLED":
+        if not subject or not faculty:
+            raise AcademicLifecycleError("An assigned faculty member and subject are required when attendance is enabled")
+        cursor.execute(
+            """SELECT 1 FROM faculty_academic_assignments
+               WHERE vendor_id = ? AND class_id = ? AND LOWER(faculty_username) = LOWER(?)
+                 AND LOWER(subject_name) = LOWER(?)""",
+            (vendor_id, class_id, faculty, subject),
+        )
+        if not cursor.fetchone():
+            raise AcademicLifecycleError("Assign this faculty member to the class and subject first", "FACULTY_ASSIGNMENT_REQUIRED", 409)
+    else:
+        subject = None
+        faculty = None
+    start_time = str(payload.get("start_time") or "").strip()[:8] or None
+    end_time = str(payload.get("end_time") or "").strip()[:8] or None
+    try:
+        parsed_start = time.fromisoformat(start_time) if start_time else None
+        parsed_end = time.fromisoformat(end_time) if end_time else None
+    except ValueError as exc:
+        raise AcademicLifecycleError("Start and end time must be valid times") from exc
+    if category in {"LECTURE", "EXAM"} and (not start_time or not end_time):
+        raise AcademicLifecycleError("Start and end time are required for lectures and exams")
+    if parsed_start and parsed_end and parsed_start >= parsed_end:
+        raise AcademicLifecycleError("End time must be after start time")
+    title = " ".join(str(payload.get("title") or type_row[3]).strip().split())[:150]
+    room = " ".join(str(payload.get("room") or "").strip().split())[:80] or None
+    notes = str(payload.get("notes") or "").strip()[:500] or None
+    entry_id = payload.get("id")
+    parsed_id = int(entry_id) if str(entry_id or "").isdigit() else None
+    cursor.execute(
+        """SELECT 1 FROM academic_calendar_events
+           WHERE vendor_id = ? AND class_id = ? AND event_date = ?
+             AND (? IS NULL OR period_number IS NULL OR period_number = ?)
+             AND (? IS NULL OR id <> ?) LIMIT 1""",
+        (vendor_id, class_id, event_date.isoformat(), period_number, period_number, parsed_id, parsed_id),
+    )
+    if cursor.fetchone():
+        raise AcademicLifecycleError("This class already has an event for the selected date and period", "ACADEMIC_EVENT_CONFLICT", 409)
+    if entry_id not in (None, ""):
+        if parsed_id is None:
+            raise AcademicLifecycleError("Invalid academic calendar event")
+        cursor.execute(
+            """UPDATE academic_calendar_events SET event_type_id = ?, event_date = ?,
+                      period_number = ?, start_time = ?, end_time = ?, subject_name = ?,
+                      faculty_username = ?, title = ?, room = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND vendor_id = ? AND class_id = ?""",
+            (event_type_id, event_date.isoformat(), period_number, start_time, end_time,
+             subject, faculty, title, room, notes, parsed_id, vendor_id, class_id),
+        )
+        if cursor.rowcount != 1:
+            raise AcademicLifecycleError("Academic calendar event not found", "ACADEMIC_EVENT_NOT_FOUND", 404)
+        return parsed_id
+    try:
+        cursor.execute(
+            """INSERT INTO academic_calendar_events
+               (vendor_id, class_id, event_type_id, event_date, period_number,
+                start_time, end_time, subject_name, faculty_username, title, room, notes, created_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (vendor_id, class_id, event_type_id, event_date.isoformat(), period_number,
+             start_time, end_time, subject, faculty, title, room, notes, actor),
+        )
+    except Exception as exc:
+        if "unique" in str(exc).lower() or "duplicate" in str(exc).lower():
+            raise AcademicLifecycleError("This class already has an event for the selected date and period", "ACADEMIC_EVENT_CONFLICT", 409) from exc
+        raise
+    return cursor.lastrowid
+
+
+def delete_academic_calendar_event(conn, vendor_id, actor, actor_role, event_id):
+    if actor_role != "branch_admin":
+        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    cursor = conn.cursor()
+    cursor.execute("SELECT class_id FROM academic_calendar_events WHERE id = ? AND vendor_id = ?", (event_id, vendor_id))
+    row = cursor.fetchone()
+    if not row:
+        raise AcademicLifecycleError("Academic calendar event not found", "ACADEMIC_EVENT_NOT_FOUND", 404)
+    if not _class_in_actor_scope(conn, vendor_id, actor, actor_role, int(row[0])):
+        raise AcademicLifecycleError("This event is outside your academic scope", "FORBIDDEN", 403)
+    cursor.execute("SELECT 1 FROM lectures WHERE vendor_id = ? AND academic_calendar_event_id = ? LIMIT 1", (vendor_id, event_id))
+    if cursor.fetchone():
+        raise AcademicLifecycleError("Attendance already exists for this scheduled event", "ACADEMIC_EVENT_IN_USE", 409)
+    cursor.execute("DELETE FROM academic_calendar_events WHERE id = ? AND vendor_id = ?", (event_id, vendor_id))
+
+
+def list_resolved_academic_schedule(conn, vendor_id, username, role, schedule_date, class_id=None):
+    ensure_academic_access_tables(conn)
+    try:
+        resolved_date = date.fromisoformat(str(schedule_date)[:10])
+    except ValueError as exc:
+        raise AcademicLifecycleError("A valid schedule date is required") from exc
+    cursor = conn.cursor()
+    if class_id in (None, ""):
+        raise AcademicLifecycleError("A class is required to view the resolved schedule")
+    params = [vendor_id, resolved_date.isoformat()]
+    class_filter = ""
+    if class_id not in (None, ""):
+        try:
+            class_id = int(class_id)
+        except (TypeError, ValueError) as exc:
+            raise AcademicLifecycleError("Invalid class") from exc
+        if not _class_in_actor_scope(conn, vendor_id, username, role, class_id) and role != "faculty":
+            raise AcademicLifecycleError("This class is outside your academic scope", "FORBIDDEN", 403)
+        if role == "faculty":
+            cursor.execute(
+                """SELECT 1 FROM faculty_academic_assignments
+                   WHERE vendor_id = ? AND class_id = ? AND LOWER(faculty_username) = LOWER(?) LIMIT 1""",
+                (vendor_id, class_id, username),
+            )
+            if not cursor.fetchone():
+                raise AcademicLifecycleError("This class is outside your faculty assignment", "FORBIDDEN", 403)
+        cursor.execute(
+            """SELECT h.id, h.name, h.notes, c.label, c.class_year, c.division, c.branch
+               FROM classes c JOIN academic_institution_holidays h
+                 ON h.vendor_id = c.vendor_id AND h.academic_session_id = c.academic_session_id
+               WHERE c.id = ? AND c.vendor_id = ? AND h.holiday_date = ? LIMIT 1""",
+            (class_id, vendor_id, resolved_date.isoformat()),
+        )
+        holiday = cursor.fetchone()
+        if holiday:
+            holiday_columns = ["id", "title", "notes", "class_label", "class_year", "division", "branch"]
+            item = _dict(holiday, holiday_columns)
+            return [{
+                **item, "class_id": class_id, "event_date": resolved_date.isoformat(),
+                "period_number": None, "start_time": None, "end_time": None,
+                "subject_name": None, "faculty_username": None, "room": None,
+                "source": "INSTITUTION_HOLIDAY", "event_type_name": "College Holiday",
+                "category": "HOLIDAY", "attendance_mode": "DISABLED", "color": "#dc2626",
+            }]
+        class_filter = " AND e.class_id = ?"
+        params.append(class_id)
+    faculty_filter = ""
+    if role == "faculty":
+        faculty_filter = """ AND (
+            LOWER(e.faculty_username) = LOWER(?) OR
+            (t.attendance_mode = 'DISABLED' AND EXISTS (
+                SELECT 1 FROM faculty_academic_assignments faa
+                WHERE faa.vendor_id = e.vendor_id AND faa.class_id = e.class_id
+                  AND LOWER(faa.faculty_username) = LOWER(?)
+            )))"""
+        params.append(username)
+        params.append(username)
+    cursor.execute(
+        """SELECT e.id, e.class_id, e.event_date, e.period_number, e.start_time, e.end_time,
+                  e.subject_name, e.faculty_username, e.title, e.room, e.notes,
+                  t.name AS event_type_name, t.category, t.attendance_mode, t.color,
+                  c.label AS class_label, c.class_year, c.division, c.branch
+           FROM academic_calendar_events e
+           JOIN academic_event_types t ON t.id = e.event_type_id AND t.vendor_id = e.vendor_id
+           JOIN classes c ON c.id = e.class_id AND c.vendor_id = e.vendor_id
+           WHERE e.vendor_id = ? AND e.event_date = ?""" + class_filter + faculty_filter +
+        " ORDER BY COALESCE(e.period_number, 0), e.start_time, e.id",
+        tuple(params),
+    )
+    columns = ["id", "class_id", "event_date", "period_number", "start_time", "end_time", "subject_name", "faculty_username", "title", "room", "notes", "event_type_name", "category", "attendance_mode", "color", "class_label", "class_year", "division", "branch"]
+    calendar = [{**_dict(row, columns), "source": "CALENDAR"} for row in (cursor.fetchall() or [])]
+    for item in calendar:
+        value = item.get("event_date")
+        if hasattr(value, "isoformat"):
+            item["event_date"] = value.isoformat()
+    all_day_class_ids = {int(item["class_id"]) for item in calendar if item["period_number"] is None}
+    overridden = {(int(item["class_id"]), int(item["period_number"])) for item in calendar if item["period_number"] is not None}
+
+    timetable_params = [vendor_id, resolved_date.isoweekday()]
+    timetable_class_filter = ""
+    if class_id is not None:
+        timetable_class_filter = " AND t.class_id = ?"
+        timetable_params.append(class_id)
+    timetable_faculty_filter = ""
+    if role == "faculty":
+        timetable_faculty_filter = " AND LOWER(t.faculty_username) = LOWER(?)"
+        timetable_params.append(username)
+    cursor.execute(
+        """SELECT t.id, t.class_id, t.period_number, t.start_time, t.end_time,
+                  t.subject_name, t.faculty_username, t.room, c.label AS class_label,
+                  c.class_year, c.division, c.branch
+           FROM academic_timetable_entries t JOIN classes c ON c.id = t.class_id AND c.vendor_id = t.vendor_id
+           WHERE t.vendor_id = ? AND t.weekday = ?""" + timetable_class_filter + timetable_faculty_filter +
+        " ORDER BY t.period_number, t.start_time, t.id",
+        tuple(timetable_params),
+    )
+    timetable_columns = ["id", "class_id", "period_number", "start_time", "end_time", "subject_name", "faculty_username", "room", "class_label", "class_year", "division", "branch"]
+    timetable = []
+    for row in cursor.fetchall() or []:
+        item = _dict(row, timetable_columns)
+        key = (int(item["class_id"]), int(item["period_number"]))
+        if int(item["class_id"]) in all_day_class_ids or key in overridden:
+            continue
+        timetable.append({
+            **item, "source": "TIMETABLE", "event_date": resolved_date.isoformat(),
+            "title": item["subject_name"], "event_type_name": "Regular Lecture",
+            "category": "LECTURE", "attendance_mode": "REQUIRED", "color": "#2563eb", "notes": None,
+        })
+    return calendar + timetable

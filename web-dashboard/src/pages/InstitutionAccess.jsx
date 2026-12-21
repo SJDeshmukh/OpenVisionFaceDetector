@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { GraduationCap, Plus, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
+import { CalendarDays, GraduationCap, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -12,14 +12,13 @@ export default function InstitutionAccess() {
   const { user } = useAuth();
   const isInstitutionAdmin = adminRoles.has(user?.role);
   const isYearAdmin = user?.role === 'year_admin';
-  const [data, setData] = useState({ scopes: [], branch_scopes: [], classes: [], faculty: [], assignments: [], timetable: [] });
+  const [data, setData] = useState({ scopes: [], branch_scopes: [], classes: [], faculty: [], assignments: [], timetable: [], institution_holidays: [] });
   const [config, setConfig] = useState({ sessions: [], programs: [] });
   const [yearAdmin, setYearAdmin] = useState({ username: '', password: '', scopes: [{ ...emptyScope }] });
   const [editingUsername, setEditingUsername] = useState('');
   const [branchAdmin, setBranchAdmin] = useState({ username: '', password: '', scopes: [{ ...emptyBranchScope }] });
   const [editingBranchUsername, setEditingBranchUsername] = useState('');
-  const [facultyLogin, setFacultyLogin] = useState({ username: '', password: '' });
-  const [assignment, setAssignment] = useState({ faculty_username: '', class_id: '', subject_name: '' });
+  const [holiday, setHoliday] = useState({ academic_session_id: '', name: '', holiday_date: '', notes: '' });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
 
@@ -30,6 +29,7 @@ export default function InstitutionAccess() {
     setData({
       scopes: access.data?.scopes || [], branch_scopes: access.data?.branch_scopes || [], classes: access.data?.classes || [],
       faculty: access.data?.faculty || [], assignments: access.data?.assignments || [], timetable: access.data?.timetable || [],
+      institution_holidays: access.data?.institution_holidays || [],
     });
     if (academic) setConfig({ sessions: academic.data?.sessions || [], programs: academic.data?.programs || [] });
   };
@@ -104,32 +104,21 @@ export default function InstitutionAccess() {
     finally { setBusy(false); }
   };
 
-  const createFaculty = async e => {
+  const saveHoliday = async e => {
     e.preventDefault(); setBusy(true); setMessage('');
     try {
-      await axios.post(`${API_URL}/auth/register`, { ...facultyLogin, role: 'faculty' });
-      setFacultyLogin({ username: '', password: '' });
-      setMessage('Faculty login created. You can now assign subjects.');
+      await axios.post(`${API_URL}/academic/institution-holidays`, { ...holiday, academic_session_id: Number(holiday.academic_session_id) });
+      setHoliday({ academic_session_id: '', name: '', holiday_date: '', notes: '' });
+      setMessage('College holiday saved and applied across every branch and year timetable in the session.');
       await load();
-    } catch (e) { setMessage(e.response?.data?.error || 'Unable to create faculty login.'); }
+    } catch (e) { setMessage(e.response?.data?.error || 'Unable to save college holiday.'); }
     finally { setBusy(false); }
   };
 
-  const assign = async e => {
-    e.preventDefault(); setBusy(true); setMessage('');
-    try {
-      await axios.post(`${API_URL}/academic/faculty-assignments`, { ...assignment, class_id: Number(assignment.class_id) });
-      setAssignment({ faculty_username: '', class_id: '', subject_name: '' });
-      setMessage('Faculty assigned to the class and subject.');
-      await load();
-    } catch (e) { setMessage(e.response?.data?.error || 'Unable to assign faculty.'); }
-    finally { setBusy(false); }
-  };
-
-  const removeAssignment = async id => {
-    if (!window.confirm('Remove this faculty subject assignment?')) return;
-    try { await axios.delete(`${API_URL}/academic/faculty-assignments/${id}`); await load(); }
-    catch (e) { setMessage(e.response?.data?.error || 'Unable to remove assignment.'); }
+  const removeHoliday = async id => {
+    if (!window.confirm('Delete this college-wide holiday?')) return;
+    try { await axios.delete(`${API_URL}/academic/institution-holidays/${id}`); await load(); }
+    catch (e) { setMessage(e.response?.data?.error || 'Unable to delete holiday.'); }
   };
 
   const removeYearAdmin = async username => {
@@ -215,11 +204,14 @@ export default function InstitutionAccess() {
         <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => setBranchAdmin(v => ({ ...v, scopes: [...v.scopes, { ...emptyBranchScope }] }))} className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm"><Plus size={15}/>Add branch</button><button disabled={busy} className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white">{editingBranchUsername ? 'Save scopes' : 'Create Branch Admin'}</button>{editingBranchUsername && <button type="button" onClick={() => { setEditingBranchUsername(''); setBranchAdmin({ username: '', password: '', scopes: [{ ...emptyBranchScope }] }); }} className="rounded-lg border px-4 py-2 text-sm">Cancel</button>}</div>
       </form>
 
-      <form onSubmit={createFaculty} className={card}>
-        <div className="mb-4 flex items-center gap-2"><UserPlus className="text-emerald-600" size={20}/><h2 className="font-bold text-slate-800">Register Faculty Login</h2></div>
-        <label className="block text-xs font-medium text-slate-600">Faculty email<input required type="email" className={input} value={facultyLogin.username} onChange={e => setFacultyLogin(v => ({ ...v, username: e.target.value }))}/></label>
-        <label className="mt-3 block text-xs font-medium text-slate-600">Temporary password<input required minLength={8} maxLength={128} type="password" className={input} value={facultyLogin.password} onChange={e => setFacultyLogin(v => ({ ...v, password: e.target.value }))}/></label>
-        <button disabled={busy} className="mt-4 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Create Faculty</button>
+      <form onSubmit={saveHoliday} className={card}>
+        <div className="mb-4 flex items-center gap-2"><CalendarDays className="text-red-600" size={20}/><h2 className="font-bold text-slate-800">College-wide holidays</h2></div>
+        <p className="mb-3 text-xs text-slate-500">A holiday configured here overrides every branch, year, class timetable and disables attendance for that date.</p>
+        <select required className={input} value={holiday.academic_session_id} onChange={e => setHoliday(v => ({ ...v, academic_session_id: e.target.value }))}><option value="">Academic session</option>{config.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select>
+        <input required maxLength={150} className={input} placeholder="Holiday name" value={holiday.name} onChange={e => setHoliday(v => ({ ...v, name: e.target.value }))}/>
+        <input required type="date" className={input} value={holiday.holiday_date} onChange={e => setHoliday(v => ({ ...v, holiday_date: e.target.value }))}/>
+        <input maxLength={500} className={input} placeholder="Notes (optional)" value={holiday.notes} onChange={e => setHoliday(v => ({ ...v, notes: e.target.value }))}/>
+        <button disabled={busy} className="mt-4 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Save college holiday</button>
       </form>
     </div>}
 
@@ -234,14 +226,8 @@ export default function InstitutionAccess() {
     </section>}
 
     {isInstitutionAdmin && <section className={card}>
-      <div className="mb-4 flex items-center gap-2"><Users size={20} className="text-violet-600"/><h2 className="font-bold text-slate-800">Faculty class and subject assignment</h2></div>
-      <form onSubmit={assign} className="grid gap-3 md:grid-cols-[1fr_1fr_1fr_auto]">
-        <select required className={input} value={assignment.faculty_username} onChange={e => setAssignment(v => ({ ...v, faculty_username: e.target.value }))}><option value="">Select faculty</option>{data.faculty.map(f => <option key={f.username} value={f.username}>{f.name ? `${f.name} — ` : ''}{f.username}</option>)}</select>
-        <select required className={input} value={assignment.class_id} onChange={e => setAssignment(v => ({ ...v, class_id: e.target.value }))}><option value="">Select class</option>{data.classes.map(c => <option key={c.id} value={c.id}>{c.session_code ? `${c.session_code} · ` : ''}{c.program_code ? `${c.program_code} · ` : ''}{c.year_of_study ? `Year ${c.year_of_study} · ` : ''}{c.label || `${c.class_year || ''} ${c.division || ''}`}</option>)}</select>
-        <input required maxLength={150} className={input} placeholder="Subject, e.g. Data Structures" value={assignment.subject_name} onChange={e => setAssignment(v => ({ ...v, subject_name: e.target.value }))}/>
-        <button disabled={busy} className="mt-1 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Assign</button>
-      </form>
-      <div className="mt-5 divide-y rounded-lg border">{data.assignments.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments yet.</p> : data.assignments.map(a => <div key={a.id} className="flex items-center justify-between gap-3 p-3 text-sm"><div><strong className="text-slate-800">{a.subject_name}</strong><p className="text-xs text-slate-500">{a.faculty_username} · {a.class_label || `${a.class_year || ''} ${a.division || ''}`}</p></div><button onClick={() => removeAssignment(a.id)} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
+      <div className="mb-4 flex items-center gap-2"><CalendarDays size={20} className="text-red-600"/><h2 className="font-bold text-slate-800">Configured college holidays</h2></div>
+      <div className="divide-y rounded-lg border">{data.institution_holidays.length === 0 ? <p className="p-4 text-sm text-slate-500">No college-wide holidays configured.</p> : data.institution_holidays.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3 text-sm"><div><strong className="text-slate-800">{String(item.holiday_date).slice(0, 10)} · {item.name}</strong><p className="text-xs text-slate-500">{item.session_code}{item.notes ? ` · ${item.notes}` : ''}</p></div><button type="button" onClick={() => removeHoliday(item.id)} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
     </section>}
   </div>;
 }

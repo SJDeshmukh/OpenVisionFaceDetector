@@ -13,7 +13,7 @@ import uuid as _uuid
 import threading as _threading
 import time as _time
 from flask import Blueprint, request, jsonify, g, current_app
-from datetime import datetime
+from datetime import date, datetime
 from services.auth_service import authenticate_vendor_access, require_auth, verify_token, extract_token
 from db_factory import get_db_connection, set_row_factory
 from utils import cache_delete_vendor_prefix, require_feature, vendor_has_feature
@@ -30,6 +30,7 @@ from services.attendance_ingestion_service import (
     LegacyAttendanceEvent,
 )
 from domain.attendance import AttendanceEventSource
+from services.academic_access_service import ensure_academic_access_tables
 
 logger = logging.getLogger(__name__)
 bulk_attendance_bp = Blueprint('bulk_attendance', __name__)
@@ -416,10 +417,12 @@ def create_lecture():
 
     today = datetime.utcnow().strftime('%Y-%m-%d')
     conn  = get_db_connection()
+    ensure_academic_access_tables(conn)
     c     = conn.cursor()
     class_year = data.get('class_year', '') or ''
     division = data.get('division', '') or ''
     branch = data.get('branch', '') or ''
+    class_id = None
     if is_school_hostel(vendor_vertical(c, vendor_id)):
         if not any((class_year, division, branch)):
             conn.close()
@@ -431,27 +434,150 @@ def create_lecture():
                AND LOWER(TRIM(COALESCE(branch, ''))) = LOWER(TRIM(?)) LIMIT 1""",
             (vendor_id, class_year, division, branch),
         )
-        if not c.fetchone():
+        class_row = c.fetchone()
+        if not class_row:
             conn.close()
             return jsonify({"error": "Select a valid configured class"}), 400
+        class_id = int(class_row[0])
+    elif any((class_year, division, branch)):
+        c.execute(
+            """SELECT id FROM classes WHERE vendor_id = ?
+               AND LOWER(TRIM(COALESCE(class_year, ''))) = LOWER(TRIM(?))
+               AND LOWER(TRIM(COALESCE(division, ''))) = LOWER(TRIM(?))
+               AND LOWER(TRIM(COALESCE(branch, ''))) = LOWER(TRIM(?)) LIMIT 1""",
+            (vendor_id, class_year, division, branch),
+        )
+        class_row = c.fetchone()
+        class_id = int(class_row[0]) if class_row else None
+    lecture_date = str(data.get('lecture_date') or today)[:10]
+    try:
+        parsed_lecture_date = date.fromisoformat(lecture_date)
+    except ValueError:
+        conn.close()
+        return jsonify({"error": "A valid lecture date is required"}), 400
+    schedule_source = str(data.get("schedule_source") or "").strip().upper()
+    schedule_id = data.get("schedule_id")
+    calendar_event_id = None
+    timetable_entry_id = None
+    if class_id is not None:
+        c.execute(
+            """SELECT h.name FROM classes c
+               JOIN academic_institution_holidays h
+                 ON h.vendor_id = c.vendor_id AND h.academic_session_id = c.academic_session_id
+               WHERE c.id = ? AND c.vendor_id = ? AND h.holiday_date = ? LIMIT 1""",
+            (class_id, vendor_id, lecture_date),
+        )
+        institution_holiday = c.fetchone()
+        if institution_holiday:
+            conn.close()
+            return jsonify({"error": f"Attendance is disabled today: {institution_holiday[0]}"}), 409
+        c.execute(
+            """SELECT e.title FROM academic_calendar_events e
+               JOIN academic_event_types t ON t.id = e.event_type_id AND t.vendor_id = e.vendor_id
+               WHERE e.vendor_id = ? AND e.class_id = ? AND e.event_date = ?
+                 AND e.period_number IS NULL AND t.attendance_mode = 'DISABLED' LIMIT 1""",
+            (vendor_id, class_id, lecture_date),
+        )
+        blocked_event = c.fetchone()
+        if blocked_event:
+            conn.close()
+            return jsonify({"error": f"Attendance is disabled today: {blocked_event[0]}"}), 409
+    if g.user_role == "faculty" and not schedule_source and class_id is not None:
+        c.execute(
+            """SELECT 1 FROM academic_calendar_events e
+               JOIN academic_event_types t ON t.id = e.event_type_id AND t.vendor_id = e.vendor_id
+               WHERE e.vendor_id = ? AND e.class_id = ? AND e.event_date = ?
+                 AND t.attendance_mode <> 'DISABLED' AND LOWER(e.faculty_username) = LOWER(?)
+               UNION ALL
+               SELECT 1 FROM academic_timetable_entries tt
+               WHERE tt.vendor_id = ? AND tt.class_id = ? AND tt.weekday = ?
+                 AND LOWER(tt.faculty_username) = LOWER(?) LIMIT 1""",
+            (vendor_id, class_id, lecture_date, g.username,
+             vendor_id, class_id, parsed_lecture_date.isoweekday(), g.username),
+        )
+        if c.fetchone():
+            conn.close()
+            return jsonify({"error": "Select one of today's configured timetable or exam periods"}), 409
+    if schedule_source in {"CALENDAR", "TIMETABLE"}:
+        try:
+            schedule_id = int(schedule_id)
+        except (TypeError, ValueError):
+            conn.close()
+            return jsonify({"error": "Invalid scheduled period"}), 400
+        if schedule_source == "CALENDAR":
+            c.execute(
+                """SELECT e.id, e.class_id, e.event_date, e.subject_name, e.faculty_username,
+                          e.start_time, t.attendance_mode
+                   FROM academic_calendar_events e
+                   JOIN academic_event_types t ON t.id = e.event_type_id AND t.vendor_id = e.vendor_id
+                   WHERE e.id = ? AND e.vendor_id = ?""",
+                (schedule_id, vendor_id),
+            )
+            scheduled = c.fetchone()
+            if not scheduled or int(scheduled[1]) != int(class_id or 0) or str(scheduled[2])[:10] != lecture_date:
+                conn.close()
+                return jsonify({"error": "The selected calendar event does not match this class and date"}), 409
+            if str(scheduled[6]).upper() == "DISABLED":
+                conn.close()
+                return jsonify({"error": "Attendance is disabled for this academic calendar event"}), 409
+            subject = str(scheduled[3] or "").strip()
+            data["teacher"] = scheduled[4] or data.get("teacher", "")
+            data["start_time"] = scheduled[5] or data.get("start_time", "")
+            calendar_event_id = schedule_id
+        else:
+            c.execute(
+                """SELECT id, class_id, subject_name, faculty_username, start_time, weekday
+                   FROM academic_timetable_entries WHERE id = ? AND vendor_id = ?""",
+                (schedule_id, vendor_id),
+            )
+            scheduled = c.fetchone()
+            if not scheduled or int(scheduled[1]) != int(class_id or 0) or int(scheduled[5]) != parsed_lecture_date.isoweekday():
+                conn.close()
+                return jsonify({"error": "The selected timetable period does not match this class and date"}), 409
+            subject = str(scheduled[2] or "").strip()
+            data["teacher"] = scheduled[3] or data.get("teacher", "")
+            data["start_time"] = scheduled[4] or data.get("start_time", "")
+            timetable_entry_id = schedule_id
+        if g.user_role == "faculty" and str(data.get("teacher") or "").strip().lower() != str(g.username or "").strip().lower():
+            conn.close()
+            return jsonify({"error": "This scheduled period is assigned to another faculty member"}), 403
     if g.user_role == "faculty" and not _faculty_can_use_scope(
         c, vendor_id, g.username, class_year, division, branch, subject,
     ):
         conn.close()
         return jsonify({"error": "This class and subject are not assigned to you"}), 403
+    if calendar_event_id is not None:
+        c.execute("SELECT id FROM lectures WHERE vendor_id = ? AND academic_calendar_event_id = ? LIMIT 1", (vendor_id, calendar_event_id))
+        existing = c.fetchone()
+        if existing:
+            conn.close()
+            return jsonify({"status": "existing", "lecture_id": int(existing[0])}), 200
+    if timetable_entry_id is not None:
+        c.execute(
+            "SELECT id FROM lectures WHERE vendor_id = ? AND timetable_entry_id = ? AND lecture_date = ? LIMIT 1",
+            (vendor_id, timetable_entry_id, lecture_date),
+        )
+        existing = c.fetchone()
+        if existing:
+            conn.close()
+            return jsonify({"status": "existing", "lecture_id": int(existing[0])}), 200
     c.execute(
         """INSERT INTO lectures
-           (vendor_id, subject, class_year, division, branch, lecture_date, start_time, teacher, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           (vendor_id, subject, class_year, division, branch, lecture_date, start_time,
+            teacher, class_id, academic_calendar_event_id, timetable_entry_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             vendor_id,
             subject,
             class_year,
             division,
             branch,
-            data.get('lecture_date') or today,
+            lecture_date,
             data.get('start_time',  '') or '',
             data.get('teacher',     '') or '',
+            class_id,
+            calendar_event_id,
+            timetable_entry_id,
             datetime.utcnow().isoformat(),
         )
     )
@@ -574,6 +700,7 @@ def get_lecture(lecture_id):
 def delete_lecture(lecture_id):
     vendor_id = g.vendor_id
     conn = get_db_connection()
+    ensure_academic_access_tables(conn)
     c    = conn.cursor()
     if g.user_role == "faculty":
         c.execute("SELECT subject, class_year, division, branch FROM lectures WHERE id = ? AND vendor_id = ?", (lecture_id, vendor_id))
@@ -607,9 +734,10 @@ def mark_lecture_attendance(lecture_id):
         entries = [{"person_id": int(pid), "status": data.get('status', 'present'), "image": data.get('image', '')}]
 
     conn = get_db_connection()
+    ensure_academic_access_tables(conn)
     c    = conn.cursor()
 
-    c.execute("SELECT id, subject, class_year, division, branch FROM lectures WHERE id = ? AND vendor_id = ?", (lecture_id, vendor_id))
+    c.execute("SELECT id, subject, class_year, division, branch, academic_calendar_event_id FROM lectures WHERE id = ? AND vendor_id = ?", (lecture_id, vendor_id))
     lecture = c.fetchone()
     if not lecture:
         conn.close()
@@ -621,12 +749,25 @@ def mark_lecture_attendance(lecture_id):
         l_year = lecture.get('class_year', '')
         l_div  = lecture.get('division', '')
         l_branch = lecture.get('branch', '')
+        calendar_event_id = lecture.get('academic_calendar_event_id')
     else: # tuple
         l_subj = lecture[1] if len(lecture) > 1 else ''
         l_year = lecture[2] if len(lecture) > 2 else ''
         l_div  = lecture[3] if len(lecture) > 3 else ''
         l_branch = lecture[4] if len(lecture) > 4 else ''
-        date_str = lecture[5] if len(lecture) > 5 else ''
+        calendar_event_id = lecture[5] if len(lecture) > 5 else None
+
+    if calendar_event_id:
+        c.execute(
+            """SELECT t.attendance_mode FROM academic_calendar_events e
+               JOIN academic_event_types t ON t.id = e.event_type_id AND t.vendor_id = e.vendor_id
+               WHERE e.id = ? AND e.vendor_id = ?""",
+            (calendar_event_id, vendor_id),
+        )
+        event_row = c.fetchone()
+        if not event_row or str(event_row[0]).upper() == "DISABLED":
+            conn.close()
+            return jsonify({"error": "Attendance is disabled for this scheduled event"}), 409
 
     if g.user_role == "faculty" and not _faculty_can_use_scope(
         c, vendor_id, g.username, l_year, l_div, l_branch, l_subj,

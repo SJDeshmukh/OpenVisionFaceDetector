@@ -1,5 +1,7 @@
 """Authenticated academic lifecycle configuration and promotion APIs."""
 
+from datetime import date
+
 from flask import Blueprint, g, jsonify, request
 
 from db_factory import get_db_connection
@@ -21,13 +23,22 @@ from services.academic_access_service import (
     ACADEMIC_ACCESS_ROLES,
     INSTITUTION_ADMIN_ROLES,
     assign_faculty,
+    delete_academic_subject,
+    delete_academic_calendar_event,
+    delete_academic_event_type,
+    delete_institution_holiday,
     delete_timetable_entry,
     ensure_academic_access_tables,
     list_academic_access,
+    list_resolved_academic_schedule,
     remove_faculty_assignment,
     replace_branch_admin_scopes,
     replace_year_admin_scopes,
     save_timetable_entry,
+    save_academic_calendar_event,
+    save_academic_event_type,
+    save_academic_subject,
+    save_institution_holiday,
 )
 from services.promotion_queue_service import (
     COLLEGE_ADMIN_ROLES,
@@ -279,7 +290,7 @@ def academic_branch_admin_delete(username):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_timetable_save():
-    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
+    if g.user_role != "branch_admin":
         return jsonify({"error": "Academic timetable permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -299,7 +310,7 @@ def academic_timetable_save():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_timetable_delete(entry_id):
-    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
+    if g.user_role != "branch_admin":
         return jsonify({"error": "Academic timetable permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -315,11 +326,191 @@ def academic_timetable_delete(entry_id):
         conn.close()
 
 
+@academic_bp.route("/academic/event-types", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_event_type_save():
+    if g.user_role != "branch_admin":
+        return jsonify({"error": "Academic calendar permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        event_type_id = save_academic_event_type(
+            conn, g.vendor_id, g.username, g.user_role, request.get_json(silent=True) or {},
+        )
+        conn.commit()
+        log_audit("academic_event_type_saved", {"event_type_id": event_type_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "id": event_type_id})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/event-types/<int:event_type_id>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_event_type_delete(event_type_id):
+    if g.user_role != "branch_admin":
+        return jsonify({"error": "Academic calendar permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        ensure_academic_access_tables(conn)
+        delete_academic_event_type(conn, g.vendor_id, g.username, g.user_role, event_type_id)
+        conn.commit()
+        log_audit("academic_event_type_deleted", {"event_type_id": event_type_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/calendar-events", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_calendar_event_save():
+    if g.user_role != "branch_admin":
+        return jsonify({"error": "Academic calendar permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        event_id = save_academic_calendar_event(
+            conn, g.vendor_id, g.username, g.user_role, request.get_json(silent=True) or {},
+        )
+        conn.commit()
+        log_audit("academic_calendar_event_saved", {"event_id": event_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "id": event_id})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/calendar-events/<int:event_id>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_calendar_event_delete(event_id):
+    if g.user_role != "branch_admin":
+        return jsonify({"error": "Academic calendar permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        ensure_academic_access_tables(conn)
+        delete_academic_calendar_event(conn, g.vendor_id, g.username, g.user_role, event_id)
+        conn.commit()
+        log_audit("academic_calendar_event_deleted", {"event_id": event_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/schedule", methods=["GET"])
+@require_auth()
+@require_feature("academic_management", "classes", "bulk_image_attendance")
+def academic_schedule_list():
+    if g.user_role not in (ACADEMIC_ACCESS_ROLES | {"faculty"}):
+        return jsonify({"error": "Academic schedule permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        items = list_resolved_academic_schedule(
+            conn, g.vendor_id, g.username, g.user_role,
+            request.args.get("date") or date.today().isoformat(),
+            request.args.get("class_id"),
+        )
+        return jsonify({"success": True, "date": request.args.get("date") or date.today().isoformat(), "items": items})
+    except Exception as exc:
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/institution-holidays", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_institution_holiday_save():
+    role_error = _institution_admin_error()
+    if role_error:
+        return role_error
+    conn = get_db_connection()
+    try:
+        holiday_id = save_institution_holiday(conn, g.vendor_id, g.username, request.get_json(silent=True) or {})
+        conn.commit()
+        log_audit("academic_institution_holiday_saved", {"holiday_id": holiday_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "id": holiday_id})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/institution-holidays/<int:holiday_id>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_institution_holiday_delete(holiday_id):
+    role_error = _institution_admin_error()
+    if role_error:
+        return role_error
+    conn = get_db_connection()
+    try:
+        delete_institution_holiday(conn, g.vendor_id, holiday_id)
+        conn.commit()
+        log_audit("academic_institution_holiday_deleted", {"holiday_id": holiday_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/subjects", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_subject_save():
+    if g.user_role != "branch_admin":
+        return jsonify({"error": "Branch Admin permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        save_academic_subject(conn, g.vendor_id, g.username, request.get_json(silent=True) or {})
+        conn.commit()
+        log_audit("academic_subject_saved", {}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True}), 201
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/subjects/<int:subject_id>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_subject_delete(subject_id):
+    if g.user_role != "branch_admin":
+        return jsonify({"error": "Branch Admin permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        delete_academic_subject(conn, g.vendor_id, g.username, subject_id)
+        conn.commit()
+        log_audit("academic_subject_deleted", {"subject_id": subject_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
 @academic_bp.route("/academic/faculty-assignments", methods=["POST"])
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_faculty_assignment_create():
-    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
+    if g.user_role != "branch_admin":
         return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -339,7 +530,7 @@ def academic_faculty_assignment_create():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_faculty_assignment_delete(assignment_id):
-    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
+    if g.user_role != "branch_admin":
         return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -572,6 +763,18 @@ def academic_session_delete(session_id):
             if int(cur.fetchone()[0] or 0):
                 return jsonify({"error": "Remove Branch Admin scopes for this session before deleting it"}), 409
             cur.execute(
+                "SELECT COUNT(*) FROM academic_institution_holidays WHERE vendor_id = %s AND academic_session_id = %s",
+                (g.vendor_id, session_id),
+            )
+            if int(cur.fetchone()[0] or 0):
+                return jsonify({"error": "Remove this session's college holidays before deleting it"}), 409
+            cur.execute(
+                "SELECT COUNT(*) FROM academic_subjects WHERE vendor_id = %s AND academic_session_id = %s",
+                (g.vendor_id, session_id),
+            )
+            if int(cur.fetchone()[0] or 0):
+                return jsonify({"error": "Remove this session's configured subjects before deleting it"}), 409
+            cur.execute(
                 "DELETE FROM academic_sessions WHERE id = %s AND vendor_id = %s",
                 (session_id, g.vendor_id),
             )
@@ -650,6 +853,20 @@ def academic_program_delete(program_id):
             )
             if int(cur.fetchone()[0] or 0):
                 return jsonify({"error": "Remove Branch Admin scopes for this program before deleting it"}), 409
+            cur.execute(
+                "SELECT COUNT(*) FROM classes WHERE vendor_id = %s AND program_id = %s",
+                (g.vendor_id, program_id),
+            )
+            if int(cur.fetchone()[0] or 0):
+                return jsonify({"error": "Remove this program's classes before deleting it"}), 409
+            cur.execute(
+                "DELETE FROM academic_event_types WHERE vendor_id = %s AND program_id = %s",
+                (g.vendor_id, program_id),
+            )
+            cur.execute(
+                "DELETE FROM academic_subjects WHERE vendor_id = %s AND program_id = %s",
+                (g.vendor_id, program_id),
+            )
             cur.execute(
                 "DELETE FROM academic_programs WHERE id = %s AND vendor_id = %s",
                 (program_id, g.vendor_id),

@@ -1261,6 +1261,16 @@ def delete_class(cid: int):
                 "error": "Move all students to another class before deleting this class",
                 "assigned_students": len(assigned),
             }), 409
+        c.execute(
+            """SELECT COUNT(*) FROM lectures l JOIN academic_calendar_events e
+                 ON e.id = l.academic_calendar_event_id AND e.vendor_id = l.vendor_id
+               WHERE e.vendor_id = ? AND e.class_id = ?""",
+            (vendor_id, cid),
+        )
+        if int(c.fetchone()[0] or 0):
+            conn.close()
+            return jsonify({"error": "This class has scheduled attendance history and cannot be deleted"}), 409
+        c.execute("DELETE FROM academic_calendar_events WHERE class_id = ? AND vendor_id = ?", (cid, vendor_id))
         c.execute("DELETE FROM academic_timetable_entries WHERE class_id = ? AND vendor_id = ?", (cid, vendor_id))
         c.execute("DELETE FROM faculty_academic_assignments WHERE class_id = ? AND vendor_id = ?", (cid, vendor_id))
         c.execute("DELETE FROM classes WHERE id = ? AND vendor_id = ?", (cid, vendor_id))

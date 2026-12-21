@@ -13,13 +13,19 @@ from services.academic_access_service import (
     assign_faculty,
     class_in_branch_admin_scope,
     class_in_year_admin_scope,
+    delete_academic_calendar_event,
     delete_timetable_entry,
     ensure_academic_access_tables,
     list_academic_access,
+    list_resolved_academic_schedule,
     remove_faculty_assignment,
     replace_branch_admin_scopes,
     replace_year_admin_scopes,
     save_timetable_entry,
+    save_academic_calendar_event,
+    save_academic_event_type,
+    save_academic_subject,
+    save_institution_holiday,
 )
 from services.academic_lifecycle_service import AcademicLifecycleError, create_academic_program, create_academic_session
 
@@ -45,7 +51,7 @@ def access_db():
             mapped_subjects TEXT DEFAULT '[]', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE attendance (id INTEGER PRIMARY KEY AUTOINCREMENT);
-        CREATE TABLE lectures (id INTEGER PRIMARY KEY AUTOINCREMENT);
+        CREATE TABLE lectures (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER);
         INSERT INTO faces (id, vendor_id, name, designation) VALUES (1, 8, 'Ada Faculty', 'Faculty');
         INSERT INTO system_users (username, role, vendor_id, person_id) VALUES
             ('year1@example.edu', 'year_admin', 8, NULL),
@@ -125,12 +131,13 @@ def test_scope_rejects_wrong_tenant_and_invalid_year(access_db):
 
 def test_faculty_assignment_is_scoped_and_keeps_class_mapping_in_sync(access_db):
     session, program, _, allowed, denied = _structure(access_db)
-    replace_year_admin_scopes(access_db, 8, "year1@example.edu", [{
-        "academic_session_id": session, "program_id": program, "year_of_study": 1,
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
     }], "institution@example.edu")
+    save_academic_subject(access_db, 8, "branch@example.edu", {"class_id": allowed, "name": "Data Structures"})
     access_db.commit()
 
-    assign_faculty(access_db, 8, "year1@example.edu", "year_admin", {
+    assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
         "faculty_username": "faculty@example.edu", "class_id": allowed,
         "subject_name": "Data Structures",
     })
@@ -143,24 +150,25 @@ def test_faculty_assignment_is_scoped_and_keeps_class_mapping_in_sync(access_db)
     assert mapped == [{"subject": "Data Structures", "faculty": "faculty@example.edu"}]
 
     with pytest.raises(AcademicLifecycleError) as forbidden:
-        assign_faculty(access_db, 8, "year1@example.edu", "year_admin", {
+        assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
             "faculty_username": "faculty@example.edu", "class_id": denied,
             "subject_name": "Algorithms",
         })
-    assert forbidden.value.status == 403
+    assert forbidden.value.status == 404
 
-    remove_faculty_assignment(access_db, 8, "year1@example.edu", "year_admin", assignment[0])
+    remove_faculty_assignment(access_db, 8, "branch@example.edu", "branch_admin", assignment[0])
     access_db.commit()
     assert json.loads(access_db.execute("SELECT mapped_subjects FROM classes WHERE id = ?", (allowed,)).fetchone()[0]) == []
 
 
 def test_cannot_assign_faculty_from_another_tenant(access_db):
     session, program, _, allowed, _ = _structure(access_db)
-    replace_year_admin_scopes(access_db, 8, "year1@example.edu", [{
-        "academic_session_id": session, "program_id": program, "year_of_study": 1,
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
     }], "institution@example.edu")
+    save_academic_subject(access_db, 8, "branch@example.edu", {"class_id": allowed, "name": "Physics"})
     with pytest.raises(AcademicLifecycleError) as missing:
-        assign_faculty(access_db, 8, "year1@example.edu", "year_admin", {
+        assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
             "faculty_username": "other@example.edu", "class_id": allowed, "subject_name": "Physics",
         })
     assert missing.value.status == 404
@@ -180,6 +188,7 @@ def test_branch_admin_scope_controls_faculty_and_timetable(access_db):
         "academic_session_id": session, "program_id": program,
     }], "institution@example.edu")
     access_db.commit()
+    save_academic_subject(access_db, 8, "branch@example.edu", {"class_id": allowed, "name": "Data Structures"})
 
     assert class_in_branch_admin_scope(access_db, 8, "branch@example.edu", allowed)
     assert class_in_branch_admin_scope(access_db, 8, "branch@example.edu", denied)
@@ -206,3 +215,109 @@ def test_branch_admin_scope_controls_faculty_and_timetable(access_db):
             "subject_name": "Statistics",
         })
     assert forbidden.value.status == 403
+
+
+def test_branch_calendar_overrides_timetable_and_controls_attendance(access_db):
+    session, program, _, allowed, _ = _structure(access_db)
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    save_academic_subject(access_db, 8, "branch@example.edu", {"class_id": allowed, "name": "Data Structures"})
+    assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
+        "faculty_username": "faculty@example.edu", "class_id": allowed,
+        "subject_name": "Data Structures",
+    })
+    save_timetable_entry(access_db, 8, "branch@example.edu", "branch_admin", {
+        "class_id": allowed, "faculty_username": "faculty@example.edu",
+        "subject_name": "Data Structures", "weekday": 1, "period_number": 2,
+        "start_time": "10:00", "end_time": "11:00", "room": "Room 4",
+    })
+    access = list_academic_access(access_db, 8, "branch@example.edu", "branch_admin")
+    exam_type = next(item for item in access["event_types"] if item["name"] == "In-semester Exam")
+    holiday_type = next(item for item in access["event_types"] if item["name"] == "Holiday")
+    exam_id = save_academic_calendar_event(access_db, 8, "branch@example.edu", "branch_admin", {
+        "class_id": allowed, "event_type_id": exam_type["id"], "event_date": "2026-06-08",
+        "period_number": 2, "start_time": "09:30", "end_time": "11:30",
+        "faculty_username": "faculty@example.edu", "subject_name": "Data Structures",
+        "title": "Data Structures In-semester", "room": "Exam Hall 1",
+    })
+    save_academic_calendar_event(access_db, 8, "branch@example.edu", "branch_admin", {
+        "class_id": allowed, "event_type_id": holiday_type["id"], "event_date": "2026-06-09",
+        "title": "Foundation Day",
+    })
+    access_db.commit()
+
+    monday = list_resolved_academic_schedule(
+        access_db, 8, "faculty@example.edu", "faculty", "2026-06-08", allowed,
+    )
+    assert len(monday) == 1
+    assert monday[0]["source"] == "CALENDAR"
+    assert monday[0]["category"] == "EXAM"
+    assert monday[0]["attendance_mode"] == "REQUIRED"
+    tuesday = list_resolved_academic_schedule(
+        access_db, 8, "faculty@example.edu", "faculty", "2026-06-09", allowed,
+    )
+    assert len(tuesday) == 1
+    assert tuesday[0]["category"] == "HOLIDAY"
+    assert tuesday[0]["attendance_mode"] == "DISABLED"
+
+    delete_academic_calendar_event(access_db, 8, "branch@example.edu", "branch_admin", exam_id)
+    access_db.commit()
+    monday_after_delete = list_resolved_academic_schedule(
+        access_db, 8, "faculty@example.edu", "faculty", "2026-06-08", allowed,
+    )
+    assert monday_after_delete[0]["source"] == "TIMETABLE"
+
+
+def test_custom_event_type_is_limited_to_assigned_branch(access_db):
+    session, program, other_program, _, _ = _structure(access_db)
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    event_type_id = save_academic_event_type(access_db, 8, "branch@example.edu", "branch_admin", {
+        "program_id": program, "name": "Unit Test", "category": "EXAM",
+        "attendance_mode": "OPTIONAL", "color": "#123456",
+    })
+    assert event_type_id
+    with pytest.raises(AcademicLifecycleError) as forbidden:
+        save_academic_event_type(access_db, 8, "branch@example.edu", "branch_admin", {
+            "program_id": other_program, "name": "Unauthorized Type", "category": "OTHER",
+            "attendance_mode": "DISABLED",
+        })
+    assert forbidden.value.status == 403
+
+
+def test_college_holiday_overrides_every_class_schedule(access_db):
+    session, program, _, allowed, denied = _structure(access_db)
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    save_academic_subject(access_db, 8, "branch@example.edu", {"class_id": allowed, "name": "Data Structures"})
+    save_academic_subject(access_db, 8, "branch@example.edu", {"class_id": denied, "name": "Data Structures"})
+    assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
+        "faculty_username": "faculty@example.edu", "class_id": allowed, "subject_name": "Data Structures",
+    })
+    assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
+        "faculty_username": "faculty@example.edu", "class_id": denied, "subject_name": "Data Structures",
+    })
+    save_institution_holiday(access_db, 8, "institution@example.edu", {
+        "academic_session_id": session, "name": "Foundation Day", "holiday_date": "2026-06-08",
+    })
+    access_db.commit()
+    for class_id in (allowed, denied):
+        schedule = list_resolved_academic_schedule(access_db, 8, "faculty@example.edu", "faculty", "2026-06-08", class_id)
+        assert len(schedule) == 1
+        assert schedule[0]["source"] == "INSTITUTION_HOLIDAY"
+        assert schedule[0]["attendance_mode"] == "DISABLED"
+
+
+def test_subject_is_specific_to_branch_and_year(access_db):
+    session, program, _, year_one, year_two = _structure(access_db)
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    save_academic_subject(access_db, 8, "branch@example.edu", {"class_id": year_one, "name": "Programming I"})
+    with pytest.raises(AcademicLifecycleError, match="Create this subject"):
+        assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
+            "faculty_username": "faculty@example.edu", "class_id": year_two, "subject_name": "Programming I",
+        })
