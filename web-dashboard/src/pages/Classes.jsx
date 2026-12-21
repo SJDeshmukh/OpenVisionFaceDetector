@@ -299,7 +299,7 @@ const Classes = () => {
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-bold text-slate-800">{terminology.groups}</h1>
-      {user?.role !== 'faculty' && user?.role !== 'year_admin' && terminology.academic && (
+      {user?.role !== 'faculty' && user?.role !== 'year_admin' && user?.role !== 'branch_admin' && terminology.academic && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <button type="button" onClick={() => setShowAcademicSetup(v => !v)} className="w-full flex items-center justify-between p-4 hover:bg-slate-50">
             <div className="flex items-center gap-3 text-left">

@@ -11,11 +11,15 @@ if str(BACKEND) not in sys.path:
 
 from services.academic_access_service import (
     assign_faculty,
+    class_in_branch_admin_scope,
     class_in_year_admin_scope,
+    delete_timetable_entry,
     ensure_academic_access_tables,
     list_academic_access,
     remove_faculty_assignment,
+    replace_branch_admin_scopes,
     replace_year_admin_scopes,
+    save_timetable_entry,
 )
 from services.academic_lifecycle_service import AcademicLifecycleError, create_academic_program, create_academic_session
 
@@ -45,6 +49,7 @@ def access_db():
         INSERT INTO faces (id, vendor_id, name, designation) VALUES (1, 8, 'Ada Faculty', 'Faculty');
         INSERT INTO system_users (username, role, vendor_id, person_id) VALUES
             ('year1@example.edu', 'year_admin', 8, NULL),
+            ('branch@example.edu', 'branch_admin', 8, NULL),
             ('faculty@example.edu', 'faculty', 8, 1),
             ('other@example.edu', 'faculty', 9, NULL);
         """
@@ -98,7 +103,7 @@ def test_year_admin_scope_filters_classes(access_db):
     assert not class_in_year_admin_scope(access_db, 8, "year1@example.edu", denied)
     result = list_academic_access(access_db, 8, "year1@example.edu", "year_admin")
     assert [item["id"] for item in result["classes"]] == [allowed]
-    assert result["scopes"][0]["program_code"] == "BE-CSE"
+    assert result["scopes"][0]["program_code"] is None
 
 
 def test_scope_rejects_wrong_tenant_and_invalid_year(access_db):
@@ -159,3 +164,45 @@ def test_cannot_assign_faculty_from_another_tenant(access_db):
             "faculty_username": "other@example.edu", "class_id": allowed, "subject_name": "Physics",
         })
     assert missing.value.status == 404
+
+
+def test_branch_admin_scope_controls_faculty_and_timetable(access_db):
+    session, program, other_program, allowed, denied = _structure(access_db)
+    access_db.execute(
+        """INSERT INTO classes
+           (vendor_id, class_year, division, branch, label, mapped_subjects,
+            academic_session_id, program_id, year_of_study, semester, status)
+           VALUES (8, '1', 'A', 'BSC', 'BSC Year 1 A', '[]', ?, ?, 1, 1, 'ACTIVE')""",
+        (session, other_program),
+    )
+    outside_branch = access_db.execute("SELECT last_insert_rowid()").fetchone()[0]
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    access_db.commit()
+
+    assert class_in_branch_admin_scope(access_db, 8, "branch@example.edu", allowed)
+    assert class_in_branch_admin_scope(access_db, 8, "branch@example.edu", denied)
+    assert not class_in_branch_admin_scope(access_db, 8, "branch@example.edu", outside_branch)
+    assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
+        "faculty_username": "faculty@example.edu", "class_id": allowed,
+        "subject_name": "Data Structures",
+    })
+    entry_id = save_timetable_entry(access_db, 8, "branch@example.edu", "branch_admin", {
+        "class_id": allowed, "faculty_username": "faculty@example.edu",
+        "subject_name": "Data Structures", "weekday": 1, "period_number": 2,
+        "start_time": "10:00", "end_time": "11:00", "room": "Lab 1",
+    })
+    access_db.commit()
+    result = list_academic_access(access_db, 8, "branch@example.edu", "branch_admin")
+    assert {item["id"] for item in result["classes"]} == {allowed, denied}
+    assert result["timetable"][0]["subject_name"] == "Data Structures"
+    delete_timetable_entry(access_db, 8, "branch@example.edu", "branch_admin", entry_id)
+    access_db.commit()
+    assert access_db.execute("SELECT COUNT(*) FROM academic_timetable_entries").fetchone()[0] == 0
+    with pytest.raises(AcademicLifecycleError) as forbidden:
+        assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
+            "faculty_username": "faculty@example.edu", "class_id": outside_branch,
+            "subject_name": "Statistics",
+        })
+    assert forbidden.value.status == 403

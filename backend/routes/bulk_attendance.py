@@ -104,6 +104,21 @@ def _faculty_matches(mapped_faculty: str, user_ids: list) -> bool:
             return True
     return False
 
+
+def _faculty_can_use_scope(c, vendor_id, username, class_year, division, branch, subject):
+    """Authorize a faculty member against normalized class/subject assignments."""
+    c.execute(
+        """SELECT 1 FROM faculty_academic_assignments a
+           JOIN classes cl ON cl.id = a.class_id AND cl.vendor_id = a.vendor_id
+           WHERE a.vendor_id = ? AND LOWER(a.faculty_username) = LOWER(?)
+             AND LOWER(TRIM(COALESCE(cl.class_year, ''))) = LOWER(TRIM(?))
+             AND LOWER(TRIM(COALESCE(cl.division, ''))) = LOWER(TRIM(?))
+             AND LOWER(TRIM(COALESCE(cl.branch, ''))) = LOWER(TRIM(?))
+             AND LOWER(TRIM(a.subject_name)) = LOWER(TRIM(?)) LIMIT 1""",
+        (vendor_id, username, class_year or "", division or "", branch or "", subject or ""),
+    )
+    return bool(c.fetchone())
+
 def _cleanup_scan_jobs():
     now = _time.time()
     with _SCAN_JOBS_LOCK:
@@ -371,6 +386,16 @@ def list_lectures():
         q += " AND l.division = ?";    params.append(division)
     if branch:
         q += " AND l.branch = ?";      params.append(branch)
+    if g.user_role == "faculty":
+        q += """ AND EXISTS (
+            SELECT 1 FROM faculty_academic_assignments a
+            JOIN classes cl ON cl.id = a.class_id AND cl.vendor_id = a.vendor_id
+            WHERE a.vendor_id = l.vendor_id AND LOWER(a.faculty_username) = LOWER(?)
+              AND LOWER(TRIM(COALESCE(cl.class_year, ''))) = LOWER(TRIM(COALESCE(l.class_year, '')))
+              AND LOWER(TRIM(COALESCE(cl.division, ''))) = LOWER(TRIM(COALESCE(l.division, '')))
+              AND LOWER(TRIM(COALESCE(cl.branch, ''))) = LOWER(TRIM(COALESCE(l.branch, '')))
+              AND LOWER(TRIM(a.subject_name)) = LOWER(TRIM(l.subject)))"""
+        params.append(g.username)
     q += " ORDER BY l.lecture_date DESC, l.start_time DESC, l.id DESC"
 
     c.execute(q, params)
@@ -409,6 +434,11 @@ def create_lecture():
         if not c.fetchone():
             conn.close()
             return jsonify({"error": "Select a valid configured class"}), 400
+    if g.user_role == "faculty" and not _faculty_can_use_scope(
+        c, vendor_id, g.username, class_year, division, branch, subject,
+    ):
+        conn.close()
+        return jsonify({"error": "This class and subject are not assigned to you"}), 403
     c.execute(
         """INSERT INTO lectures
            (vendor_id, subject, class_year, division, branch, lecture_date, start_time, teacher, created_at)
@@ -445,6 +475,15 @@ def get_lecture(lecture_id):
     if not lec:
         conn.close()
         return jsonify({"error": "Lecture not found"}), 404
+
+    if g.user_role == "faculty":
+        subject = lec[2] if not hasattr(lec, "keys") else lec.get("subject", "")
+        class_year = lec[3] if not hasattr(lec, "keys") else lec.get("class_year", "")
+        division = lec[4] if not hasattr(lec, "keys") else lec.get("division", "")
+        branch = lec[5] if not hasattr(lec, "keys") else lec.get("branch", "")
+        if not _faculty_can_use_scope(c, vendor_id, g.username, class_year, division, branch, subject):
+            conn.close()
+            return jsonify({"error": "This lecture is not assigned to you"}), 403
 
     # Extract metadata safely
     if hasattr(lec, 'keys') and callable(lec.keys):
@@ -536,6 +575,12 @@ def delete_lecture(lecture_id):
     vendor_id = g.vendor_id
     conn = get_db_connection()
     c    = conn.cursor()
+    if g.user_role == "faculty":
+        c.execute("SELECT subject, class_year, division, branch FROM lectures WHERE id = ? AND vendor_id = ?", (lecture_id, vendor_id))
+        lecture = c.fetchone()
+        if not lecture or not _faculty_can_use_scope(c, vendor_id, g.username, lecture[1], lecture[2], lecture[3], lecture[0]):
+            conn.close()
+            return jsonify({"error": "This lecture is not assigned to you"}), 403
     c.execute("DELETE FROM lecture_attendance WHERE lecture_id = ? AND vendor_id = ?", (lecture_id, vendor_id))
     c.execute("DELETE FROM lectures WHERE id = ? AND vendor_id = ?", (lecture_id, vendor_id))
     conn.commit()
@@ -582,6 +627,12 @@ def mark_lecture_attendance(lecture_id):
         l_div  = lecture[3] if len(lecture) > 3 else ''
         l_branch = lecture[4] if len(lecture) > 4 else ''
         date_str = lecture[5] if len(lecture) > 5 else ''
+
+    if g.user_role == "faculty" and not _faculty_can_use_scope(
+        c, vendor_id, g.username, l_year, l_div, l_branch, l_subj,
+    ):
+        conn.close()
+        return jsonify({"error": "This lecture is not assigned to you"}), 403
 
     # Build lecture class key for validation (empty means no restriction)
     lecture_class_year   = (l_year or '').strip()
@@ -991,6 +1042,12 @@ def faculty_sync_attendance():
                 l_div  = lecture[3] if len(lecture) > 3 else ''
                 l_branch = lecture[4] if len(lecture) > 4 else ''
 
+            if g.user_role == "faculty" and not _faculty_can_use_scope(
+                c, vendor_id, g.username, l_year, l_div, l_branch, l_subj,
+            ):
+                errors += 1
+                continue
+
             student_row = _student_face(
                 c, vendor_id, person_id, class_year=l_year,
                 division=l_div, branch=l_branch,
@@ -1099,12 +1156,16 @@ def faculty_scan_image():
         try:
             c = conn.cursor()
             c.execute(
-                "SELECT class_year, division, branch FROM lectures WHERE id = ? AND vendor_id = ?",
+                "SELECT class_year, division, branch, subject FROM lectures WHERE id = ? AND vendor_id = ?",
                 (lecture_id, vendor_id),
             )
             lecture = c.fetchone()
             if not lecture:
                 return jsonify({"error": "Lecture not found"}), 404
+            if g.user_role == "faculty" and not _faculty_can_use_scope(
+                c, vendor_id, g.username, lecture[0], lecture[1], lecture[2], lecture[3],
+            ):
+                return jsonify({"error": "This lecture is not assigned to you"}), 403
             params.update({
                 "class_year": lecture[0] or "",
                 "division": lecture[1] or "",
@@ -1116,7 +1177,10 @@ def faculty_scan_image():
     _cleanup_scan_jobs()
     job_id = str(_uuid.uuid4())
     with _SCAN_JOBS_LOCK:
-        _SCAN_JOBS[job_id] = {"status": "processing", "faces": [], "created_at": _time.time()}
+        _SCAN_JOBS[job_id] = {
+            "status": "processing", "faces": [], "created_at": _time.time(),
+            "vendor_id": vendor_id, "username": g.username,
+        }
 
     t = _threading.Thread(target=_run_scan_job, args=(job_id, raw, params, vendor_id), daemon=True)
     t.start()
@@ -1139,6 +1203,8 @@ def faculty_scan_status(job_id):
         job = dict(_SCAN_JOBS.get(job_id, {}))
 
     if not job:
+        return jsonify({"error": "Job not found or expired"}), 404
+    if int(job.get("vendor_id") or 0) != int(g.vendor_id or 0) or str(job.get("username") or "").lower() != str(g.username or "").lower():
         return jsonify({"error": "Job not found or expired"}), 404
 
     if job["status"] == "processing":

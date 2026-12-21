@@ -5,11 +5,15 @@ from __future__ import annotations
 from datetime import date, timedelta
 import json
 
-from services.academic_access_service import class_in_year_admin_scope, ensure_academic_access_tables
+from services.academic_access_service import (
+    class_in_branch_admin_scope,
+    class_in_year_admin_scope,
+    ensure_academic_access_tables,
+)
 from services.academic_lifecycle_service import AcademicLifecycleError, enroll_student, list_academic_config
 
 
-PROMOTION_ROLES = {"super_admin", "vendor_admin", "admin", "owner", "year_admin", "faculty"}
+PROMOTION_ROLES = {"super_admin", "vendor_admin", "admin", "owner", "year_admin", "branch_admin"}
 COLLEGE_ADMIN_ROLES = {"super_admin", "vendor_admin", "admin", "owner"}
 OPEN_STATUSES = {"DRAFT", "SUBMITTED", "APPLYING"}
 
@@ -88,14 +92,8 @@ def _can_manage_class(conn, vendor_id, username, role, class_id):
         return True
     if role == "year_admin":
         return class_in_year_admin_scope(conn, vendor_id, username, class_id)
-    if role == "faculty":
-        cursor = conn.cursor()
-        cursor.execute(
-            """SELECT 1 FROM faculty_academic_assignments
-               WHERE vendor_id = ? AND class_id = ? AND LOWER(faculty_username) = LOWER(?) LIMIT 1""",
-            (vendor_id, class_id, username),
-        )
-        return bool(cursor.fetchone())
+    if role == "branch_admin":
+        return class_in_branch_admin_scope(conn, vendor_id, username, class_id)
     return False
 
 
@@ -126,6 +124,20 @@ def promotion_options(conn, vendor_id, username, role):
                JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
                JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
                WHERE c.vendor_id = ? AND LOWER(aas.username) = LOWER(?) AND aas.is_active = 1
+                 AND c.status = 'ACTIVE' ORDER BY s.code DESC, p.name, c.year_of_study, c.division""",
+            (vendor_id, username),
+        )
+    elif role == "branch_admin":
+        cursor.execute(
+            """SELECT DISTINCT c.id, c.label, c.class_year, c.division, c.branch, c.academic_session_id,
+                      c.program_id, c.year_of_study, s.code AS session_code,
+                      s.start_date AS session_start, p.code AS program_code, p.name AS program_name
+               FROM classes c JOIN academic_branch_admin_scopes bas
+                 ON bas.vendor_id = c.vendor_id AND bas.academic_session_id = c.academic_session_id
+                AND bas.program_id = c.program_id
+               JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
+               JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
+               WHERE c.vendor_id = ? AND LOWER(bas.username) = LOWER(?) AND bas.is_active = 1
                  AND c.status = 'ACTIVE' ORDER BY s.code DESC, p.name, c.year_of_study, c.division""",
             (vendor_id, username),
         )
@@ -231,6 +243,13 @@ def _batch_access_clause(role):
             "AND LOWER(aas.username) = LOWER(?) AND aas.academic_session_id = b.source_session_id "
             "AND aas.year_of_study = b.source_year_of_study "
             "AND (aas.program_id IS NULL OR aas.program_id = b.program_id) AND aas.is_active = 1)",
+            None,
+        )
+    if role == "branch_admin":
+        return (
+            " AND EXISTS (SELECT 1 FROM academic_branch_admin_scopes bas WHERE bas.vendor_id = b.vendor_id "
+            "AND LOWER(bas.username) = LOWER(?) AND bas.academic_session_id = b.source_session_id "
+            "AND bas.program_id = b.program_id AND bas.is_active = 1)",
             None,
         )
     return " AND LOWER(b.created_by) = LOWER(?)", None

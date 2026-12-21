@@ -131,6 +131,10 @@ const Login = () => {
       navigate('/admin/vendors', { replace: true });
     } else if (user.role === 'year_admin') {
       navigate('/institution-access', { replace: true });
+    } else if (user.role === 'branch_admin') {
+      navigate('/branch-workspace', { replace: true });
+    } else if (user.role === 'faculty') {
+      navigate('/bulk-image-attendance', { replace: true });
     } else if (user.role === 'staff') {
       navigate('/leave-management', { replace: true });
     } else if (user.role === 'parent') {
@@ -174,8 +178,9 @@ const Login = () => {
           return;
         }
         let target = redirectTarget;
-        if (!target && result.role === 'faculty') target = '/classes';
+        if (!target && result.role === 'faculty') target = '/bulk-image-attendance';
         if (!target && result.role === 'year_admin') target = '/institution-access';
+        if (!target && result.role === 'branch_admin') target = '/branch-workspace';
         if (result.role === 'user' || result.role === 'student') {
           const vertical = storedUser?.vertical || result.vertical;
           const isStudent = usesStudentRecords(vertical);

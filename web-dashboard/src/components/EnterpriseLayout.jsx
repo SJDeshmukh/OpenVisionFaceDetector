@@ -59,16 +59,18 @@ const ownerNavItems = [
 ];
 
 const facultyNavItems = [
-  { name: 'Classes',          path: '/classes',              icon: Users },
-  { name: 'Promotion Queue',  path: '/promotion-queue',      icon: GraduationCap },
-  { name: 'People',           path: '/people',               icon: Users },
   { name: 'Bulk Attendance',  path: '/bulk-image-attendance',icon: ClipboardList },
-  { name: 'Attendance',       path: '/attendance',           icon: ClipboardList },
-  { name: 'Reports',          path: '/reports',              icon: FileText },
+];
+
+const branchAdminNavItems = [
+  { name: 'Branch Workspace', path: '/branch-workspace', icon: UserCog },
+  { name: 'Classes', path: '/classes', icon: Users },
+  { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
+  { name: 'Bulk Attendance', path: '/bulk-image-attendance', icon: ClipboardList },
 ];
 
 const yearAdminNavItems = [
-  { name: 'Institution Access', path: '/institution-access', icon: UserCog },
+  { name: 'Year Overview', path: '/institution-access', icon: UserCog },
   { name: 'Classes', path: '/classes', icon: Users },
   { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
 ];
@@ -124,6 +126,8 @@ export const Sidebar = ({ isOpen, onClose }) => {
     navItems = facultyNavItems;
   } else if (user?.role === 'year_admin') {
     navItems = yearAdminNavItems;
+  } else if (user?.role === 'branch_admin') {
+    navItems = branchAdminNavItems;
   } else if (user?.role === 'owner') {
     navItems = ownerNavItems;
   } else if (user?.role === 'admin' || user?.role === 'vendor_admin' || user?.role === 'staff') {
@@ -145,7 +149,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
         ];
   }
 
-  if (user?.role !== 'super_admin' && user?.role !== 'faculty' && user?.role !== 'year_admin') {
+  if (user?.role !== 'super_admin' && user?.role !== 'faculty' && user?.role !== 'year_admin' && user?.role !== 'branch_admin') {
     const bundleId = user?.frontend_bundle_id || 'default_attendance';
     const vertical = String(user?.vertical || '').trim().toLowerCase();
     const faceResetSupported = !['daily_wages', 'wages', 'factory', 'enterprise'].includes(vertical) &&

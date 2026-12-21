@@ -21,10 +21,13 @@ from services.academic_access_service import (
     ACADEMIC_ACCESS_ROLES,
     INSTITUTION_ADMIN_ROLES,
     assign_faculty,
+    delete_timetable_entry,
     ensure_academic_access_tables,
     list_academic_access,
     remove_faculty_assignment,
+    replace_branch_admin_scopes,
     replace_year_admin_scopes,
+    save_timetable_entry,
 )
 from services.promotion_queue_service import (
     COLLEGE_ADMIN_ROLES,
@@ -178,11 +181,145 @@ def academic_year_admin_delete(username):
         conn.close()
 
 
+@academic_bp.route("/academic/branch-admins", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_branch_admin_create():
+    role_error = _institution_admin_error()
+    if role_error:
+        return role_error
+    data = request.get_json(silent=True) or {}
+    username = normalize_login_email(data.get("username"))
+    password = str(data.get("password") or "")
+    if not is_valid_login_email(username):
+        return jsonify({"error": "A valid Branch Admin email is required"}), 400
+    if len(password) < 8 or len(password) > 128:
+        return jsonify({"error": "Password must contain 8 to 128 characters"}), 400
+    conn = get_db_connection()
+    try:
+        ensure_academic_access_tables(conn)
+        cursor = conn.cursor()
+        cursor.execute("SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?)", (username,))
+        if cursor.fetchone():
+            return jsonify({"error": "Email address is already registered"}), 409
+        cursor.execute(
+            """INSERT INTO system_users
+               (username, password, password_plain, role, vendor_id, has_set_password, force_password_change)
+               VALUES (?, ?, NULL, 'branch_admin', ?, 0, 1)""",
+            (username, hash_password(password), g.vendor_id),
+        )
+        replace_branch_admin_scopes(conn, g.vendor_id, username, data.get("scopes"), g.username)
+        conn.commit()
+        log_audit("branch_admin_created", {"username": username}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "username": username}), 201
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/branch-admins/<path:username>/scopes", methods=["PUT"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_branch_admin_scope_update(username):
+    role_error = _institution_admin_error()
+    if role_error:
+        return role_error
+    conn = get_db_connection()
+    try:
+        normalized = normalize_login_email(username)
+        ensure_academic_access_tables(conn)
+        replace_branch_admin_scopes(conn, g.vendor_id, normalized, (request.get_json(silent=True) or {}).get("scopes"), g.username)
+        conn.commit()
+        log_audit("branch_admin_scopes_updated", {"username": normalized}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/branch-admins/<path:username>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_branch_admin_delete(username):
+    role_error = _institution_admin_error()
+    if role_error:
+        return role_error
+    conn = get_db_connection()
+    try:
+        normalized = normalize_login_email(username)
+        ensure_academic_access_tables(conn)
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) = 'branch_admin'",
+            (normalized, g.vendor_id),
+        )
+        if not cursor.fetchone():
+            return jsonify({"error": "Branch Admin account not found"}), 404
+        cursor.execute("DELETE FROM active_sessions WHERE LOWER(username) = LOWER(?) AND vendor_id = ?", (normalized, g.vendor_id))
+        cursor.execute("DELETE FROM academic_branch_admin_scopes WHERE LOWER(username) = LOWER(?) AND vendor_id = ?", (normalized, g.vendor_id))
+        cursor.execute(
+            "DELETE FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) = 'branch_admin'",
+            (normalized, g.vendor_id),
+        )
+        conn.commit()
+        log_audit("branch_admin_deleted", {"username": normalized}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/timetable", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_timetable_save():
+    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
+        return jsonify({"error": "Academic timetable permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        ensure_academic_access_tables(conn)
+        entry_id = save_timetable_entry(conn, g.vendor_id, g.username, g.user_role, request.get_json(silent=True) or {})
+        conn.commit()
+        log_audit("academic_timetable_saved", {"entry_id": entry_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "id": entry_id})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/timetable/<int:entry_id>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_timetable_delete(entry_id):
+    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
+        return jsonify({"error": "Academic timetable permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        ensure_academic_access_tables(conn)
+        delete_timetable_entry(conn, g.vendor_id, g.username, g.user_role, entry_id)
+        conn.commit()
+        log_audit("academic_timetable_deleted", {"entry_id": entry_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
 @academic_bp.route("/academic/faculty-assignments", methods=["POST"])
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_faculty_assignment_create():
-    if g.user_role not in ACADEMIC_ACCESS_ROLES:
+    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
         return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -202,7 +339,7 @@ def academic_faculty_assignment_create():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_faculty_assignment_delete(assignment_id):
-    if g.user_role not in ACADEMIC_ACCESS_ROLES:
+    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
         return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -330,7 +467,7 @@ def academic_promotion_queue_apply(batch_id):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_config():
-    if g.user_role not in (MANAGER_ROLES | {"year_admin"}):
+    if g.user_role not in (MANAGER_ROLES | {"year_admin", "branch_admin"}):
         return jsonify({"error": "Academic configuration permission required", "code": "FORBIDDEN"}), 403
     if not g.vendor_id:
         return jsonify({"error": "Vendor context is required", "code": "MISSING_VENDOR"}), 400
@@ -352,6 +489,19 @@ def academic_config():
             config["sessions"] = [item for item in config["sessions"] if int(item["id"]) in session_ids]
             if not all_programs:
                 config["programs"] = [item for item in config["programs"] if int(item["id"]) in program_ids]
+        elif g.user_role == "branch_admin":
+            ensure_academic_access_tables(conn)
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT academic_session_id, program_id FROM academic_branch_admin_scopes
+                   WHERE vendor_id = ? AND LOWER(username) = LOWER(?) AND is_active = 1""",
+                (g.vendor_id, g.username),
+            )
+            rows = cursor.fetchall() or []
+            session_ids = {int(row[0]) for row in rows}
+            program_ids = {int(row[1]) for row in rows}
+            config["sessions"] = [item for item in config["sessions"] if int(item["id"]) in session_ids]
+            config["programs"] = [item for item in config["programs"] if int(item["id"]) in program_ids]
         return jsonify({"success": True, **config})
     finally:
         conn.close()
@@ -414,6 +564,13 @@ def academic_session_delete(session_id):
             )
             if int(cur.fetchone()[0] or 0):
                 return jsonify({"error": "This session is used by a promotion queue and cannot be deleted"}), 409
+            cur.execute(
+                """SELECT COUNT(*) FROM academic_branch_admin_scopes
+                   WHERE vendor_id = %s AND academic_session_id = %s""",
+                (g.vendor_id, session_id),
+            )
+            if int(cur.fetchone()[0] or 0):
+                return jsonify({"error": "Remove Branch Admin scopes for this session before deleting it"}), 409
             cur.execute(
                 "DELETE FROM academic_sessions WHERE id = %s AND vendor_id = %s",
                 (session_id, g.vendor_id),
@@ -487,6 +644,12 @@ def academic_program_delete(program_id):
             )
             if int(cur.fetchone()[0] or 0):
                 return jsonify({"error": "This program is used by a promotion queue and cannot be deleted"}), 409
+            cur.execute(
+                "SELECT COUNT(*) FROM academic_branch_admin_scopes WHERE vendor_id = %s AND program_id = %s",
+                (g.vendor_id, program_id),
+            )
+            if int(cur.fetchone()[0] or 0):
+                return jsonify({"error": "Remove Branch Admin scopes for this program before deleting it"}), 409
             cur.execute(
                 "DELETE FROM academic_programs WHERE id = %s AND vendor_id = %s",
                 (program_id, g.vendor_id),

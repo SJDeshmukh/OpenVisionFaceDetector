@@ -2879,6 +2879,10 @@ def _legacy_delete_vendor(vendor_id):
             "advance_revisions", "advances", "leave_requests", "person_embeddings",
             "report_delivery_jobs", "automated_report_deliveries", "automated_report_schedules",
             "xchat_messages", "xchat_token_usage", "xchat_conversations", "class_thresholds",
+            "academic_timetable_entries", "faculty_academic_assignments",
+            "academic_branch_admin_scopes", "academic_admin_scopes",
+            "academic_promotion_items", "academic_promotion_batches",
+            "student_enrollment_audit", "student_enrollments",
             # Tables that reference vendors directly
             "class_batches", "attendance", "lectures",
             "system_users", "parent_tokens", "parent_users",
@@ -2967,6 +2971,14 @@ def _legacy_delete_vendor(vendor_id):
             ("attendance", f"DELETE FROM attendance WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("student_parents", f"DELETE FROM student_parents WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("face_reset_requests", f"DELETE FROM face_reset_requests WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("academic_timetable_entries", f"DELETE FROM academic_timetable_entries WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("faculty_academic_assignments", f"DELETE FROM faculty_academic_assignments WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("academic_promotion_items", f"DELETE FROM academic_promotion_items WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("academic_promotion_batches", f"DELETE FROM academic_promotion_batches WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("student_enrollment_audit", f"DELETE FROM student_enrollment_audit WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("student_enrollments", f"DELETE FROM student_enrollments WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("academic_branch_admin_scopes", f"DELETE FROM academic_branch_admin_scopes WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("academic_admin_scopes", f"DELETE FROM academic_admin_scopes WHERE vendor_id = {placeholder}", (vendor_id,)),
 
             # 3. Parent user tokens & users
             ("parent_tokens", f"DELETE FROM parent_tokens WHERE vendor_id = {placeholder}", (vendor_id,)),

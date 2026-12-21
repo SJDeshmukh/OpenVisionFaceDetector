@@ -8,7 +8,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from services.academic_access_service import replace_year_admin_scopes
+from services.academic_access_service import replace_branch_admin_scopes, replace_year_admin_scopes
 from services.academic_lifecycle_service import (
     AcademicLifecycleError,
     create_academic_program,
@@ -50,6 +50,7 @@ def promotion_db():
         INSERT INTO system_users (username, role, vendor_id) VALUES
             ('admin@example.edu', 'vendor_admin', 8),
             ('year@example.edu', 'year_admin', 8),
+            ('branch@example.edu', 'branch_admin', 8),
             ('faculty@example.edu', 'faculty', 8),
             ('outsider@example.edu', 'faculty', 8);
         INSERT INTO faces (vendor_id, name) VALUES
@@ -83,6 +84,9 @@ def promotion_db():
     }, "admin@example.edu")
     replace_year_admin_scopes(conn, 8, "year@example.edu", [{
         "academic_session_id": source_session, "program_id": program, "year_of_study": 1,
+    }], "admin@example.edu")
+    replace_branch_admin_scopes(conn, 8, "branch@example.edu", [{
+        "academic_session_id": source_session, "program_id": program,
     }], "admin@example.edu")
     conn.execute(
         """INSERT INTO faculty_academic_assignments
@@ -147,7 +151,7 @@ def test_student_cannot_be_added_to_two_open_queues(promotion_db):
     assert duplicate.value.code == "PROMOTION_ALREADY_QUEUED"
 
 
-def test_only_assigned_faculty_can_prepare_class_queue(promotion_db):
+def test_branch_admin_can_prepare_but_faculty_cannot(promotion_db):
     conn, _, target_session, _, source_class = promotion_db
     with pytest.raises(AcademicLifecycleError) as denied:
         create_promotion_batch(conn, 8, "outsider@example.edu", "faculty", {
@@ -155,7 +159,7 @@ def test_only_assigned_faculty_can_prepare_class_queue(promotion_db):
         })
     assert denied.value.status == 403
 
-    batch_id = create_promotion_batch(conn, 8, "faculty@example.edu", "faculty", {
+    batch_id = create_promotion_batch(conn, 8, "branch@example.edu", "branch_admin", {
         "source_class_id": source_class, "target_session_id": target_session,
     })
     assert batch_id

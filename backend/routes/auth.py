@@ -193,7 +193,7 @@ def change_password():
         role = account["role"] if hasattr(account, "keys") else account[1]
         has_set_password = account["has_set_password"] if hasattr(account, "keys") else account[2]
         force_change = account["force_password_change"] if hasattr(account, "keys") else account[3]
-        is_required_change = force_change == 1 or (role in {"user", "student", "faculty", "year_admin"} and has_set_password != 1)
+        is_required_change = force_change == 1 or (role in {"user", "student", "faculty", "year_admin", "branch_admin"} and has_set_password != 1)
         current_password = str((request.json or {}).get("current_password") or "")
         if not is_required_change and not verify_password(current_password, stored_password):
             return jsonify({"error": "Current password is required"}), 403
@@ -1121,7 +1121,7 @@ def register_user():
     caller_vendor_id, error = authenticate_vendor_access()
     if error:
         return error
-    if g.user_role not in ['super_admin', 'vendor_admin', 'admin', 'owner']:
+    if g.user_role not in ['super_admin', 'vendor_admin', 'admin', 'owner', 'branch_admin']:
         return jsonify({"error": "Access Denied: Admin or Owner privileges required"}), 403
 
     data = request.json or {}
@@ -1130,6 +1130,8 @@ def register_user():
     role = str(data.get("role") or "user").strip().lower()
     if role not in {"user", "faculty", "owner", "vendor_admin", "admin"}:
         return jsonify({"error": "Invalid account role"}), 400
+    if g.user_role == "branch_admin" and role != "faculty":
+        return jsonify({"error": "Branch Admins can only register faculty accounts"}), 403
     if not is_valid_login_email(username):
         return jsonify({"error": "A valid email address is required for login"}), 400
     if len(password) < 8:
