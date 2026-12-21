@@ -1,0 +1,148 @@
+import { useEffect, useMemo, useState } from 'react';
+import axios from 'axios';
+import { Download, Loader2, Plus, Search, Upload, Users, X } from 'lucide-react';
+import { API_URL } from '../config';
+
+const emptyForm = { name: '', admission_number: '', phone: '', email: '', roll_number: '', class_id: '', face_image: '' };
+const PAGE_SIZE = 20;
+
+const fileAsDataUrl = file => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result);
+  reader.onerror = reject;
+  reader.readAsDataURL(file);
+});
+
+const classLabel = item => item.label || [item.session_code, item.program_code || item.branch, `Year ${item.year_of_study || item.class_year}`, item.semester ? `Semester ${item.semester}` : '', item.division ? `Division ${item.division}` : ''].filter(Boolean).join(' · ');
+
+const BranchStudents = () => {
+  const [classes, setClasses] = useState([]);
+  const [students, setStudents] = useState([]);
+  const [classId, setClassId] = useState('');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState(emptyForm);
+  const [showAdd, setShowAdd] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [importFile, setImportFile] = useState(null);
+  const [importing, setImporting] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  const loadStudents = async selectedClass => {
+    setLoading(true);
+    try {
+      const response = await axios.get(`${API_URL}/persons`, {
+        params: { person_type: 'student', include_images: false, ...(selectedClass ? { class_id: selectedClass } : {}) },
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      setStudents(response.data?.persons || []);
+      setError('');
+    } catch (requestError) {
+      setStudents([]);
+      setError(requestError.response?.data?.error || 'Could not load branch students.');
+    } finally { setLoading(false); }
+  };
+
+  useEffect(() => {
+    axios.get(`${API_URL}/classes`).then(response => {
+      const rows = response.data?.classes || [];
+      setClasses(rows);
+      if (rows.length === 1) {
+        setClassId(String(rows[0].id));
+        setForm(current => ({ ...current, class_id: String(rows[0].id) }));
+      }
+    }).catch(requestError => setError(requestError.response?.data?.error || 'Could not load assigned branch classes.'));
+    loadStudents('');
+  }, []);
+
+  useEffect(() => { setPage(1); loadStudents(classId); }, [classId]);
+  const filtered = useMemo(() => students.filter(student => {
+    const text = `${student.name || ''} ${student.display_id || ''} ${student.custom_data?.student_id || ''} ${student.custom_data?.roll_number || ''}`.toLowerCase();
+    return text.includes(search.trim().toLowerCase());
+  }), [students, search]);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const visible = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  const openAdd = () => {
+    setForm({ ...emptyForm, class_id: classId || (classes.length === 1 ? String(classes[0].id) : '') });
+    setMessage(''); setError(''); setShowAdd(true);
+  };
+  const submitStudent = async event => {
+    event.preventDefault();
+    if (!form.class_id || !form.name.trim() || !form.admission_number.trim()) {
+      setError('Class, student name and admission number are required.'); return;
+    }
+    const selectedClass = classes.find(item => String(item.id) === String(form.class_id));
+    if (!selectedClass) { setError('Select one of your assigned classes.'); return; }
+    setSaving(true); setError('');
+    try {
+      const customData = {
+        person_type: 'student', class_id: String(selectedClass.id),
+        student_id: form.admission_number.trim(), admission_number: form.admission_number.trim(),
+        roll_number: form.roll_number.trim(), email: form.email.trim(),
+      };
+      await axios.post(`${API_URL}/sync/upload`, {
+        name: form.name.trim(), phone: form.phone.trim(), person_type: 'student',
+        class_id: String(selectedClass.id), class_year: selectedClass.class_year,
+        division: selectedClass.division, branch: selectedClass.branch,
+        face_image: form.face_image || undefined, custom_data: JSON.stringify(customData),
+      });
+      setShowAdd(false); setMessage(`${form.name.trim()} was added to ${classLabel(selectedClass)}.`);
+      if (classId !== String(selectedClass.id)) setClassId(String(selectedClass.id));
+      else await loadStudents(classId);
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not add the student.');
+    } finally { setSaving(false); }
+  };
+  const selectPhoto = async event => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/') || file.size > 5 * 1024 * 1024) {
+      setError('Use a JPG, PNG or WebP photo smaller than 5 MB.'); return;
+    }
+    const image = await fileAsDataUrl(file);
+    setForm(current => ({ ...current, face_image: image }));
+  };
+  const downloadTemplate = () => {
+    const rows = [
+      ['admission_number', 'student_name', 'roll_number', 'phone', 'email', 'parent_name', 'parent_phone'],
+      ['ADM-001', 'Sample Student', '1', '9000000001', 'student@example.com', 'Sample Parent', '9000000101'],
+    ];
+    const csv = rows.map(row => row.map(value => `"${String(value).replaceAll('"', '""')}"`).join(',')).join('\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a'); link.href = url; link.download = 'branch_student_import_template.csv'; link.click(); URL.revokeObjectURL(url);
+  };
+  const importStudents = async event => {
+    event.preventDefault();
+    if (!classId || !importFile) { setError('Select a target class and import file.'); return; }
+    if (importFile.size > 10 * 1024 * 1024) { setError('Import files must be 10 MB or smaller.'); return; }
+    setImporting(true); setError('');
+    try {
+      const payload = new FormData(); payload.append('file', importFile); payload.append('class_id', classId);
+      const response = await axios.post(`${API_URL}/bulk-registration/upload`, payload, { headers: { 'Content-Type': 'multipart/form-data' } });
+      setShowImport(false); setImportFile(null);
+      setMessage(response.data?.message || 'Student import completed.');
+      if (response.data?.errors?.length) {
+        setError(`${response.data.skipped || response.data.errors.length} row(s) were skipped. ${response.data.errors[0]}`);
+      }
+      await loadStudents(classId);
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not import students.');
+    } finally { setImporting(false); }
+  };
+
+  return <div className="space-y-6">
+    <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"><div><h1 className="text-2xl font-bold text-slate-800">Branch Students</h1><p className="mt-1 text-sm text-slate-500">Add and import students only within your assigned branch, session and year.</p></div><div className="flex gap-2"><button onClick={() => { setShowImport(true); setError(''); setMessage(''); }} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 font-semibold text-slate-700"><Upload size={17} />Bulk Import</button><button onClick={openAdd} className="flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 font-semibold text-white"><Plus size={17} />Add Student</button></div></div>
+    {message && <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{message}</div>}
+    {error && <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}
+    <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><div className="grid grid-cols-1 gap-3 md:grid-cols-2"><select value={classId} onChange={event => setClassId(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All assigned classes</option>{classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select><label className="relative"><Search size={17} className="absolute left-3 top-3 text-slate-400" /><input value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Search student, admission or roll number" className="w-full rounded-lg border border-slate-300 py-2.5 pl-10 pr-3" /></label></div></section>
+    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><div className="flex items-center justify-between border-b border-slate-200 p-4"><div className="flex items-center gap-2 font-semibold text-slate-800"><Users size={18} className="text-violet-600" />Students</div><span className="text-sm text-slate-500">{filtered.length} records</span></div>{loading ? <div className="flex justify-center py-16 text-slate-500"><Loader2 className="mr-2 animate-spin" />Loading students…</div> : !visible.length ? <div className="py-16 text-center text-sm text-slate-500">No students found in this scope.</div> : <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="bg-slate-50 text-left text-slate-500"><tr><th className="px-4 py-3">Student</th><th className="px-4 py-3">Admission No.</th><th className="px-4 py-3">Roll No.</th><th className="px-4 py-3">Class</th><th className="px-4 py-3">Face</th></tr></thead><tbody>{visible.map(student => <tr key={student.id} className="border-t border-slate-100"><td className="px-4 py-3"><div className="font-medium text-slate-800">{student.name}</div><div className="text-xs text-slate-500">{student.phone || student.custom_data?.email || 'No contact'}</div></td><td className="px-4 py-3 text-slate-600">{student.custom_data?.student_id || student.custom_data?.admission_number || '—'}</td><td className="px-4 py-3 text-slate-600">{student.custom_data?.roll_number || '—'}</td><td className="px-4 py-3 text-slate-600">{[student.custom_data?.branch, student.custom_data?.class_year ? `Year ${student.custom_data.class_year}` : '', student.custom_data?.division].filter(Boolean).join(' · ') || '—'}</td><td className="px-4 py-3"><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${student.image_url || student.face_image ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>{student.image_url || student.face_image ? 'Registered' : 'Pending'}</span></td></tr>)}</tbody></table></div>}<div className="flex items-center justify-between border-t border-slate-200 p-4 text-sm"><span className="text-slate-500">Page {page} of {totalPages}</span><div className="flex gap-2"><button disabled={page <= 1} onClick={() => setPage(current => current - 1)} className="rounded-lg border px-3 py-1.5 disabled:opacity-40">Previous</button><button disabled={page >= totalPages} onClick={() => setPage(current => current + 1)} className="rounded-lg border px-3 py-1.5 disabled:opacity-40">Next</button></div></div></section>
+    {showAdd && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"><form onSubmit={submitStudent} className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-5 flex items-center justify-between"><div><h2 className="text-xl font-bold text-slate-800">Add Student</h2><p className="text-sm text-slate-500">The selected class must belong to your branch.</p></div><button type="button" onClick={() => setShowAdd(false)}><X /></button></div>{error && <div className="mb-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}<div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><select required value={form.class_id} onChange={event => setForm(current => ({ ...current, class_id: event.target.value }))} className="sm:col-span-2 rounded-lg border px-3 py-2.5"><option value="">Select session, branch, year and division</option>{classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select><input required value={form.name} onChange={event => setForm(current => ({ ...current, name: event.target.value }))} placeholder="Student name" className="rounded-lg border px-3 py-2.5" /><input required value={form.admission_number} onChange={event => setForm(current => ({ ...current, admission_number: event.target.value }))} placeholder="Admission number" className="rounded-lg border px-3 py-2.5" /><input value={form.roll_number} onChange={event => setForm(current => ({ ...current, roll_number: event.target.value }))} placeholder="Roll number" className="rounded-lg border px-3 py-2.5" /><input value={form.phone} onChange={event => setForm(current => ({ ...current, phone: event.target.value }))} placeholder="Phone" className="rounded-lg border px-3 py-2.5" /><input type="email" value={form.email} onChange={event => setForm(current => ({ ...current, email: event.target.value }))} placeholder="Student email" className="sm:col-span-2 rounded-lg border px-3 py-2.5" /><label className="sm:col-span-2 rounded-lg border border-dashed p-3 text-sm text-slate-600">Optional student face photo<input type="file" accept="image/jpeg,image/png,image/webp" onChange={selectPhoto} className="mt-2 block w-full text-xs" /></label></div><div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setShowAdd(false)} className="rounded-lg border px-4 py-2">Cancel</button><button disabled={saving} className="flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 font-semibold text-white disabled:opacity-50">{saving && <Loader2 size={16} className="animate-spin" />}Add Student</button></div></form></div>}
+    {showImport && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"><form onSubmit={importStudents} className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-5 flex items-center justify-between"><div><h2 className="text-xl font-bold text-slate-800">Bulk Import Students</h2><p className="text-sm text-slate-500">Every row will be assigned to the selected class.</p></div><button type="button" onClick={() => setShowImport(false)}><X /></button></div>{error && <div className="mb-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}<select required value={classId} onChange={event => setClassId(event.target.value)} className="mb-3 w-full rounded-lg border px-3 py-2.5"><option value="">Select target class</option>{classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select><input required type="file" accept=".csv,.xls,.xlsx" onChange={event => setImportFile(event.target.files?.[0] || null)} className="w-full rounded-lg border p-3 text-sm" /><button type="button" onClick={downloadTemplate} className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm font-semibold text-slate-700"><Download size={16} />Download CSV Template</button><p className="mt-3 text-xs text-slate-500">No row limit. Maximum file size is 10 MB. Admission number and student name are required.</p><div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setShowImport(false)} className="rounded-lg border px-4 py-2">Cancel</button><button disabled={importing} className="flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 font-semibold text-white disabled:opacity-50">{importing && <Loader2 size={16} className="animate-spin" />}Import Students</button></div></form></div>}
+  </div>;
+};
+
+export default BranchStudents;

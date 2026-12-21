@@ -331,6 +331,84 @@ def faculty_can_use_class_subject(cursor, vendor_id, username, class_year, divis
     return bool(cursor.fetchone())
 
 
+def faculty_can_access_class(conn, vendor_id, username, class_id=None, class_year="", division="", branch=""):
+    """Return the assigned class record for a faculty login, if any."""
+    wanted_id = str(class_id or "").strip()
+    wanted_scope = tuple(str(value or "").strip().casefold() for value in (class_year, division, branch))
+    for item in list_faculty_assigned_classes(conn, vendor_id, username):
+        if wanted_id and str(item.get("id") or "") == wanted_id:
+            return item
+        actual_scope = tuple(
+            str(item.get(key) or "").strip().casefold()
+            for key in ("class_year", "division", "branch")
+        )
+        if any(wanted_scope) and all(
+            not expected or expected == actual
+            for expected, actual in zip(wanted_scope, actual_scope)
+        ):
+            return item
+    return None
+
+
+def faculty_can_access_student(conn, vendor_id, username, person_id):
+    """Authorize a student against the faculty's normalized/legacy class scopes."""
+    try:
+        person_id = int(person_id)
+    except (TypeError, ValueError):
+        return False
+    assigned = list_faculty_assigned_classes(conn, vendor_id, username)
+    if not assigned:
+        return False
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT f.custom_data,
+                  (SELECT su.role FROM system_users su
+                   WHERE su.person_id = f.id AND su.vendor_id = f.vendor_id
+                   ORDER BY CASE WHEN LOWER(su.role) = 'faculty' THEN 0 ELSE 1 END
+                   LIMIT 1) AS system_role
+           FROM faces f WHERE f.id = ? AND f.vendor_id = ?""",
+        (person_id, vendor_id),
+    )
+    face = cursor.fetchone()
+    if not face:
+        return False
+    from services.person_scope_service import class_scope_matches, person_type_for
+    if person_type_for(face[0], face[1], "college") != "student":
+        return False
+
+    cursor.execute(
+        """SELECT class_id, academic_session_id, program_id, year_of_study,
+                  semester, division
+           FROM student_enrollments
+           WHERE vendor_id = ? AND person_id = ? AND status = 'ACTIVE'
+           ORDER BY effective_from DESC, id DESC""",
+        (vendor_id, person_id),
+    )
+    for enrollment in cursor.fetchall() or []:
+        for scope in assigned:
+            if enrollment[0] is not None and int(enrollment[0]) == int(scope["id"]):
+                return True
+            if (
+                scope.get("academic_session_id") is not None
+                and int(enrollment[1] or 0) == int(scope["academic_session_id"])
+                and int(enrollment[2] or 0) == int(scope.get("program_id") or 0)
+                and int(enrollment[3] or 0) == int(scope.get("year_of_study") or 0)
+                and (scope.get("semester") is None or int(enrollment[4] or 0) == int(scope["semester"]))
+                and (not str(scope.get("division") or "").strip()
+                     or str(enrollment[5] or "").strip().casefold() == str(scope["division"]).strip().casefold())
+            ):
+                return True
+
+    return any(
+        class_scope_matches(
+            face[0], class_id=scope.get("id"),
+            class_year=scope.get("class_year"), division=scope.get("division"),
+            branch=scope.get("branch"),
+        )
+        for scope in assigned
+    )
+
+
 def _normalize_event_type_payload(payload):
     name = " ".join(str(payload.get("name") or "").strip().split())
     category = str(payload.get("category") or "OTHER").strip().upper()
@@ -605,6 +683,61 @@ def class_in_branch_admin_scope(conn, vendor_id, username, class_id):
         (class_id, vendor_id, username),
     )
     return bool(cursor.fetchone())
+
+
+def branch_admin_can_access_student(conn, vendor_id, username, person_id):
+    """Return whether a student currently belongs to the admin's branch scope."""
+    try:
+        person_id = int(person_id)
+    except (TypeError, ValueError):
+        return False
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT f.custom_data,
+                  (SELECT su.role FROM system_users su
+                   WHERE su.person_id = f.id AND su.vendor_id = f.vendor_id
+                   ORDER BY CASE WHEN LOWER(su.role) = 'faculty' THEN 0 ELSE 1 END
+                   LIMIT 1)
+           FROM faces f WHERE f.id = ? AND f.vendor_id = ?""",
+        (person_id, vendor_id),
+    )
+    face = cursor.fetchone()
+    if not face:
+        return False
+    from services.person_scope_service import class_scope_matches, person_type_for
+    if person_type_for(face[0], face[1], "college") != "student":
+        return False
+    cursor.execute(
+        """SELECT DISTINCT c.id, c.class_year, c.division, c.branch
+           FROM classes c JOIN academic_branch_admin_scopes s
+             ON s.vendor_id = c.vendor_id AND s.academic_session_id = c.academic_session_id
+            AND s.program_id = c.program_id
+           WHERE c.vendor_id = ? AND LOWER(s.username) = LOWER(?) AND s.is_active = 1""",
+        (vendor_id, username),
+    )
+    classes = [
+        {"id": row[0], "class_year": row[1], "division": row[2], "branch": row[3]}
+        for row in (cursor.fetchall() or [])
+    ]
+    if not classes:
+        return False
+    class_ids = [int(item["id"]) for item in classes]
+    marks = ",".join("?" for _ in class_ids)
+    cursor.execute(
+        f"""SELECT 1 FROM student_enrollments
+            WHERE vendor_id = ? AND person_id = ? AND status = 'ACTIVE'
+              AND class_id IN ({marks}) LIMIT 1""",
+        (vendor_id, person_id, *class_ids),
+    )
+    if cursor.fetchone():
+        return True
+    return any(
+        class_scope_matches(
+            face[0], class_id=item["id"], class_year=item["class_year"],
+            division=item["division"], branch=item["branch"],
+        )
+        for item in classes
+    )
 
 
 def save_institution_holiday(conn, vendor_id, actor, payload):

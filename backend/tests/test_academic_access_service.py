@@ -11,11 +11,13 @@ if str(BACKEND) not in sys.path:
 
 from services.academic_access_service import (
     assign_faculty,
+    branch_admin_can_access_student,
     class_in_branch_admin_scope,
     class_in_year_admin_scope,
     delete_academic_calendar_event,
     delete_timetable_entry,
     ensure_academic_access_tables,
+    faculty_can_access_student,
     faculty_can_use_class_subject,
     list_faculty_assigned_classes,
     list_academic_access,
@@ -151,6 +153,23 @@ def test_faculty_assignment_is_scoped_and_keeps_class_mapping_in_sync(access_db)
     mapped = json.loads(access_db.execute("SELECT mapped_subjects FROM classes WHERE id = ?", (allowed,)).fetchone()[0])
     assert mapped == [{"subject": "Data Structures", "faculty": "faculty@example.edu"}]
 
+    access_db.execute(
+        """INSERT INTO faces (id, vendor_id, name, designation, custom_data)
+           VALUES (2, 8, 'Assigned Student', 'Student', ?)""",
+        (json.dumps({"person_type": "student", "class_id": str(allowed),
+                     "class_year": "1", "division": "A", "branch": "CSE"}),),
+    )
+    access_db.execute(
+        """INSERT INTO faces (id, vendor_id, name, designation, custom_data)
+           VALUES (3, 8, 'Other Student', 'Student', ?)""",
+        (json.dumps({"person_type": "student", "class_year": "2",
+                     "division": "A", "branch": "CSE"}),),
+    )
+    access_db.commit()
+    assert faculty_can_access_student(access_db, 8, "faculty@example.edu", 2)
+    assert not faculty_can_access_student(access_db, 8, "faculty@example.edu", 3)
+    assert not faculty_can_access_student(access_db, 9, "faculty@example.edu", 2)
+
     with pytest.raises(AcademicLifecycleError) as forbidden:
         assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
             "faculty_username": "faculty@example.edu", "class_id": denied,
@@ -217,6 +236,34 @@ def test_branch_admin_scope_controls_faculty_and_timetable(access_db):
             "subject_name": "Statistics",
         })
     assert forbidden.value.status == 403
+
+
+def test_branch_admin_student_access_is_limited_to_assigned_program(access_db):
+    session, program, other_program, allowed, _ = _structure(access_db)
+    access_db.execute(
+        """INSERT INTO classes
+           (vendor_id, class_year, division, branch, label, mapped_subjects,
+            academic_session_id, program_id, year_of_study, semester, status)
+           VALUES (8, '1', 'A', 'BSC', 'BSC Year 1 A', '[]', ?, ?, 1, 1, 'ACTIVE')""",
+        (session, other_program),
+    )
+    outside_class = access_db.execute("SELECT last_insert_rowid()").fetchone()[0]
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    access_db.execute(
+        "INSERT INTO faces (id, vendor_id, name, custom_data) VALUES (20, 8, 'Allowed Student', ?)",
+        (json.dumps({"person_type": "student", "class_id": str(allowed)}),),
+    )
+    access_db.execute(
+        "INSERT INTO faces (id, vendor_id, name, custom_data) VALUES (21, 8, 'Outside Student', ?)",
+        (json.dumps({"person_type": "student", "class_id": str(outside_class)}),),
+    )
+    access_db.commit()
+
+    assert branch_admin_can_access_student(access_db, 8, "branch@example.edu", 20)
+    assert not branch_admin_can_access_student(access_db, 8, "branch@example.edu", 21)
+    assert not branch_admin_can_access_student(access_db, 9, "branch@example.edu", 20)
 
 
 def test_branch_calendar_overrides_timetable_and_controls_attendance(access_db):

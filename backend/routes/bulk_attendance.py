@@ -13,7 +13,7 @@ import uuid as _uuid
 import threading as _threading
 import time as _time
 from flask import Blueprint, request, jsonify, g, current_app
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from services.auth_service import authenticate_vendor_access, require_auth, verify_token, extract_token
 from db_factory import get_db_connection, set_row_factory
 from utils import cache_delete_vendor_prefix, require_feature, vendor_has_feature
@@ -31,8 +31,13 @@ from services.attendance_ingestion_service import (
 )
 from domain.attendance import AttendanceEventSource
 from services.academic_access_service import (
+    INSTITUTION_ADMIN_ROLES,
+    class_in_branch_admin_scope,
     ensure_academic_access_tables,
+    faculty_can_access_class,
+    faculty_can_access_student,
     faculty_can_use_class_subject,
+    list_academic_access,
     list_faculty_assigned_classes,
 )
 
@@ -197,6 +202,105 @@ def _student_face(c, vendor_id, person_id, class_year="", division="", branch=""
     ):
         return None
     return row
+
+
+def _faculty_student_ids(c, vendor_id, assigned_classes):
+    """Resolve the union of normalized and legacy students in assigned scopes."""
+    if not assigned_classes:
+        return set()
+    allowed = set()
+    c.execute(
+        """SELECT person_id, class_id, academic_session_id, program_id,
+                  year_of_study, semester, division
+           FROM student_enrollments
+           WHERE vendor_id = ? AND status = 'ACTIVE'""",
+        (vendor_id,),
+    )
+    for enrollment in c.fetchall() or []:
+        for scope in assigned_classes:
+            class_match = enrollment[1] is not None and int(enrollment[1]) == int(scope["id"])
+            academic_match = (
+                scope.get("academic_session_id") is not None
+                and int(enrollment[2] or 0) == int(scope["academic_session_id"])
+                and int(enrollment[3] or 0) == int(scope.get("program_id") or 0)
+                and int(enrollment[4] or 0) == int(scope.get("year_of_study") or 0)
+                and (scope.get("semester") is None or int(enrollment[5] or 0) == int(scope["semester"]))
+                and (not str(scope.get("division") or "").strip()
+                     or str(enrollment[6] or "").strip().casefold() == str(scope["division"]).strip().casefold())
+            )
+            if class_match or academic_match:
+                allowed.add(int(enrollment[0]))
+                break
+
+    c.execute(
+        """SELECT f.id, f.custom_data,
+                  (SELECT su.role FROM system_users su
+                   WHERE su.person_id = f.id AND su.vendor_id = f.vendor_id
+                   ORDER BY CASE WHEN LOWER(su.role) = 'faculty' THEN 0 ELSE 1 END
+                   LIMIT 1) AS system_role
+           FROM faces f WHERE f.vendor_id = ?""",
+        (vendor_id,),
+    )
+    vertical = vendor_vertical(c, vendor_id)
+    for person_id, custom_data, system_role in c.fetchall() or []:
+        if person_type_for(custom_data, system_role, vertical) != "student":
+            continue
+        if any(
+            class_scope_matches(
+                custom_data, class_id=scope.get("id"),
+                class_year=scope.get("class_year"), division=scope.get("division"),
+                branch=scope.get("branch"),
+            )
+            for scope in assigned_classes
+        ):
+            allowed.add(int(person_id))
+    return allowed
+
+
+def _academic_attendance_classes(conn, vendor_id, username, role):
+    """Return only classes the current academic role may inspect."""
+    if role == "faculty":
+        return list_faculty_assigned_classes(conn, vendor_id, username)
+    if role not in INSTITUTION_ADMIN_ROLES and role != "branch_admin":
+        return []
+    access = list_academic_access(conn, vendor_id, username, role)
+    classes = access.get("classes") or []
+    assignments = access.get("assignments") or []
+    subjects = access.get("subjects") or []
+    by_class = {}
+    for assignment in assignments:
+        by_class.setdefault(str(assignment.get("class_id")), set()).add(
+            str(assignment.get("subject_name") or "").strip()
+        )
+    for item in classes:
+        names = by_class.get(str(item.get("id")), set())
+        names.update(
+            str(mapping.get("subject") or "").strip()
+            for mapping in (item.get("mapped_subjects") or [])
+            if isinstance(mapping, dict)
+        )
+        for subject in subjects:
+            if (
+                str(subject.get("academic_session_id")) == str(item.get("academic_session_id"))
+                and str(subject.get("program_id")) == str(item.get("program_id"))
+                and str(subject.get("year_of_study")) == str(item.get("year_of_study"))
+                and (subject.get("semester") is None or str(subject.get("semester")) == str(item.get("semester")))
+            ):
+                names.add(str(subject.get("name") or "").strip())
+        item["attendance_subjects"] = sorted(name for name in names if name)
+    return classes
+
+
+def _academic_class_allowed(conn, vendor_id, username, role, class_id):
+    if role == "faculty":
+        return faculty_can_access_class(conn, vendor_id, username, class_id=class_id)
+    if role == "branch_admin":
+        return class_in_branch_admin_scope(conn, vendor_id, username, class_id)
+    if role in INSTITUTION_ADMIN_ROLES:
+        cursor = conn.cursor()
+        cursor.execute("SELECT 1 FROM classes WHERE id = ? AND vendor_id = ?", (class_id, vendor_id))
+        return bool(cursor.fetchone())
+    return False
 
 
 def _upsert_config(c, vendor_id, fields_json, now):
@@ -1070,6 +1174,140 @@ def get_parent_lecture_attendance():
 
 # ── Faculty Mobile Sync ───────────────────────────────────────────────────────
 
+@bulk_attendance_bp.route("/bulk-attendance/academic/scopes", methods=["GET"])
+@require_feature("bulk_image_attendance", "classes", "lecture_wise_reports")
+@require_auth()
+def academic_attendance_scopes():
+    role = str(g.user_role or "").lower()
+    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "faculty"}:
+        return jsonify({"error": "Academic attendance access is not available for this role"}), 403
+    conn = get_db_connection()
+    try:
+        ensure_academic_access_tables(conn)
+        classes = _academic_attendance_classes(conn, g.vendor_id, g.username, role)
+        return jsonify({"classes": classes, "role": role})
+    finally:
+        conn.close()
+
+
+@bulk_attendance_bp.route("/bulk-attendance/academic/records", methods=["GET"])
+@require_feature("bulk_image_attendance", "classes", "lecture_wise_reports")
+@require_auth()
+def academic_attendance_records():
+    """Role-scoped lecture attendance for one configured academic class and day."""
+    role = str(g.user_role or "").lower()
+    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "faculty"}:
+        return jsonify({"error": "Academic attendance access is not available for this role"}), 403
+    try:
+        class_id = int(request.args.get("class_id", ""))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Select a valid class"}), 400
+    day_value = str(request.args.get("date") or date.today().isoformat()).strip()[:10]
+    try:
+        selected_day = date.fromisoformat(day_value)
+    except ValueError:
+        return jsonify({"error": "Date must use YYYY-MM-DD format"}), 400
+    subject = " ".join(str(request.args.get("subject") or "").strip().split())
+    if len(subject) > 120:
+        return jsonify({"error": "Subject is too long"}), 400
+    lecture_id_value = str(request.args.get("lecture_id") or "").strip()
+
+    conn = _row(get_db_connection())
+    try:
+        ensure_academic_access_tables(conn)
+        allowed = _academic_class_allowed(conn, g.vendor_id, g.username, role, class_id)
+        if not allowed:
+            return jsonify({"error": "This class is outside your assigned academic scope"}), 403
+        c = conn.cursor()
+        c.execute(
+            """SELECT id, class_year, division, branch, label, academic_session_id,
+                      program_id, year_of_study, semester
+               FROM classes WHERE id = ? AND vendor_id = ?""",
+            (class_id, g.vendor_id),
+        )
+        class_row = c.fetchone()
+        if not class_row:
+            return jsonify({"error": "Class not found"}), 404
+        class_data = dict(class_row)
+        if role == "faculty" and subject and not faculty_can_use_class_subject(
+            c, g.vendor_id, g.username, class_data["class_year"],
+            class_data["division"], class_data["branch"], subject,
+        ):
+            return jsonify({"error": "This subject is not assigned to you for the selected class"}), 403
+
+        lecture_sql = """SELECT l.id, l.subject, l.lecture_date, l.start_time, l.teacher,
+                                COUNT(la.id) AS marked_count,
+                                SUM(CASE WHEN LOWER(la.status) = 'present' THEN 1 ELSE 0 END) AS present_count
+                         FROM lectures l
+                         LEFT JOIN lecture_attendance la ON la.lecture_id = l.id AND la.vendor_id = l.vendor_id
+                         WHERE l.vendor_id = ? AND l.lecture_date = ?
+                           AND (l.class_id = ? OR (l.class_id IS NULL
+                             AND LOWER(TRIM(COALESCE(l.class_year, ''))) = LOWER(TRIM(?))
+                             AND LOWER(TRIM(COALESCE(l.division, ''))) = LOWER(TRIM(?))
+                             AND LOWER(TRIM(COALESCE(l.branch, ''))) = LOWER(TRIM(?))))"""
+        params = [g.vendor_id, selected_day.isoformat(), class_id, class_data["class_year"] or "", class_data["division"] or "", class_data["branch"] or ""]
+        if subject:
+            lecture_sql += " AND LOWER(TRIM(l.subject)) = LOWER(TRIM(?))"
+            params.append(subject)
+        lecture_sql += " GROUP BY l.id, l.subject, l.lecture_date, l.start_time, l.teacher ORDER BY l.start_time DESC, l.id DESC"
+        c.execute(lecture_sql, tuple(params))
+        lectures = [dict(row) for row in (c.fetchall() or [])]
+        if role == "faculty":
+            lectures = [
+                lecture for lecture in lectures
+                if faculty_can_use_class_subject(
+                    c, g.vendor_id, g.username, class_data["class_year"],
+                    class_data["division"], class_data["branch"], lecture.get("subject") or "",
+                )
+            ]
+
+        selected_lecture = None
+        if lecture_id_value:
+            selected_lecture = next((item for item in lectures if str(item["id"]) == lecture_id_value), None)
+            if selected_lecture is None:
+                return jsonify({"error": "The selected lecture does not match these filters"}), 400
+        elif lectures:
+            selected_lecture = lectures[0]
+
+        roster_ids = _faculty_student_ids(c, g.vendor_id, [class_data])
+        students = []
+        if roster_ids:
+            marks = ",".join("?" for _ in roster_ids)
+            c.execute(
+                f"SELECT id, name, display_id FROM faces WHERE vendor_id = ? AND id IN ({marks}) ORDER BY name",
+                (g.vendor_id, *sorted(roster_ids)),
+            )
+            students = [{"person_id": row[0], "name": row[1], "display_id": row[2]} for row in (c.fetchall() or [])]
+        attendance = {}
+        if selected_lecture:
+            c.execute(
+                """SELECT la.person_id, LOWER(la.status), la.marked_at
+                   FROM lecture_attendance la
+                   WHERE la.vendor_id = ? AND la.lecture_id = ?""",
+                (g.vendor_id, selected_lecture["id"]),
+            )
+            attendance = {int(row[0]): {"status": row[1], "marked_at": row[2]} for row in (c.fetchall() or [])}
+        records = []
+        for student in students:
+            mark = attendance.get(int(student["person_id"]), {})
+            records.append({**student, "status": mark.get("status", "absent"), "marked_at": mark.get("marked_at")})
+        present = sum(1 for item in records if item["status"] == "present")
+        total = len(records)
+        return jsonify({
+            "class": class_data,
+            "date": selected_day.isoformat(),
+            "lectures": lectures,
+            "selected_lecture": selected_lecture,
+            "records": records,
+            "summary": {
+                "total": total, "present": present, "absent": max(0, total - present),
+                "percentage": round((present / total) * 100, 1) if total else 0,
+            },
+        })
+    finally:
+        conn.close()
+
+
 @bulk_attendance_bp.route("/bulk-attendance/faculty/classes", methods=["GET"])
 @require_feature("bulk_image_attendance", "classes")
 @require_auth()
@@ -1127,6 +1365,118 @@ def faculty_assigned_classes():
         })
 
     return jsonify({"classes": result})
+
+
+@bulk_attendance_bp.route("/bulk-attendance/faculty/dashboard", methods=["GET"])
+@require_feature("bulk_image_attendance", "classes", "lecture_wise_reports")
+@require_auth()
+def faculty_dashboard():
+    """Return attendance and correction metrics limited to this faculty login."""
+    if g.user_role != "faculty":
+        return jsonify({"error": "Faculty access required"}), 403
+
+    vendor_id = g.vendor_id
+    conn = get_db_connection()
+    try:
+        assigned = list_faculty_assigned_classes(conn, vendor_id, g.username)
+        c = conn.cursor()
+        student_ids = _faculty_student_ids(c, vendor_id, assigned)
+        faculty_ids = _get_faculty_identifiers(c, g.username, vendor_id)
+        c.execute(
+            """SELECT id, subject, class_year, division, branch, lecture_date,
+                      start_time, teacher, class_id
+               FROM lectures WHERE vendor_id = ?
+               ORDER BY lecture_date DESC, start_time DESC, id DESC LIMIT 500""",
+            (vendor_id,),
+        )
+        lecture_rows = []
+        for row in c.fetchall() or []:
+            if not _faculty_matches(row[7], faculty_ids):
+                continue
+            subject = str(row[1] or "").strip().casefold()
+            for scope in assigned:
+                same_class = row[8] is not None and int(row[8]) == int(scope["id"])
+                same_snapshot = all(
+                    not str(expected or "").strip()
+                    or str(expected or "").strip().casefold() == str(actual or "").strip().casefold()
+                    for expected, actual in zip(
+                        (scope.get("class_year"), scope.get("division"), scope.get("branch")),
+                        (row[2], row[3], row[4]),
+                    )
+                )
+                subjects = {
+                    str(item.get("subject") or "").strip().casefold()
+                    for item in scope.get("mapped_subjects") or []
+                }
+                if (same_class or same_snapshot) and subject in subjects:
+                    lecture_rows.append(row)
+                    break
+
+        lecture_ids = [int(row[0]) for row in lecture_rows]
+        counts = {}
+        if lecture_ids:
+            marks = ",".join("?" for _ in lecture_ids)
+            c.execute(
+                f"""SELECT lecture_id,
+                            SUM(CASE WHEN LOWER(status) = 'present' THEN 1 ELSE 0 END),
+                            COUNT(*)
+                     FROM lecture_attendance
+                     WHERE vendor_id = ? AND lecture_id IN ({marks})
+                     GROUP BY lecture_id""",
+                (vendor_id, *lecture_ids),
+            )
+            counts = {
+                int(row[0]): {"present": int(row[1] or 0), "validated": int(row[2] or 0)}
+                for row in c.fetchall() or []
+            }
+
+        c.execute(
+            """SELECT COUNT(*) FROM person_embeddings
+               WHERE vendor_id = ? AND LOWER(COALESCE(confirmed_by, '')) = LOWER(?)
+                 AND source = 'faculty_correction'""",
+            (vendor_id, g.username),
+        )
+        correction_count = int((c.fetchone() or [0])[0] or 0)
+        today = date.today().isoformat()
+        recent = []
+        for row in lecture_rows[:8]:
+            item_counts = counts.get(int(row[0]), {"present": 0, "validated": 0})
+            recent.append({
+                "id": int(row[0]), "subject": row[1] or "", "class_year": row[2] or "",
+                "division": row[3] or "", "branch": row[4] or "",
+                "lecture_date": str(row[5])[:10], "start_time": row[6] or "",
+                **item_counts,
+            })
+        trend = []
+        for offset in range(6, -1, -1):
+            day = (date.today() - timedelta(days=offset)).isoformat()
+            day_lectures = [row for row in lecture_rows if str(row[5])[:10] == day]
+            trend.append({
+                "date": day, "lectures": len(day_lectures),
+                "present": sum(counts.get(int(row[0]), {}).get("present", 0) for row in day_lectures),
+                "validated": sum(counts.get(int(row[0]), {}).get("validated", 0) for row in day_lectures),
+            })
+        subjects = sorted({
+            mapping["subject"]
+            for scope in assigned for mapping in scope.get("mapped_subjects") or []
+            if mapping.get("subject")
+        })
+        return jsonify({
+            "summary": {
+                "assigned_classes": len(assigned), "assigned_subjects": len(subjects),
+                "students": len(student_ids), "lectures": len(lecture_rows),
+                "validated_records": sum(item.get("validated", 0) for item in counts.values()),
+                "present_today": sum(
+                    counts.get(int(row[0]), {}).get("present", 0)
+                    for row in lecture_rows if str(row[5])[:10] == today
+                ),
+                "model_corrections": correction_count,
+            },
+            "classes": assigned, "subjects": subjects,
+            "recent_lectures": recent, "trend": trend,
+        })
+    finally:
+        conn.close()
 
 
 @bulk_attendance_bp.route("/bulk-attendance/faculty/sync", methods=["POST"])
@@ -1270,20 +1620,27 @@ def faculty_scan_image():
         return jsonify({"error": "Faculty access required"}), 403
 
     vendor_id = g.vendor_id
-    data      = request.get_json(silent=True) or {}
+    data      = request.get_json(silent=True) or request.form.to_dict() or {}
     img_b64   = data.get("image")
 
     if not img_b64:
         if "image" in request.files:
-            img_b64 = "data:image/jpeg;base64," + _b64.b64encode(
-                request.files["image"].read()
-            ).decode()
+            uploaded = request.files["image"].read((10 * 1024 * 1024) + 1)
+            if len(uploaded) > 10 * 1024 * 1024:
+                return jsonify({"error": "Image must be 10 MB or smaller"}), 413
+            img_b64 = "data:image/jpeg;base64," + _b64.b64encode(uploaded).decode()
         else:
             return jsonify({"error": "image required"}), 400
 
+    if not isinstance(img_b64, str) or len(img_b64) > 14 * 1024 * 1024:
+        return jsonify({"error": "Image must be 10 MB or smaller"}), 413
     try:
-        _, encoded = img_b64.split(",", 1) if "," in img_b64 else ("", img_b64)
-        raw = _b64.b64decode(encoded)
+        header, encoded = img_b64.split(",", 1) if "," in img_b64 else ("", img_b64)
+        if header and not any(kind in header.lower() for kind in ("image/jpeg", "image/png", "image/webp")):
+            return jsonify({"error": "Only JPEG, PNG, or WebP images are supported"}), 400
+        raw = _b64.b64decode(encoded, validate=True)
+        if not raw or len(raw) > 10 * 1024 * 1024:
+            return jsonify({"error": "Image must be between 1 byte and 10 MB"}), 413
     except Exception:
         return jsonify({"error": "invalid image encoding"}), 400
 
@@ -1292,6 +1649,34 @@ def faculty_scan_image():
         "person_type": "student",
     }
     lecture_id = data.get("lecture_id")
+    class_id = data.get("class_id")
+    if g.user_role == "faculty" and not lecture_id and not class_id:
+        return jsonify({"error": "Select one of your assigned classes before scanning"}), 400
+    if class_id:
+        conn = get_db_connection()
+        try:
+            assigned_class = faculty_can_access_class(
+                conn, vendor_id, g.username, class_id=class_id,
+            ) if g.user_role == "faculty" else None
+            if g.user_role == "faculty" and not assigned_class:
+                return jsonify({"error": "This class is not assigned to you"}), 403
+            if not assigned_class:
+                c = conn.cursor()
+                c.execute(
+                    "SELECT id, class_year, division, branch FROM classes WHERE id = ? AND vendor_id = ?",
+                    (class_id, vendor_id),
+                )
+                row = c.fetchone()
+                if not row:
+                    return jsonify({"error": "Class not found"}), 404
+                assigned_class = {"id": row[0], "class_year": row[1], "division": row[2], "branch": row[3]}
+            params.update({
+                "class_year": assigned_class.get("class_year") or "",
+                "division": assigned_class.get("division") or "",
+                "branch": assigned_class.get("branch") or "",
+            })
+        finally:
+            conn.close()
     if lecture_id:
         conn = get_db_connection()
         try:
@@ -1380,8 +1765,34 @@ def faculty_class_students():
     is_pg  = getattr(conn, "_is_pg", False)
     ph     = "%s" if is_pg else "?"
 
+    assigned_class = None
+    if g.user_role == "faculty":
+        assigned_class = faculty_can_access_class(
+            conn, vendor_id, g.username, class_id=class_id,
+            class_year=class_year, division=division, branch=branch,
+        )
+        if not assigned_class:
+            conn.close()
+            return jsonify({"error": "This class is not assigned to you"}), 403
+        class_id = str(assigned_class.get("id") or "")
+        class_year = str(assigned_class.get("class_year") or "")
+        division = str(assigned_class.get("division") or "")
+        branch = str(assigned_class.get("branch") or "")
+
+    enrolled_ids = _faculty_student_ids(c, vendor_id, [assigned_class]) if assigned_class else set()
+    if class_id and not assigned_class:
+        c.execute(
+            "SELECT person_id FROM student_enrollments WHERE vendor_id = ? AND class_id = ? AND status = 'ACTIVE'",
+            (vendor_id, class_id),
+        )
+        enrolled_ids = {int(row[0]) for row in (c.fetchall() or [])}
+
     c.execute(
         f"""SELECT f.id, f.name, f.custom_data, f.display_id,
+                   CASE WHEN COALESCE(f.face_image, '') <> '' THEN 1 ELSE 0 END AS has_face,
+                   (SELECT COUNT(*) FROM person_embeddings pe
+                    WHERE pe.vendor_id = f.vendor_id AND pe.person_id = f.id
+                      AND COALESCE(pe.status, 'trusted') = 'trusted') AS embedding_count,
                    (SELECT su.role FROM system_users su
                     WHERE su.person_id = f.id AND su.vendor_id = f.vendor_id
                     ORDER BY CASE WHEN LOWER(su.role) = 'faculty' THEN 0 ELSE 1 END
@@ -1392,19 +1803,26 @@ def faculty_class_students():
     vertical = vendor_vertical(c, vendor_id)
     rows = []
     for face_row in c.fetchall() or []:
-        if person_type_for(face_row[2], face_row[4], vertical) != "student":
+        if person_type_for(face_row[2], face_row[6], vertical) != "student":
             continue
-        if not class_scope_matches(
+        if int(face_row[0]) not in enrolled_ids and not class_scope_matches(
             face_row[2], class_id=class_id, class_year=class_year,
             division=division, branch=branch,
         ):
             continue
-        rows.append((face_row[0], face_row[1], face_row[3]))
+        rows.append(face_row)
 
     conn.close()
 
-    students = [{"id": str(r[0]), "name": (f"#{r[2]} {r[1]}" if r[2] else r[1]) or ""} for r in rows]
-    return jsonify({"students": students})
+    students = [{
+        "id": str(row[0]), "name": row[1] or "", "display_id": row[3],
+        "has_face": bool(row[4]), "embedding_count": int(row[5] or 0),
+        "image_url": f"/api/persons/{int(row[0])}/image" if row[4] else None,
+    } for row in rows]
+    return jsonify({"students": students, "scope": {
+        "class_id": class_id, "class_year": class_year,
+        "division": division, "branch": branch,
+    }})
 
 
 @bulk_attendance_bp.route("/bulk-attendance/faculty/save-embedding", methods=["POST"])
@@ -1427,9 +1845,16 @@ def faculty_save_embedding():
 
     if not person_id or not emb_vec_b64:
         return jsonify({"error": "person_id and emb_vec required"}), 400
+    if not isinstance(emb_vec_b64, str) or len(emb_vec_b64) > 16_384:
+        return jsonify({"error": "invalid emb_vec encoding"}), 400
 
     try:
-        vec_bytes = _b64.b64decode(emb_vec_b64)
+        person_id = int(person_id)
+    except (TypeError, ValueError):
+        return jsonify({"error": "person_id must be a whole number"}), 400
+
+    try:
+        vec_bytes = _b64.b64decode(emb_vec_b64, validate=True)
         emb       = _np.frombuffer(vec_bytes, dtype=_np.float32).copy()
         if emb.size == 0:
             return jsonify({"error": "empty embedding"}), 400
@@ -1452,6 +1877,10 @@ def faculty_save_embedding():
     is_pg  = getattr(conn, "_is_pg", False)
 
     try:
+        if g.user_role == "faculty" and not faculty_can_access_student(
+            conn, vendor_id, g.username, person_id,
+        ):
+            return jsonify({"error": "This student is not assigned to you"}), 403
         student_row = _student_face(c, vendor_id, person_id)
         if not student_row:
             return jsonify({"error": "Student not found"}), 404
@@ -1496,7 +1925,8 @@ def faculty_save_embedding():
             conn.rollback()
         except Exception:
             pass
-        return jsonify({"error": str(exc)}), 500
+        logger.exception("Could not save faculty face correction")
+        return jsonify({"error": "Could not save the face correction"}), 500
     finally:
         try:
             conn.close()
@@ -1504,4 +1934,9 @@ def faculty_save_embedding():
             pass
 
     invalidate_vendor_emb_cache(vendor_id)
+    try:
+        from metric_learning import schedule_retrain
+        schedule_retrain(int(vendor_id))
+    except Exception:
+        logger.exception("Could not schedule model refresh after faculty correction")
     return jsonify({"success": True})

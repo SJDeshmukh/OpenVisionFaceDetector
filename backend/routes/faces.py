@@ -50,6 +50,11 @@ from services.login_identity_service import (
     LoginIdentityConflictError,
     sync_person_login_identity,
 )
+from services.academic_access_service import (
+    branch_admin_can_access_student,
+    class_in_branch_admin_scope,
+    list_academic_access,
+)
 
 def _get_faculty_identifiers(c, username):
     """Fetch all possible strings that identify this faculty member (username, name, email)."""
@@ -191,6 +196,14 @@ def person_image(person_id):
     conn = get_db_connection()
     c = conn.cursor()
     try:
+        if getattr(g, "user_role", None) == "faculty":
+            from services.academic_access_service import faculty_can_access_student
+            if not faculty_can_access_student(conn, vendor_id, g.username, person_id):
+                return jsonify({"error": "Face image not found"}), 404
+        if getattr(g, "user_role", None) == "branch_admin" and not branch_admin_can_access_student(
+            conn, vendor_id, g.username, person_id,
+        ):
+            return jsonify({"error": "Face image not found"}), 404
         if vendor_id:
             c.execute(
                 "SELECT face_image FROM faces WHERE id = ? AND vendor_id = ?",
@@ -605,6 +618,9 @@ def get_persons():
                 "division": lecture_row[1],
                 "branch": lecture_row[2],
             })
+    elif vendor_id and getattr(g, "user_role", None) == "branch_admin":
+        access = list_academic_access(conn, vendor_id, g.username, "branch_admin")
+        assigned_classes = access.get("classes") or []
     try:
         c.execute(query, params)
         rows = c.fetchall()
@@ -622,6 +638,10 @@ def get_persons():
     class_year = request.args.get("class_year")
     division = request.args.get("division")
     branch = request.args.get("branch")
+    if getattr(g, "user_role", None) == "branch_admin" and class_id:
+        if not any(str(scope.get("id")) == str(class_id) for scope in (assigned_classes or [])):
+            conn.close()
+            return jsonify({"error": "This class is outside your assigned branch"}), 403
     persons = []
     for row in rows:
         r = dict(row) if not isinstance(row, dict) else row.copy()
@@ -704,7 +724,7 @@ def upload_face():
     # Auth Check
     caller_vendor_id, error = authenticate_vendor_access()
     if error: return error
-    if getattr(g, "user_role", None) not in {"super_admin", "vendor_admin", "admin"}:
+    if getattr(g, "user_role", None) not in {"super_admin", "vendor_admin", "admin", "branch_admin"}:
         return jsonify({"error": "Vendor administrator access is required to enrol people"}), 403
 
     data = request.get_json(silent=True) or {}
@@ -782,6 +802,16 @@ def upload_face():
 
     if not name:
         return jsonify({"error": "Missing name"}), 400
+
+    if getattr(g, "user_role", None) == "branch_admin" and person_id:
+        scope_conn = get_db_connection()
+        try:
+            if not branch_admin_can_access_student(
+                scope_conn, vendor_id, g.username, person_id,
+            ):
+                return jsonify({"error": "This student is outside your assigned branch"}), 403
+        finally:
+            scope_conn.close()
 
     raw_profile_email = next(
         (custom_dict.get(key) for key in ("email", "Email", "employee_email", "student_email", "faculty_email") if custom_dict.get(key)),
@@ -950,6 +980,10 @@ def upload_face():
             class_row = class_cursor.fetchone()
             if not class_row:
                 return jsonify({"error": "The selected class does not belong to this business"}), 400
+            if getattr(g, "user_role", None) == "branch_admin" and not class_in_branch_admin_scope(
+                class_conn, vendor_id, g.username, submitted_class_id,
+            ):
+                return jsonify({"error": "This class is outside your assigned branch"}), 403
             if class_row[3] and str(class_row[7] or '').upper() != 'ACTIVE':
                 return jsonify({"error": "The selected class is no longer active"}), 409
             class_year, division, branch = class_row[0], class_row[1], class_row[2]
@@ -1069,6 +1103,12 @@ def upload_face():
                     row_id = matched_names[0]
                     person_id = str(row_id[0] if not isinstance(row_id, dict) else row_id.get("id"))
                     logger.info(f"[UPLOAD] Auto-matched name '{name}' to existing ID {person_id}")
+
+        if getattr(g, "user_role", None) == "branch_admin" and person_id and not branch_admin_can_access_student(
+            conn_check, vendor_id, g.username, person_id,
+        ):
+            conn_check.close()
+            return jsonify({"error": "A matching student exists outside your assigned branch. Ask the College Admin to review or transfer the record."}), 403
 
         if is_student_vertical(vertical) and student_number and not person_id:
             # Only block if we STILL haven't found a person to update

@@ -1088,6 +1088,11 @@ const BulkImageAttendance = () => {
                         }
                       }}
                   />
+                  {item.status === 'done' && (
+                    <div className="absolute top-2 left-2 px-2.5 py-1 text-[10px] font-bold tracking-wide rounded-lg bg-slate-950/75 text-white border border-white/20 backdrop-blur">
+                      PROCESSED FRAME · {item.mappedFaces?.length || 0} FACES
+                    </div>
+                  )}
                   <div className={`absolute top-2 right-2 px-2 py-1 text-xs font-bold rounded-lg shadow-sm backdrop-blur border 
                     ${item.status === 'done' ? 'bg-emerald-500/90 text-white border-emerald-600' :
                       item.status === 'processing' ? 'bg-amber-500/90 text-white border-amber-600' :
@@ -1095,6 +1100,13 @@ const BulkImageAttendance = () => {
                           'bg-slate-800/80 text-white border-slate-700'}`}>
                     {item.status.toUpperCase()}
                   </div>
+                  {item.status === 'done' && item.mappedFaces?.length > 0 && (
+                    <div className="absolute bottom-2 left-2 right-2 flex flex-wrap items-center gap-2 rounded-lg bg-slate-950/75 px-2.5 py-1.5 text-[10px] font-semibold text-white backdrop-blur border border-white/10">
+                      <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-emerald-400" />Recognized</span>
+                      <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-amber-400" />Review / unknown</span>
+                      <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-red-500" />Retake / quality</span>
+                    </div>
+                  )}
                 </div>
 
                 {item.mappedFaces && item.mappedFaces.length > 0 && (

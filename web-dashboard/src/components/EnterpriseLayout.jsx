@@ -59,15 +59,20 @@ const ownerNavItems = [
 ];
 
 const facultyNavItems = [
+  { name: 'Dashboard',        path: '/faculty-dashboard',     icon: LayoutDashboard },
+  { name: 'My Students',      path: '/faculty-students',      icon: GraduationCap },
+  { name: 'Attendance',       path: '/academic-attendance',   icon: ClipboardList },
   { name: 'Bulk Attendance',  path: '/bulk-image-attendance',icon: ClipboardList },
 ];
 
 const branchAdminNavItems = [
+  { name: 'Students', path: '/branch-students', icon: GraduationCap },
   { name: 'Faculty', path: '/branch-faculty', icon: Users },
   { name: 'Subjects', path: '/branch-subjects', icon: BookOpen },
   { name: 'Faculty Assignments', path: '/branch-assignments', icon: UserCog },
   { name: 'Timetable', path: '/branch-timetable', icon: CalendarClock },
   { name: 'Academic Calendar', path: '/branch-calendar', icon: CalendarClock },
+  { name: 'Attendance', path: '/academic-attendance', icon: ClipboardList },
   { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
   { name: 'Bulk Attendance', path: '/bulk-image-attendance', icon: ClipboardList },
 ];
@@ -232,6 +237,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
         { name: 'Academic Structure', path: '/institution-structure', icon: Building2 },
         { name: 'Admin Access', path: '/institution-admins', icon: UserCog },
         { name: 'College Holidays', path: '/institution-holidays', icon: CalendarClock },
+        { name: 'Academic Attendance', path: '/academic-attendance', icon: ClipboardList },
       ];
       const sectionItems = institutionSections.filter(section => !navItems.some(item => item.path === section.path));
       const dashboardIndex = navItems.findIndex(item => item.path === '/dashboard');

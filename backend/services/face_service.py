@@ -828,9 +828,35 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
                 }
                 decision = classify_face_decision(temp_face, suggestions)
 
-            # Draw detection box, 5 landmarks, and 3D pose axes on annotated overview
-            box_color = (129, 185, 16) if decision == 'matched' else (0, 180, 255)
-            cv2.rectangle(draw, (bx1, by1), (bx2, by2), box_color, 2)
+            # Draw high-visibility corner brackets and the post-processing result.
+            # BGR colors: green=recognized, amber=review, red=quality rejected.
+            box_color = (
+                (52, 211, 34) if decision == 'matched'
+                else (0, 77, 239) if decision == 'rejected_quality'
+                else (0, 200, 255)
+            )
+            line_width = max(2, iw // 500)
+            corner = max(10, min(bx2 - bx1, by2 - by1) // 4)
+            for start, end in (
+                ((bx1, by1), (bx1 + corner, by1)), ((bx1, by1), (bx1, by1 + corner)),
+                ((bx2, by1), (bx2 - corner, by1)), ((bx2, by1), (bx2, by1 + corner)),
+                ((bx1, by2), (bx1 + corner, by2)), ((bx1, by2), (bx1, by2 - corner)),
+                ((bx2, by2), (bx2 - corner, by2)), ((bx2, by2), (bx2, by2 - corner)),
+            ):
+                cv2.line(draw, start, end, box_color, line_width, cv2.LINE_AA)
+            top_match = suggestions[0] if suggestions else None
+            if top_match:
+                safe_name = str(top_match.get("name") or "Recognized").encode("ascii", "ignore").decode("ascii")[:24] or "Recognized"
+                label = f"{safe_name} {float(top_match.get('similarity') or 0) * 100:.0f}%"
+            elif decision == 'rejected_quality':
+                label = "RETAKE / REVIEW"
+            else:
+                label = "UNKNOWN / REVIEW"
+            font_scale = max(0.42, min(0.75, iw / 1800.0))
+            (label_w, label_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, line_width)
+            label_y = max(label_h + 8, by1 - 5)
+            cv2.rectangle(draw, (bx1, label_y - label_h - 8), (min(iw - 1, bx1 + label_w + 10), label_y + 3), (18, 23, 31), -1)
+            cv2.putText(draw, label, (bx1 + 5, label_y - 3), cv2.FONT_HERSHEY_SIMPLEX, font_scale, box_color, line_width, cv2.LINE_AA)
             for lx, ly in landmarks_5:
                 cv2.circle(draw, (int(round(lx)), int(round(ly))), max(2, iw // 450), (248, 189, 56), -1, cv2.LINE_AA)
             axes = pose_3d.get("axes") if isinstance(pose_3d, dict) else None
