@@ -98,6 +98,13 @@ const Login = () => {
   const [resetEmail, setResetEmail] = useState('');
   const [resetStatus, setResetStatus] = useState({ type: '', message: '' });
   const [resetting, setResetting] = useState(false);
+  const [showEmailVerification, setShowEmailVerification] = useState(false);
+  const [emailChallengeId, setEmailChallengeId] = useState('');
+  const [emailCode, setEmailCode] = useState('');
+  const [maskedEmail, setMaskedEmail] = useState('');
+  const [emailCodeError, setEmailCodeError] = useState('');
+  const [verifyingEmailCode, setVerifyingEmailCode] = useState(false);
+  const [resendAvailableIn, setResendAvailableIn] = useState(0);
   const authActionInFlightRef = useRef(false);
   const {
     user, staffSession, login, googleLogin, logout, loginAsStaff,
@@ -147,8 +154,48 @@ const Login = () => {
     }
   }, [user, staffSession, redirectTarget, navigate, step, entryTransitionPending, isAuthTransitioning]);
 
+  useEffect(() => {
+    if (!showEmailVerification || resendAvailableIn <= 0) return undefined;
+    const timer = window.setTimeout(() => {
+      setResendAvailableIn((seconds) => Math.max(0, seconds - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [showEmailVerification, resendAvailableIn]);
+
   const openAuthenticatedView = async (target) => {
     await completeLoginTransition(() => navigate(target, { replace: true }));
+  };
+
+  const completePasswordLogin = async (result) => {
+    if (result.role === 'super_admin') {
+      await logout();
+      setError('This account uses a separate sign-in portal.');
+      return;
+    }
+    if (result.force_password_change) {
+      setShowPasswordChange(true);
+      return;
+    }
+    let storedUser = {};
+    try { storedUser = JSON.parse(localStorage.getItem('user') || '{}'); } catch { storedUser = {}; }
+    const isManagerRole = ['vendor_admin', 'admin', 'owner'].includes(storedUser?.role);
+    const hasLeaveManagement = Array.isArray(storedUser?.features) && storedUser.features.includes('leave_management');
+    if (isManagerRole && hasLeaveManagement) {
+      setStep(1);
+      return;
+    }
+    let target = redirectTarget;
+    if (result.role === 'faculty') target = '/bulk-image-attendance';
+    if (result.role === 'year_admin') target = '/institution-access';
+    if (result.role === 'branch_admin') target = '/branch-classes';
+    if (result.role === 'user' || result.role === 'student') {
+      const vertical = storedUser?.vertical || result.vertical;
+      const isStudent = usesStudentRecords(vertical);
+      if (!target) target = isStudent ? '/leave-management' : '/attendance';
+    }
+    if (!target && result.role === 'owner') target = '/owner/advances';
+    if (!target && result.redirect_url) target = internalRedirect(result.redirect_url);
+    await openAuthenticatedView(target || '/dashboard');
   };
 
   const handleSubmit = async (e) => {
@@ -159,42 +206,64 @@ const Login = () => {
     setLoading(true);
     try {
       const result = await login(username, password);
+      if (result.requiresEmailOtp) {
+        setEmailChallengeId(result.challengeId || '');
+        setMaskedEmail(result.maskedEmail || username);
+        setEmailCode('');
+        setEmailCodeError('');
+        setResendAvailableIn(result.resendIn || 60);
+        setShowEmailVerification(true);
+        return;
+      }
       if (result.success) {
-        if (result.role === 'super_admin') {
-          await logout();
-          setError('This account uses a separate sign-in portal.');
-          return;
-        }
-        if (result.force_password_change) {
-          setShowPasswordChange(true);
-          return;
-        }
-        let storedUser = {};
-        try { storedUser = JSON.parse(localStorage.getItem('user') || '{}'); } catch { storedUser = {}; }
-        const isManagerRole = ['vendor_admin', 'admin', 'owner'].includes(storedUser?.role);
-        const hasLeaveManagement = Array.isArray(storedUser?.features) && storedUser.features.includes('leave_management');
-        if (isManagerRole && hasLeaveManagement) {
-          setStep(1);
-          return;
-        }
-        let target = redirectTarget;
-        if (result.role === 'faculty') target = '/bulk-image-attendance';
-        if (result.role === 'year_admin') target = '/institution-access';
-        if (result.role === 'branch_admin') target = '/branch-classes';
-        if (result.role === 'user' || result.role === 'student') {
-          const vertical = storedUser?.vertical || result.vertical;
-          const isStudent = usesStudentRecords(vertical);
-          if (!target) target = isStudent ? '/leave-management' : '/attendance';
-        }
-        if (!target && result.role === 'owner') target = '/owner/advances';
-        if (!target && result.redirect_url) target = internalRedirect(result.redirect_url);
-        await openAuthenticatedView(target || '/dashboard');
+        await completePasswordLogin(result);
       } else {
         setError(result.error);
       }
     } finally {
       authActionInFlightRef.current = false;
       setLoading(false);
+    }
+  };
+
+  const handleEmailCodeSubmit = async (event) => {
+    event.preventDefault();
+    if (verifyingEmailCode || emailCode.length !== 6) return;
+    setVerifyingEmailCode(true);
+    setEmailCodeError('');
+    try {
+      const result = await login(username, password, {
+        challengeId: emailChallengeId,
+        code: emailCode,
+      });
+      if (!result.success) {
+        setEmailCodeError(result.error || 'Unable to verify this code');
+        return;
+      }
+      setShowEmailVerification(false);
+      setEmailCode('');
+      await completePasswordLogin(result);
+    } finally {
+      setVerifyingEmailCode(false);
+    }
+  };
+
+  const sendNewEmailCode = async () => {
+    if (verifyingEmailCode || resendAvailableIn > 0) return;
+    setVerifyingEmailCode(true);
+    setEmailCodeError('');
+    try {
+      const result = await login(username, password);
+      if (result.requiresEmailOtp) {
+        setEmailChallengeId(result.challengeId || '');
+        setMaskedEmail(result.maskedEmail || username);
+        setEmailCode('');
+        setResendAvailableIn(result.resendIn || 60);
+        return;
+      }
+      setEmailCodeError(result.error || 'Unable to send a new verification code');
+    } finally {
+      setVerifyingEmailCode(false);
     }
   };
 
@@ -580,6 +649,98 @@ const Login = () => {
         <span>•</span>
         <span className="ml-3">TapInX © {new Date().getFullYear()}</span>
       </div>
+
+      {/* ── Password Login Email Verification ── */}
+      <AnimatePresence>
+        {showEmailVerification && (
+          <motion.div
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+            style={{ background: 'rgba(5,6,7,0.88)', backdropFilter: 'blur(8px)' }}
+          >
+            <motion.div
+              initial={{ scale: 0.93, y: 16 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.93, y: 16 }}
+              transition={{ type: 'spring', stiffness: 280, damping: 28 }}
+              className="w-full max-w-sm overflow-hidden rounded-2xl"
+              style={{
+                background: 'rgba(17,19,21,0.98)',
+                border: '1px solid rgba(255,255,255,0.11)',
+                boxShadow: '0 24px 80px rgba(0,0,0,0.7)',
+              }}
+            >
+              <div className="px-7 pb-5 pt-7" style={{ background: 'rgba(255,255,255,0.025)', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                <h2 className="flex items-center gap-2 text-lg font-bold text-white">
+                  <Mail size={18} style={{ color: '#9B6AFF' }} /> Verify your sign-in
+                </h2>
+                <p className="mt-1.5 text-xs leading-5" style={{ color: '#9B9EA3' }}>
+                  Enter the six-digit code sent to <span className="font-semibold text-white">{maskedEmail}</span>.
+                  The code expires in 5 minutes.
+                </p>
+              </div>
+              <form onSubmit={handleEmailCodeSubmit} className="space-y-4 px-7 py-6">
+                {emailCodeError && (
+                  <div className="rounded-xl p-3 text-xs" role="alert" style={{ background: 'rgba(255,59,59,0.1)', border: '1px solid rgba(255,59,59,0.22)', color: '#FF7070' }}>
+                    {emailCodeError}
+                  </div>
+                )}
+                <label className="block space-y-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.12em]" style={{ color: '#9B9EA3' }}>
+                    Verification code
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    maxLength={6}
+                    value={emailCode}
+                    onChange={(event) => setEmailCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="000000"
+                    className="w-full rounded-xl px-4 py-3 text-center text-2xl font-semibold tracking-[0.4em] text-white outline-none"
+                    style={{ background: '#16181B', border: '1px solid rgba(255,255,255,0.14)' }}
+                    required
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={verifyingEmailCode || emailCode.length !== 6 || isAuthTransitioning}
+                  className="btn-primary w-full rounded-xl px-4 py-3 text-sm font-semibold disabled:opacity-60"
+                >
+                  {verifyingEmailCode ? 'Verifying…' : 'Verify and sign in'}
+                </button>
+                <div className="flex items-center justify-between gap-4 text-xs">
+                  <button
+                    type="button"
+                    disabled={verifyingEmailCode || resendAvailableIn > 0}
+                    onClick={sendNewEmailCode}
+                    className="font-semibold disabled:opacity-50"
+                    style={{ color: '#B69AFF' }}
+                  >
+                    {resendAvailableIn > 0
+                      ? `Resend code in ${resendAvailableIn}s`
+                      : 'Resend code'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={verifyingEmailCode}
+                    onClick={() => {
+                      setShowEmailVerification(false);
+                      setEmailCode('');
+                      setEmailCodeError('');
+                      setEmailChallengeId('');
+                      setResendAvailableIn(0);
+                    }}
+                    className="font-medium disabled:opacity-50"
+                    style={{ color: '#9B9EA3' }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* ── Forgot Password Modal ── */}
       <AnimatePresence>

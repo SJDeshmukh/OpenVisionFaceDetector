@@ -11,6 +11,15 @@ from services.login_identity_service import (
     kiosk_vendor_id_for_username,
 )
 from services.login_policy_service import can_use_password_login
+from services.login_email_otp_service import (
+    EmailOtpCooldownError,
+    EmailOtpError,
+    OTP_TTL_MINUTES,
+    cancel_email_otp,
+    create_email_otp,
+    requires_email_otp,
+    verify_email_otp,
+)
 from middleware.handlers import rate_limit, get_client_ip
 from origin_policy import get_allowed_web_origins
 import json
@@ -62,6 +71,97 @@ def _temporary_password(length=5):
     characters.extend(secrets.choice(TEMPORARY_PASSWORD_ALPHABET) for _ in range(length - 2))
     secrets.SystemRandom().shuffle(characters)
     return "".join(characters)
+
+
+def _masked_email(value):
+    local, separator, domain = str(value or "").strip().partition("@")
+    if not separator:
+        return "your registered email"
+    visible = local[:2] if len(local) > 2 else local[:1]
+    return f"{visible}{'*' * max(3, len(local) - len(visible))}@{domain}"
+
+
+def _password_login_email_verification(user, username, device_id, platform, payload, get_db_connection):
+    """Return a Flask response when web password login still needs email OTP."""
+    if not requires_email_otp(user.get("role"), platform):
+        return None
+    if not is_valid_login_email(username) or not device_id:
+        return jsonify({
+            "error": "A registered email and browser identifier are required for password sign-in",
+            "code": "EMAIL_VERIFICATION_REQUIRED",
+        }), 400
+
+    challenge_id = str(payload.get("email_challenge_id") or "").strip()
+    verification_code = str(payload.get("email_code") or "").strip()
+    conn = get_db_connection()
+    try:
+        if challenge_id or verification_code:
+            try:
+                verify_email_otp(
+                    conn,
+                    challenge_id,
+                    verification_code,
+                    username,
+                    user.get("vendor_id"),
+                    device_id,
+                )
+                return None
+            except EmailOtpError as exc:
+                return jsonify({
+                    "error": str(exc),
+                    "code": "EMAIL_OTP_INVALID",
+                    "requires_email_otp": True,
+                    "challenge_id": challenge_id,
+                    "masked_email": _masked_email(username),
+                }), 401
+
+        try:
+            challenge_id, verification_code = create_email_otp(
+                conn, username, user.get("vendor_id"), device_id
+            )
+        except EmailOtpCooldownError as exc:
+            return jsonify({
+                "status": "verification_required",
+                "code": "EMAIL_OTP_COOLDOWN",
+                "requires_email_otp": True,
+                "challenge_id": exc.challenge_id,
+                "masked_email": _masked_email(username),
+                "retry_after": exc.retry_after,
+            }), 202
+
+        try:
+            from services.email_service import send_email
+
+            send_email(
+                "Your TapInX sign-in verification code",
+                (
+                    f"Your TapInX verification code is: {verification_code}\n\n"
+                    f"This code expires in {OTP_TTL_MINUTES} minutes and can be used only once.\n\n"
+                    "If you did not attempt to sign in, do not share this code and contact your administrator."
+                ),
+                username,
+                vendor_id=user.get("vendor_id"),
+                email_type="authentication",
+            )
+        except Exception:
+            cancel_email_otp(conn, challenge_id)
+            logger.exception("Unable to deliver password-login verification code username=%s", username)
+            return jsonify({
+                "error": "We could not send the verification code. Please try again shortly.",
+                "code": "EMAIL_OTP_DELIVERY_FAILED",
+            }), 503
+
+        logger.info("Password-login verification code sent username=%s", username)
+        return jsonify({
+            "status": "verification_required",
+            "requires_email_otp": True,
+            "challenge_id": challenge_id,
+            "masked_email": _masked_email(username),
+            "expires_in": OTP_TTL_MINUTES * 60,
+            "resend_in": 60,
+        }), 202
+    finally:
+        conn.close()
 
 
 @auth_bp.route("/auth/forgot-password", methods=["POST"])
@@ -656,6 +756,12 @@ def login():
                 ),
                 "code": "WEB_PASSWORD_ADMIN_ONLY",
             }), 403
+
+        email_verification_response = _password_login_email_verification(
+            user, username, device_id, platform, data, get_db_connection
+        )
+        if email_verification_response is not None:
+            return email_verification_response
 
         is_student_mobile_login = user.get("role") in {"student", "resident"}
         app_type = (data.get('app_type', '') if data else '').strip().lower()

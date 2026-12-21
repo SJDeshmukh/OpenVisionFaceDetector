@@ -358,16 +358,31 @@ export const AuthProvider = ({ children }) => {
     };
   }, [Boolean(user), staffSession?.access_token]);
 
-  const login = async (username, password) => {
+  const login = async (username, password, emailVerification = null) => {
     try {
       let deviceId = localStorage.getItem('web_device_id');
       if (!deviceId) {
         deviceId = `web-${crypto.randomUUID()}`;
         localStorage.setItem('web_device_id', deviceId);
       }
-      const response = await axios.post(`${API_URL}/auth/login`, {
+      const payload = {
         username, password, device_id: deviceId, platform: 'web',
-      });
+      };
+      if (emailVerification?.challengeId) {
+        payload.email_challenge_id = emailVerification.challengeId;
+        payload.email_code = String(emailVerification.code || '').trim();
+      }
+      const response = await axios.post(`${API_URL}/auth/login`, payload);
+      if (response.data.requires_email_otp) {
+        return {
+          success: false,
+          requiresEmailOtp: true,
+          challengeId: response.data.challenge_id,
+          maskedEmail: response.data.masked_email,
+          expiresIn: response.data.expires_in,
+          resendIn: response.data.resend_in ?? response.data.retry_after ?? 60,
+        };
+      }
       if (response.data.status !== 'success') {
         return { success: false, error: response.data.error || 'Unexpected response from server' };
       }
@@ -397,7 +412,15 @@ export const AuthProvider = ({ children }) => {
         force_password_change: response.data.force_password_change || false,
       };
     } catch (error) {
-      return { success: false, error: error.response?.data?.error || error.message || 'Login failed' };
+      const data = error.response?.data || {};
+      return {
+        success: false,
+        error: data.error || error.message || 'Login failed',
+        requiresEmailOtp: Boolean(data.requires_email_otp),
+        challengeId: data.challenge_id,
+        maskedEmail: data.masked_email,
+        retryAfter: Number.parseInt(data.retry_after, 10) || 0,
+      };
     }
   };
 

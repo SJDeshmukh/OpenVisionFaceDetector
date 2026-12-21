@@ -91,10 +91,14 @@ def send_email(subject, text_body, recipient, attachments=None, html_body=None, 
                 }
                 is_parent_face_reset = (email_type == "parent_face_reset")
                 is_invoice = (email_type == "invoice")
+                # Login verification is a security control, not an optional
+                # notification feature, so it must work for every tenant.
+                is_authentication = (email_type == "authentication")
                 has_perm = (
                     "email_notifications" in features_str
                     or "automated_email_reports" in features_str
                     or is_invoice
+                    or is_authentication
                     or (is_leave_alert and "leave_management" in features_str)
                     or (
                         is_parent_face_reset

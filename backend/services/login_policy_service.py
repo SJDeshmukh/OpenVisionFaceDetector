@@ -6,6 +6,7 @@ WEB_PASSWORD_ADMIN_ROLES = frozenset({
     "year_admin",
     "branch_admin",
     "faculty",
+    "student",
 })
 
 
