@@ -1,5 +1,5 @@
 import { NavLink, useNavigate } from 'react-router-dom';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { FRONTEND_BUNDLES, FEATURE_TO_SIDEBAR_MAP, ALWAYS_VISIBLE_ITEMS } from '../config';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -118,6 +118,38 @@ const overlayVariants = {
   hidden:  { opacity: 0 },
   visible: { opacity: 1, transition: { duration: 0.2 } },
   exit:    { opacity: 0, transition: { duration: 0.18 } },
+};
+
+const octagonalMark = {
+  clipPath: 'polygon(30% 0, 70% 0, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0 70%, 0 30%)',
+};
+
+const ProductMark = ({ attendX = false, className = 'h-9 w-9' }) => {
+  const id = useId().replace(/:/g, '');
+  const maskId = `attendx-mask-${id}`;
+  const gradientId = `attendx-gradient-${id}`;
+  return (
+    <div className={`${className} shrink-0 bg-black p-[1.5px]`} style={octagonalMark} aria-hidden="true">
+      <div className="flex h-full w-full items-center justify-center bg-white" style={octagonalMark}>
+        {attendX ? (
+          <svg viewBox="0 0 484 536" className="h-[82%] w-[82%]" focusable="false">
+            <defs>
+              <linearGradient id={gradientId} x1="0" y1="0" x2="0.8" y2="1">
+                <stop offset="0" stopColor="#6d28d9" />
+                <stop offset="1" stopColor="#db2777" />
+              </linearGradient>
+              <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width="484" height="536" style={{ maskType: 'luminance' }}>
+                <image href="/attendx-logo.png" x="0" y="0" width="484" height="536" />
+              </mask>
+            </defs>
+            <rect width="484" height="536" fill={`url(#${gradientId})`} mask={`url(#${maskId})`} />
+          </svg>
+        ) : (
+          <BrandLogo className="h-[82%] w-[82%]" alt="" />
+        )}
+      </div>
+    </div>
+  );
 };
 
 /* ── Sidebar ── */
@@ -294,19 +326,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
           style={{ borderBottom: '1px solid var(--border-top)' }}
         >
           <div className="flex items-center gap-3">
-            <div
-              className="w-9 h-9 rounded-[10px] flex items-center justify-center overflow-hidden flex-shrink-0"
-              style={{
-                background: '#111315',
-                border: '1px solid rgba(255,255,255,0.12)',
-              }}
-            >
-              {user?.features?.includes('bulk_image_attendance') ? (
-                <img src="/attendx-logo.png" alt="AttendX" className="h-8 w-8 object-contain mix-blend-screen" />
-              ) : (
-                <BrandLogo className="h-8 w-8" />
-              )}
-            </div>
+            <ProductMark attendX={user?.features?.includes('bulk_image_attendance')} />
             <div>
               <p className="text-[15px] font-bold leading-tight tracking-tight" style={{ color: 'var(--text-main)' }}>
                 {user?.features?.includes('bulk_image_attendance') ? 'AttendX' : 'TapInX'}
@@ -442,11 +462,7 @@ export const Topbar = ({ onToggleSidebar }) => {
         </button>
 
         <div className="flex items-center gap-2 lg:hidden">
-          {user?.features?.includes('bulk_image_attendance') ? (
-            <img src="/attendx-logo.png" alt="AttendX" className="h-8 w-8 object-contain mix-blend-screen" />
-          ) : (
-            <BrandLogo className="h-8 w-8" />
-          )}
+          <ProductMark attendX={user?.features?.includes('bulk_image_attendance')} className="h-8 w-8" />
           <span className="text-sm font-bold" style={{ color: 'var(--text-main)' }}>
             {user?.features?.includes('bulk_image_attendance') ? 'AttendX' : 'TapInX'}
           </span>
