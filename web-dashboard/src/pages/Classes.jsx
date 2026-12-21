@@ -406,9 +406,9 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
               </label>
               {selectedProgram?.structure === 'SEMESTER' && (
                 <label className="text-xs font-medium text-slate-600">
-                  Semester *
-                  <select required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.semester} onChange={e => setForm({ ...form, semester: e.target.value })}>
-                    <option value="">Select semester</option>
+                  Semester (optional)
+                  <select className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.semester} onChange={e => setForm({ ...form, semester: e.target.value })}>
+                    <option value="">No semester / all semesters</option>
                     {semesterOptions.map(semester => <option key={semester} value={semester}>Sem {semester}</option>)}
                   </select>
                 </label>
@@ -420,7 +420,7 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
               </label>
             )}
             <label className="text-xs font-medium text-slate-600">
-              {groupFields.secondary}
+              {groupFields.secondary} {terminology.academic ? '(optional)' : ''}
               <input className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder={groupFields.secondary} value={form.division} onChange={e => setForm({ ...form, division: e.target.value })} />
             </label>
             {(!terminology.academic || !hasAcademicConfiguration) && (

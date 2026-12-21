@@ -30,7 +30,11 @@ from services.attendance_ingestion_service import (
     LegacyAttendanceEvent,
 )
 from domain.attendance import AttendanceEventSource
-from services.academic_access_service import ensure_academic_access_tables
+from services.academic_access_service import (
+    ensure_academic_access_tables,
+    faculty_can_use_class_subject,
+    list_faculty_assigned_classes,
+)
 
 logger = logging.getLogger(__name__)
 bulk_attendance_bp = Blueprint('bulk_attendance', __name__)
@@ -108,17 +112,9 @@ def _faculty_matches(mapped_faculty: str, user_ids: list) -> bool:
 
 def _faculty_can_use_scope(c, vendor_id, username, class_year, division, branch, subject):
     """Authorize a faculty member against normalized class/subject assignments."""
-    c.execute(
-        """SELECT 1 FROM faculty_academic_assignments a
-           JOIN classes cl ON cl.id = a.class_id AND cl.vendor_id = a.vendor_id
-           WHERE a.vendor_id = ? AND LOWER(a.faculty_username) = LOWER(?)
-             AND LOWER(TRIM(COALESCE(cl.class_year, ''))) = LOWER(TRIM(?))
-             AND LOWER(TRIM(COALESCE(cl.division, ''))) = LOWER(TRIM(?))
-             AND LOWER(TRIM(COALESCE(cl.branch, ''))) = LOWER(TRIM(?))
-             AND LOWER(TRIM(a.subject_name)) = LOWER(TRIM(?)) LIMIT 1""",
-        (vendor_id, username, class_year or "", division or "", branch or "", subject or ""),
+    return faculty_can_use_class_subject(
+        c, vendor_id, username, class_year, division, branch, subject,
     )
-    return bool(c.fetchone())
 
 def _cleanup_scan_jobs():
     now = _time.time()
@@ -1081,7 +1077,7 @@ def faculty_assigned_classes():
     """Return classes (+ subjects) assigned to the logged-in faculty.
 
     For vendor_admin / super_admin returns all classes.
-    For faculty returns only classes where their username appears in mapped_subjects.
+    For faculty returns classes resolved from normalized class or academic-scope assignments.
     Response: {classes: [{id, class_year, division, branch, label, subjects: [str]}]}
     """
     if g.user_role not in ("faculty", "vendor_admin", "admin", "owner", "super_admin"):
@@ -1092,15 +1088,24 @@ def faculty_assigned_classes():
 
     conn = get_db_connection()
     c    = conn.cursor()
+    if g.user_role == "faculty":
+        assigned = list_faculty_assigned_classes(conn, vendor_id, username)
+        conn.close()
+        return jsonify({"classes": [{
+            "id": item["id"],
+            "class_year": item.get("class_year") or "",
+            "division": item.get("division") or "",
+            "branch": item.get("branch") or "",
+            "label": item.get("label") or f"{item.get('class_year') or ''}-{item.get('division') or ''}",
+            "subjects": [mapping["subject"] for mapping in item["mapped_subjects"]],
+        } for item in assigned]})
+
     c.execute(
         "SELECT id, class_year, division, branch, label, mapped_subjects "
         "FROM classes WHERE vendor_id = ? ORDER BY class_year, division",
-        (vendor_id,)
+        (vendor_id,),
     )
     rows = c.fetchall() or []
-
-    # Fetch all known identifiers for this faculty (name, email, username)
-    faculty_ids = _get_faculty_identifiers(c, username, vendor_id)
     conn.close()
     
     result = []
@@ -1110,12 +1115,7 @@ def faculty_assigned_classes():
         except Exception:
             ms = []
 
-        if g.user_role == "faculty":
-            if not any(_faculty_matches(m.get("faculty", ""), faculty_ids) for m in ms):
-                continue
-            subjects = [m["subject"] for m in ms if m.get("subject") and _faculty_matches(m.get("faculty", ""), faculty_ids)]
-        else:
-            subjects = list({m["subject"] for m in ms if m.get("subject")})
+        subjects = list({m["subject"] for m in ms if m.get("subject")})
 
         result.append({
             "id":         r[0],

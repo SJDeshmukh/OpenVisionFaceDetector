@@ -106,6 +106,18 @@ def test_program_duration_and_semester_rules_are_tenant_configured(academic_db):
     assert scope["year_of_study"] == 2
     assert scope["semester"] == 4
 
+    optional_scope = validate_enrollment_scope(
+        academic_db,
+        8,
+        {
+            "academic_session_id": session_id,
+            "program_id": two_year_program,
+            "year_of_study": 1,
+        },
+    )
+    assert optional_scope["semester"] is None
+    assert optional_scope["division"] == ""
+
     with pytest.raises(AcademicLifecycleError, match="between 1 and 2"):
         validate_enrollment_scope(
             academic_db,

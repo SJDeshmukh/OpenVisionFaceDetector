@@ -467,7 +467,7 @@ def validate_enrollment_scope(conn, vendor_id, payload, *, ensure_schema=True):
         raise AcademicLifecycleError("Active program code was not found", "PROGRAM_NOT_FOUND", 400)
     year = _positive_int(payload.get("year_of_study") or payload.get("class_year"), "year_of_study", 1, int(program["duration_years"]))
     semester = payload.get("semester")
-    if program["structure"] == "SEMESTER":
+    if program["structure"] == "SEMESTER" and semester not in (None, ""):
         semester = _positive_int(semester, "semester", 1, int(program["duration_years"]) * int(program["semesters_per_year"]))
         expected_year = ((semester - 1) // int(program["semesters_per_year"])) + 1
         if expected_year != year:
@@ -478,8 +478,6 @@ def validate_enrollment_scope(conn, vendor_id, payload, *, ensure_schema=True):
     else:
         semester = None
     division = str(payload.get("division") or "").strip()[:80]
-    if not division:
-        raise AcademicLifecycleError("division is required")
     effective_from = _parse_date(payload.get("effective_from") or session["start_date"], "effective_from")
     session_start = _parse_date(session["start_date"], "session start date")
     session_end = _parse_date(session["end_date"], "session end date")
@@ -515,7 +513,8 @@ def ensure_academic_class(conn, vendor_id, scope):
     parts = [scope["session"]["code"], scope["program"]["code"], f"Year {scope['year_of_study']}"]
     if semester:
         parts.append(f"Sem {semester}")
-    parts.append(scope["division"])
+    if scope["division"]:
+        parts.append(scope["division"])
     label = " · ".join(parts)
     cursor.execute(
         "INSERT INTO classes "

@@ -868,32 +868,10 @@ def list_classes():
         )
 
         if g.user_role == 'faculty':
-            # Filter classes in Python for simplicity with JSON storage
-            conn.row_factory = None # Ensure simple indexing if needed, or dict if preferred
-            c.execute("""SELECT c.id, c.class_year, c.division, c.branch, c.label, c.mapped_subjects,
-                                c.academic_session_id, c.program_id, c.year_of_study, c.semester, c.status,
-                                s.code, p.code, p.name
-                         FROM classes c
-                         LEFT JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
-                         LEFT JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
-                         WHERE c.vendor_id = ?""" + active_class_clause, (vendor_id,))
-            rows = c.fetchall() or []
-            items = []
-            for r in rows:
-                ms_raw = r[5]
-                ms = []
-                try:
-                    ms = json.loads(ms_raw) if ms_raw else []
-                except (json.JSONDecodeError, ValueError): pass
-                
-                # Check if this faculty is assigned to any subject in this class
-                if any(m.get('faculty') == g.username for m in ms):
-                    items.append({
-                        "id": r[0], "class_year": r[1], "division": r[2], "branch": r[3], "label": r[4], 
-                        "mapped_subjects": ms, "academic_session_id": r[6], "program_id": r[7],
-                        "year_of_study": r[8], "semester": r[9], "status": r[10],
-                        "session_code": r[11], "program_code": r[12], "program_name": r[13],
-                    })
+            from services.academic_access_service import list_faculty_assigned_classes
+            items = list_faculty_assigned_classes(
+                conn, vendor_id, g.username, include_archived=include_archived,
+            )
             conn.close()
             return jsonify({"classes": items})
 
@@ -1040,9 +1018,9 @@ def create_class():
         class_year = str(data.get('class_year') or '').strip()
         division = str(data.get('division') or '').strip()
         branch = str(data.get('branch') or '').strip()
-        if is_school_hostel(vendor_vertical(c, vendor_id)) and (not class_year or not division):
+        if is_school_hostel(vendor_vertical(c, vendor_id)) and not class_year:
             conn.close()
-            return jsonify({"error": "Class year and section/division are required"}), 400
+            return jsonify({"error": "Class year is required"}), 400
         c.execute(
             """SELECT id FROM classes WHERE vendor_id = ?
                AND LOWER(TRIM(COALESCE(class_year, ''))) = LOWER(TRIM(?))
@@ -1117,9 +1095,9 @@ def update_class(cid: int):
         new_year = str(data.get('class_year', old_year) or '').strip()
         new_division = str(data.get('division', old_division) or '').strip()
         new_branch = str(data.get('branch', old_branch) or '').strip()
-        if is_school_hostel(vendor_vertical(c, vendor_id)) and (not new_year or not new_division):
+        if is_school_hostel(vendor_vertical(c, vendor_id)) and not new_year:
             conn.close()
-            return jsonify({"error": "Class year and section/division are required"}), 400
+            return jsonify({"error": "Class year is required"}), 400
         c.execute(
             """SELECT id FROM classes WHERE vendor_id = ? AND id <> ?
                AND LOWER(TRIM(COALESCE(class_year, ''))) = LOWER(TRIM(?))

@@ -16,6 +16,8 @@ from services.academic_access_service import (
     delete_academic_calendar_event,
     delete_timetable_entry,
     ensure_academic_access_tables,
+    faculty_can_use_class_subject,
+    list_faculty_assigned_classes,
     list_academic_access,
     list_resolved_academic_schedule,
     remove_faculty_assignment,
@@ -404,8 +406,65 @@ def test_branch_admin_assigns_faculty_by_year_and_semester_without_division(acce
     assert result["scope_assignments"][0]["year_of_study"] == 2
     assert result["scope_assignments"][0]["semester"] == 3
 
+    # A division created after the scope assignment must appear automatically
+    # on the assigned faculty login without editing legacy mapped_subjects JSON.
+    access_db.execute(
+        """INSERT INTO classes
+           (vendor_id, class_year, division, branch, label, mapped_subjects,
+            academic_session_id, program_id, year_of_study, semester, status)
+           VALUES (8, '2', 'A', 'BE-AI', 'BE AI Year 2 A', '[]', ?, ?, 2, 3, 'ACTIVE')""",
+        (session, program),
+    )
+    access_db.commit()
+    faculty_classes = list_faculty_assigned_classes(
+        access_db, 8, "faculty@example.edu",
+    )
+    assert len(faculty_classes) == 1
+    assert faculty_classes[0]["division"] == "A"
+    assert faculty_classes[0]["mapped_subjects"] == [{
+        "subject": "Machine Learning", "faculty": "faculty@example.edu",
+    }]
+    assert faculty_can_use_class_subject(
+        access_db.cursor(), 8, "faculty@example.edu", "2", "A", "BE-AI", "Machine Learning",
+    )
+    assert not faculty_can_use_class_subject(
+        access_db.cursor(), 8, "other@example.edu", "2", "A", "BE-AI", "Machine Learning",
+    )
+
     with pytest.raises(AcademicLifecycleError, match="between 3 and 4"):
         save_academic_subject(access_db, 8, "branch@example.edu", {
             "academic_session_id": session, "program_id": program,
             "year_of_study": 2, "semester": 5, "name": "Invalid Semester",
         })
+
+
+def test_faculty_assignment_can_omit_semester_and_division(access_db):
+    session, program, _, _, _ = _structure(access_db)
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    save_academic_subject(access_db, 8, "branch@example.edu", {
+        "academic_session_id": session, "program_id": program,
+        "year_of_study": 1, "name": "Foundation Course",
+    })
+    assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
+        "faculty_username": "faculty@example.edu", "academic_session_id": session,
+        "program_id": program, "year_of_study": 1,
+        "subject_name": "Foundation Course",
+    })
+    access_db.execute(
+        """INSERT INTO classes
+           (vendor_id, class_year, division, branch, label, mapped_subjects,
+            academic_session_id, program_id, year_of_study, semester, status)
+           VALUES (8, '1', '', 'BE-CSE', 'BE CSE Year 1', '[]', ?, ?, 1, NULL, 'ACTIVE')""",
+        (session, program),
+    )
+    access_db.commit()
+
+    faculty_classes = list_faculty_assigned_classes(access_db, 8, "faculty@example.edu")
+    assert any(
+        item["division"] == "" and item["mapped_subjects"] == [{
+            "subject": "Foundation Course", "faculty": "faculty@example.edu",
+        }]
+        for item in faculty_classes
+    )

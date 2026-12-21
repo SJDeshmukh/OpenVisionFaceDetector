@@ -133,6 +133,132 @@ def ensure_academic_access_tables(conn):
     conn.commit()
 
 
+def list_faculty_assigned_classes(conn, vendor_id, username, include_archived=False):
+    """Return a faculty login's classes and subjects from normalized assignments.
+
+    Scope assignments are resolved dynamically so a division created after the
+    branch/year/semester assignment is still available without another manual
+    mapping step. Legacy class assignments remain supported during migration.
+    """
+    ensure_academic_access_tables(conn)
+    cursor = conn.cursor()
+    active_clause = "" if include_archived else " AND (c.academic_session_id IS NULL OR c.status = 'ACTIVE')"
+    cursor.execute(
+        """WITH assigned_subjects AS (
+               SELECT a.vendor_id, a.class_id, a.faculty_username, a.subject_name
+               FROM faculty_academic_assignments a
+               WHERE a.vendor_id = ? AND LOWER(a.faculty_username) = LOWER(?)
+               UNION
+               SELECT a.vendor_id, c2.id, a.faculty_username, a.subject_name
+               FROM academic_faculty_scope_assignments a
+               JOIN classes c2 ON c2.vendor_id = a.vendor_id
+                 AND c2.academic_session_id = a.academic_session_id
+                 AND c2.program_id = a.program_id
+                 AND c2.year_of_study = a.year_of_study
+                 AND (a.semester IS NULL OR c2.semester = a.semester)
+               WHERE a.vendor_id = ? AND LOWER(a.faculty_username) = LOWER(?)
+           )
+           SELECT c.id, c.class_year, c.division, c.branch, c.label,
+                  c.academic_session_id, c.program_id, c.year_of_study, c.semester,
+                  c.status, ses.code AS session_code, p.code AS program_code,
+                  p.name AS program_name, a.subject_name, a.faculty_username
+           FROM assigned_subjects a
+           JOIN classes c ON c.id = a.class_id AND c.vendor_id = a.vendor_id
+           LEFT JOIN academic_sessions ses ON ses.id = c.academic_session_id AND ses.vendor_id = c.vendor_id
+           LEFT JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
+           WHERE c.vendor_id = ?""" + active_clause +
+        " ORDER BY c.year_of_study, c.semester, c.division, a.subject_name",
+        (vendor_id, username, vendor_id, username, vendor_id),
+    )
+    columns = [
+        "id", "class_year", "division", "branch", "label", "academic_session_id",
+        "program_id", "year_of_study", "semester", "status", "session_code",
+        "program_code", "program_name", "subject_name", "faculty_username",
+    ]
+    grouped = {}
+    for row in cursor.fetchall() or []:
+        item = _dict(row, columns)
+        class_id = int(item["id"])
+        current = grouped.get(class_id)
+        if current is None:
+            current = {key: item.get(key) for key in columns[:13]}
+            current["mapped_subjects"] = []
+            grouped[class_id] = current
+        mapping = {"subject": item["subject_name"], "faculty": item["faculty_username"]}
+        if mapping not in current["mapped_subjects"]:
+            current["mapped_subjects"].append(mapping)
+
+    # Preserve classes configured before normalized assignment tables existed.
+    cursor.execute(
+        """SELECT c.id, c.class_year, c.division, c.branch, c.label,
+                  c.academic_session_id, c.program_id, c.year_of_study, c.semester,
+                  c.status, ses.code AS session_code, p.code AS program_code,
+                  p.name AS program_name, c.mapped_subjects AS legacy_mapped_subjects
+           FROM classes c
+           LEFT JOIN academic_sessions ses ON ses.id = c.academic_session_id AND ses.vendor_id = c.vendor_id
+           LEFT JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
+           WHERE c.vendor_id = ?""" + active_clause,
+        (vendor_id,),
+    )
+    legacy_columns = columns[:13] + ["legacy_mapped_subjects"]
+    normalized_username = str(username or "").strip().lower()
+    for row in cursor.fetchall() or []:
+        item = _dict(row, legacy_columns)
+        try:
+            legacy_mappings = json.loads(item.get("legacy_mapped_subjects") or "[]")
+        except (TypeError, ValueError):
+            legacy_mappings = []
+        matches = [
+            {"subject": str(mapping.get("subject") or "").strip(), "faculty": str(mapping.get("faculty") or "").strip()}
+            for mapping in legacy_mappings if isinstance(mapping, dict)
+            and str(mapping.get("faculty") or "").strip().lower() == normalized_username
+            and str(mapping.get("subject") or "").strip()
+        ]
+        if not matches:
+            continue
+        class_id = int(item["id"])
+        current = grouped.get(class_id)
+        if current is None:
+            current = {key: item.get(key) for key in columns[:13]}
+            current["mapped_subjects"] = []
+            grouped[class_id] = current
+        for mapping in matches:
+            if mapping not in current["mapped_subjects"]:
+                current["mapped_subjects"].append(mapping)
+    return list(grouped.values())
+
+
+def faculty_can_use_class_subject(cursor, vendor_id, username, class_year, division, branch, subject):
+    """Authorize attendance access using class-level or academic-scope assignment."""
+    cursor.execute(
+        """SELECT 1 FROM classes cl
+           WHERE cl.vendor_id = ?
+             AND LOWER(TRIM(COALESCE(cl.class_year, ''))) = LOWER(TRIM(?))
+             AND LOWER(TRIM(COALESCE(cl.division, ''))) = LOWER(TRIM(?))
+             AND LOWER(TRIM(COALESCE(cl.branch, ''))) = LOWER(TRIM(?))
+             AND (
+               EXISTS (
+                 SELECT 1 FROM faculty_academic_assignments a
+                 WHERE a.vendor_id = cl.vendor_id AND a.class_id = cl.id
+                   AND LOWER(a.faculty_username) = LOWER(?)
+                   AND LOWER(TRIM(a.subject_name)) = LOWER(TRIM(?))
+               ) OR EXISTS (
+                 SELECT 1 FROM academic_faculty_scope_assignments a
+                 WHERE a.vendor_id = cl.vendor_id
+                   AND a.academic_session_id = cl.academic_session_id
+                   AND a.program_id = cl.program_id
+                   AND a.year_of_study = cl.year_of_study
+                   AND (a.semester IS NULL OR a.semester = cl.semester)
+                   AND LOWER(a.faculty_username) = LOWER(?)
+                   AND LOWER(TRIM(a.subject_name)) = LOWER(TRIM(?))
+               )
+             ) LIMIT 1""",
+        (vendor_id, class_year or "", division or "", branch or "",
+         username, subject or "", username, subject or ""),
+    )
+    return bool(cursor.fetchone())
+
+
 def _normalize_event_type_payload(payload):
     name = " ".join(str(payload.get("name") or "").strip().split())
     category = str(payload.get("category") or "OTHER").strip().upper()
@@ -900,11 +1026,11 @@ def assign_faculty(conn, vendor_id, actor, actor_role, payload):
         if not program or year_of_study < 1 or year_of_study > int(program[0]):
             raise AcademicLifecycleError("Select a valid year for this branch")
         semester = None
-        if str(program[1]).upper() == "SEMESTER":
+        if str(program[1]).upper() == "SEMESTER" and payload.get("semester") not in (None, ""):
             try:
                 semester = int(payload.get("semester"))
             except (TypeError, ValueError) as exc:
-                raise AcademicLifecycleError("Select a semester for this assignment") from exc
+                raise AcademicLifecycleError("Select a valid semester for this assignment") from exc
             first_semester = ((year_of_study - 1) * int(program[2])) + 1
             last_semester = year_of_study * int(program[2])
             if semester < first_semester or semester > last_semester:
@@ -916,7 +1042,7 @@ def assign_faculty(conn, vendor_id, actor, actor_role, payload):
             (vendor_id, session_id, program_id, year_of_study, semester, subject),
         )
         if not cursor.fetchone():
-            raise AcademicLifecycleError("Create this subject for the selected year and semester before assigning faculty", "SUBJECT_NOT_FOUND", 404)
+            raise AcademicLifecycleError("Create this subject for the selected year and optional semester before assigning faculty", "SUBJECT_NOT_FOUND", 404)
         cursor.execute(
             """INSERT INTO academic_faculty_scope_assignments
                (vendor_id, faculty_username, academic_session_id, program_id, year_of_study,
