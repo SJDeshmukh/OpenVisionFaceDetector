@@ -66,6 +66,7 @@ const facultyNavItems = [
 ];
 
 const branchAdminNavItems = [
+  { name: 'Class Setup', path: '/branch-classes', icon: Building2 },
   { name: 'Students', path: '/branch-students', icon: GraduationCap },
   { name: 'Faculty', path: '/branch-faculty', icon: Users },
   { name: 'Subjects', path: '/branch-subjects', icon: BookOpen },

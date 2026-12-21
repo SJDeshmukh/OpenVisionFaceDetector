@@ -166,7 +166,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
     },
     structure: {
       title: 'Academic Structure',
-      description: 'Configure sessions, branches, years and divisions used throughout the institution.',
+      description: 'Configure institution-wide academic years and programs. Branch Administrators configure classes and divisions.',
     },
     admins: {
       title: 'Administrator Access',
@@ -204,10 +204,10 @@ export default function InstitutionAccess({ section = 'overview' }) {
 
     {isInstitutionAdmin && activeSection === 'structure' && <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="mb-4">
-        <h2 className="font-bold text-slate-800">Academic structure</h2>
-        <p className="mt-1 text-xs text-slate-500">Create academic sessions, branches/programs, years and divisions here before configuring administrators. The Session and Year selectors below use this structure.</p>
+        <h2 className="font-bold text-slate-800">Institution configuration</h2>
+        <p className="mt-1 text-xs text-slate-500">College Admin defines academic years and available programs here. Class, semester and division setup is completed by the assigned Branch Administrator.</p>
       </div>
-      <Classes embedded onConfigurationChanged={load}/>
+      <Classes embedded lifecycleOnly onConfigurationChanged={load}/>
     </section>}
 
     {isYearAdmin && <section className={card}>

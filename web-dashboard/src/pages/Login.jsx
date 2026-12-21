@@ -132,7 +132,7 @@ const Login = () => {
     } else if (user.role === 'year_admin') {
       navigate('/institution-access', { replace: true });
     } else if (user.role === 'branch_admin') {
-      navigate('/branch-faculty', { replace: true });
+      navigate('/branch-classes', { replace: true });
     } else if (user.role === 'faculty') {
       navigate('/bulk-image-attendance', { replace: true });
     } else if (user.role === 'staff') {
@@ -180,7 +180,7 @@ const Login = () => {
         let target = redirectTarget;
         if (result.role === 'faculty') target = '/bulk-image-attendance';
         if (result.role === 'year_admin') target = '/institution-access';
-        if (result.role === 'branch_admin') target = '/branch-faculty';
+        if (result.role === 'branch_admin') target = '/branch-classes';
         if (result.role === 'user' || result.role === 'student') {
           const vertical = storedUser?.vertical || result.vertical;
           const isStudent = usesStudentRecords(vertical);
@@ -213,7 +213,7 @@ const Login = () => {
         (result.role === 'staff' || result.staff ? '/leave-management' : '/dashboard');
       if (result.role === 'faculty') target = '/bulk-image-attendance';
       if (result.role === 'year_admin') target = '/institution-access';
-      if (result.role === 'branch_admin') target = '/branch-faculty';
+      if (result.role === 'branch_admin') target = '/branch-classes';
       await openAuthenticatedView(target);
     } finally {
       authActionInFlightRef.current = false;

@@ -6,7 +6,7 @@ import { Plus, Trash2, Save, BookOpen, X, Search, ChevronDown, GraduationCap, Pe
 import { getBusinessTerminology } from '../lib/businessTerminology';
 import { confirmDialog } from '../lib/dialogService';
 
-const Classes = ({ embedded = false, onConfigurationChanged }) => {
+const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false, onConfigurationChanged }) => {
   const { user } = useAuth();
   const terminology = getBusinessTerminology(user?.vertical);
   const groupFields = terminology.groupFields || {
@@ -25,6 +25,7 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
   const [masterForm, setMasterForm] = useState({ class_year: '', branch: '', subject_name: '' });
   const [editingMasterId, setEditingMasterId] = useState(null);
   const [academicConfig, setAcademicConfig] = useState({ sessions: [], programs: [] });
+  const [branchScopes, setBranchScopes] = useState([]);
   const [sessionForm, setSessionForm] = useState({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED' });
   const [editingSessionId, setEditingSessionId] = useState(null);
   const [programForm, setProgramForm] = useState({ code: '', name: '', duration_years: 3, structure: 'SEMESTER', semesters_per_year: 2 });
@@ -80,13 +81,56 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
     }
   };
 
+  const fetchBranchScopes = async () => {
+    if (!branchSetup) return;
+    try {
+      const res = await axios.get(`${API_URL}/academic/access`, authConfig);
+      setBranchScopes(res.data?.branch_scopes || []);
+    } catch (e) {
+      console.error('Error fetching assigned branch scopes', e);
+      setBranchScopes([]);
+    }
+  };
+
   useEffect(() => {
     if (!user) return;
-    fetchItems(); 
-    fetchMasterSubjects();
-    fetchFaculty();
+    if (!lifecycleOnly) fetchItems();
+    if (!lifecycleOnly && !branchSetup) {
+      fetchMasterSubjects();
+      fetchFaculty();
+    }
     fetchAcademicConfig();
-  }, [user?.username, user?.vendor_id, user?.role, terminology.academic]);
+    fetchBranchScopes();
+  }, [user?.username, user?.vendor_id, user?.role, terminology.academic, lifecycleOnly, branchSetup]);
+
+  useEffect(() => {
+    if (!branchSetup || form.academic_session_id) return;
+    const activeSessionIds = new Set(
+      academicConfig.sessions.filter(session => session.status === 'ACTIVE').map(session => String(session.id)),
+    );
+    const assignedSessionIds = [...new Set(
+      branchScopes
+        .map(scope => String(scope.academic_session_id))
+        .filter(sessionId => activeSessionIds.has(sessionId)),
+    )];
+    if (assignedSessionIds.length === 1) {
+      setForm(current => ({ ...current, academic_session_id: assignedSessionIds[0] }));
+    }
+  }, [branchSetup, branchScopes, academicConfig.sessions, form.academic_session_id]);
+
+  useEffect(() => {
+    if (!branchSetup || !form.academic_session_id) return;
+    const assignedProgramIds = [...new Set(
+      branchScopes
+        .filter(scope => String(scope.academic_session_id) === String(form.academic_session_id))
+        .map(scope => String(scope.program_id)),
+    )];
+    if (assignedProgramIds.length === 1 && !form.program_id) {
+      setForm(current => ({ ...current, program_id: assignedProgramIds[0] }));
+    } else if (form.program_id && !assignedProgramIds.includes(String(form.program_id))) {
+      setForm(current => ({ ...current, program_id: '', year_of_study: '', semester: '' }));
+    }
+  }, [branchSetup, branchScopes, form.academic_session_id, form.program_id]);
 
   const createSession = async (e) => {
     e.preventDefault();
@@ -277,7 +321,15 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
   };
 
   const activePrograms = academicConfig.programs.filter(p => Boolean(p.is_active));
-  const selectedProgram = activePrograms.find(p => String(p.id) === String(form.program_id));
+  const assignedProgramIds = branchSetup && form.academic_session_id
+    ? new Set(branchScopes
+      .filter(scope => String(scope.academic_session_id) === String(form.academic_session_id))
+      .map(scope => String(scope.program_id)))
+    : null;
+  const selectablePrograms = assignedProgramIds
+    ? activePrograms.filter(program => assignedProgramIds.has(String(program.id)))
+    : activePrograms;
+  const selectedProgram = selectablePrograms.find(p => String(p.id) === String(form.program_id));
   const hasAcademicConfiguration = academicConfig.sessions.length > 0 && activePrograms.length > 0;
   const yearOptions = selectedProgram ? Array.from({ length: Number(selectedProgram.duration_years) }, (_, i) => i + 1) : [];
   const semesterOptions = selectedProgram?.structure === 'SEMESTER' && form.year_of_study
@@ -310,15 +362,15 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
 
   return (
     <div className="space-y-6">
-      {!embedded && <h1 className="text-2xl font-bold text-slate-800">{terminology.groups}</h1>}
+      {!embedded && <div><h1 className="text-2xl font-bold text-slate-800">{branchSetup ? 'Class & Division Setup' : terminology.groups}</h1>{branchSetup && <p className="mt-1 text-sm text-slate-500">Create year, optional semester and division records only for your assigned branch and academic year.</p>}</div>}
       {user?.role !== 'faculty' && user?.role !== 'year_admin' && user?.role !== 'branch_admin' && terminology.academic && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-          <button type="button" onClick={() => setShowAcademicSetup(v => !v)} className="w-full flex items-center justify-between p-4 hover:bg-slate-50">
+          <button type="button" disabled={lifecycleOnly} onClick={() => setShowAcademicSetup(v => !v)} className={`w-full flex items-center justify-between p-4 text-left ${lifecycleOnly ? 'cursor-default' : 'hover:bg-slate-50'}`}>
             <div className="flex items-center gap-3 text-left">
               <div className="p-2 bg-indigo-50 text-indigo-600 rounded-lg"><GraduationCap size={20} /></div>
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-bold text-slate-800">Academic lifecycle</h2>
+                  <h2 className="font-bold text-slate-800">Academic year and programs</h2>
                   {academicConfig.sessions.find(s => s.status === 'ACTIVE') ? (
                     <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                       Active: {academicConfig.sessions.find(s => s.status === 'ACTIVE').code}
@@ -334,17 +386,17 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5">Configure sessions and programs of any duration, then promote students without replacing their face record.</p>
+                <p className="text-xs text-slate-500 mt-0.5">First configure the academic year, then define the programs available for enrolment.</p>
               </div>
             </div>
-            <ChevronDown size={20} className={`text-slate-400 transition-transform ${showAcademicSetup ? 'rotate-180' : ''}`} />
+            {!lifecycleOnly && <ChevronDown size={20} className={`text-slate-400 transition-transform ${showAcademicSetup ? 'rotate-180' : ''}`} />}
           </button>
           {showAcademicSetup && (
             <div className="border-t border-slate-100 p-5 bg-slate-50/50 space-y-5">
-              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+              <div className="space-y-5">
                 <form onSubmit={createSession} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                  <div><h3 className="font-semibold text-slate-800">Academic session</h3><p className="text-xs text-slate-500">Example: 2026-27. Only one session should be active.</p></div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="flex items-start gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-700">1</span><div><h3 className="font-semibold text-slate-800">Academic year</h3><p className="text-xs text-slate-500">Create the institution-wide academic year, for example 2026-27. Only one year should be active.</p></div></div>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                     <label className="text-xs font-medium text-slate-600">Session Code *<input required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" placeholder="e.g. 2026-27" value={sessionForm.code} onChange={e => setSessionForm(p => ({ ...p, code: e.target.value }))} /></label>
                     <label className="text-xs font-medium text-slate-600">Display Name *<input required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" placeholder="e.g. Academic Year 2026-27" value={sessionForm.name} onChange={e => setSessionForm(p => ({ ...p, name: e.target.value }))} /></label>
                     <label className="text-xs font-medium text-slate-600">Start Date *<input required type="date" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={sessionForm.start_date} onChange={e => setSessionForm(p => ({ ...p, start_date: e.target.value }))} /></label>
@@ -358,19 +410,19 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
                   <div className="flex flex-wrap gap-2">{academicConfig.sessions.map(s => <div key={s.id} className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs border ${s.status === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-50 text-slate-600'}`}><span>{s.code} · {s.status}</span>{s.status === 'PLANNED' && <button type="button" onClick={() => activateSession(s.id)} className="font-semibold text-indigo-700 hover:underline">Activate</button>}<button type="button" onClick={() => startEditSession(s)} title="Edit session" className="text-slate-500 hover:text-indigo-600"><Pencil size={12} /></button><button type="button" onClick={() => deleteSession(s.id)} title="Delete session" className="text-slate-400 hover:text-red-600"><Trash2 size={12} /></button></div>)}</div>
                 </form>
                 <form onSubmit={createProgram} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                  <div><h3 className="font-semibold text-slate-800">Program</h3><p className="text-xs text-slate-500">Duration controls whether a course runs for 1, 2, 3, 4 or more years.</p></div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="flex items-start gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-violet-100 text-xs font-bold text-violet-700">2</span><div><h3 className="font-semibold text-slate-800">Programs and enrolment structure</h3><p className="text-xs text-slate-500">Define each branch/program, its duration and whether student enrolment follows semesters or annual years.</p></div></div>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                     <label className="text-xs font-medium text-slate-600">Program Code *<input required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" placeholder="e.g. BSC-CS" value={programForm.code} onChange={e => setProgramForm(p => ({ ...p, code: e.target.value }))} /></label>
                     <label className="text-xs font-medium text-slate-600">Program Name *<input required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" placeholder="e.g. B.Sc. Computer Science" value={programForm.name} onChange={e => setProgramForm(p => ({ ...p, name: e.target.value }))} /></label>
                     <label className="text-xs font-medium text-slate-600">Duration (Years) *<input required type="number" min="1" max="12" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={programForm.duration_years} onChange={e => setProgramForm(p => ({ ...p, duration_years: Number(e.target.value) }))} /></label>
                     <label className="text-xs font-medium text-slate-600">Structure<select className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={programForm.structure} onChange={e => setProgramForm(p => ({ ...p, structure: e.target.value, semesters_per_year: e.target.value === 'ANNUAL' ? 1 : (p.semesters_per_year || 2) }))}><option value="SEMESTER">Semester</option><option value="ANNUAL">Annual</option></select></label>
-                    {programForm.structure === 'SEMESTER' && <label className="col-span-2 text-xs font-medium text-slate-600">Terms per year<input required type="number" min="1" max="4" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={programForm.semesters_per_year} onChange={e => setProgramForm(p => ({ ...p, semesters_per_year: Number(e.target.value) }))} /></label>}
+                    {programForm.structure === 'SEMESTER' && <label className="col-span-2 text-xs font-medium text-slate-600">Semesters per year<input required type="number" min="1" max="4" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={programForm.semesters_per_year} onChange={e => setProgramForm(p => ({ ...p, semesters_per_year: Number(e.target.value) }))} /></label>}
                   </div>
                   <div className="flex items-center gap-2">
                     <button className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold">{editingProgramId ? 'Save program' : 'Add program'}</button>
                     {editingProgramId && <button type="button" onClick={cancelEditProgram} className="px-3 py-2 border border-slate-200 text-slate-600 rounded-lg text-sm font-medium hover:bg-slate-50">Cancel</button>}
                   </div>
-                  <div className="flex flex-wrap gap-2">{activePrograms.map(p => <span key={p.id} className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs border bg-white text-slate-700"><span>{p.code} · {p.duration_years} year{Number(p.duration_years) === 1 ? '' : 's'}</span><button type="button" onClick={() => startEditProgram(p)} title="Edit program" className="text-slate-500 hover:text-indigo-600"><Pencil size={12} /></button><button type="button" onClick={() => deleteProgram(p.id)} title="Delete program" className="text-slate-400 hover:text-red-600"><Trash2 size={12} /></button></span>)}</div>
+                  <div className="flex flex-wrap gap-2">{activePrograms.map(p => <span key={p.id} className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs border bg-white text-slate-700"><span>{p.code} · {p.duration_years} year{Number(p.duration_years) === 1 ? '' : 's'} · {p.structure === 'SEMESTER' ? `${p.semesters_per_year} semesters/year` : 'Annual'}</span><button type="button" onClick={() => startEditProgram(p)} title="Edit program" className="text-slate-500 hover:text-indigo-600"><Pencil size={12} /></button><button type="button" onClick={() => deleteProgram(p.id)} title="Delete program" className="text-slate-400 hover:text-red-600"><Trash2 size={12} /></button></span>)}</div>
                 </form>
               </div>
               {academicConfig.sessions.length >= 2 && <div className="flex items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4"><div><h3 className="font-semibold text-indigo-900">Promotion and graduation</h3><p className="text-xs text-indigo-700">Promotions now use a review queue so current enrollments remain unchanged until College Admin approval.</p></div><a href="/promotion-queue" className="whitespace-nowrap rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Open Promotion Queue</a></div>}
@@ -378,7 +430,7 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
           )}
         </div>
       )}
-      {user?.role !== 'faculty' && (
+      {!lifecycleOnly && user?.role !== 'faculty' && (
         <form onSubmit={create} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
           <div className="text-sm font-semibold text-slate-800">Add {terminology.group}</div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
@@ -391,10 +443,10 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
                 </select>
               </label>
               <label className="text-xs font-medium text-slate-600">
-                Program *
+                {branchSetup ? 'Branch / Program' : 'Program'} *
                 <select required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.program_id} onChange={e => setForm({ ...form, program_id: e.target.value, year_of_study: '', semester: '' })}>
-                  <option value="">Select program</option>
-                  {activePrograms.map(p => <option key={p.id} value={p.id}>{p.code} · {p.duration_years} yrs</option>)}
+                  <option value="">Select branch / program</option>
+                  {selectablePrograms.map(p => <option key={p.id} value={p.id}>{p.code} · {p.name} · {p.duration_years} yrs</option>)}
                 </select>
               </label>
               <label className="text-xs font-medium text-slate-600">
@@ -407,12 +459,14 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
               {selectedProgram?.structure === 'SEMESTER' && (
                 <label className="text-xs font-medium text-slate-600">
                   Semester (optional)
-                  <select className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.semester} onChange={e => setForm({ ...form, semester: e.target.value })}>
-                    <option value="">No semester / all semesters</option>
+                  <select disabled={!form.year_of_study} className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800 disabled:bg-slate-100 disabled:text-slate-400" value={form.semester} onChange={e => setForm({ ...form, semester: e.target.value })}>
+                    <option value="">{form.year_of_study ? `All semesters in Year ${form.year_of_study}` : 'Select year first'}</option>
                     {semesterOptions.map(semester => <option key={semester} value={semester}>Sem {semester}</option>)}
                   </select>
+                  {form.year_of_study && <span className="mt-1 block text-[11px] font-normal text-slate-500">Configured by College Admin: {selectedProgram.semesters_per_year} semester{Number(selectedProgram.semesters_per_year) === 1 ? '' : 's'} per year.</span>}
                 </label>
               )}
+              {selectedProgram?.structure === 'ANNUAL' && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700"><span className="font-semibold">Annual structure</span><br/>No semester selection is required.</div>}
             </> : (
               <label className="text-xs font-medium text-slate-600">
                 {groupFields.primary}
@@ -441,7 +495,7 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
       )}
 
       {/* Subject Master Section */}
-      {!embedded && user?.role !== 'faculty' && terminology.academic && (
+      {!embedded && !branchSetup && user?.role !== 'faculty' && terminology.academic && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <button 
             onClick={() => setShowMasterPanel(!showMasterPanel)}
@@ -512,7 +566,7 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
           )}
         </div>
       )}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      {!lifecycleOnly && <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <table className="w-full text-left">
           <thead className="bg-slate-50 border-b border-slate-200">
             <tr>
@@ -521,7 +575,7 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
               <th className="p-3">{groupFields.primary}</th>
               <th className="p-3">{groupFields.secondary}</th>
               <th className="p-3">{groupFields.tertiary}</th>
-              {terminology.academic && !embedded && <th className="p-3">Subjects/{terminology.staff}</th>}
+              {terminology.academic && !embedded && !branchSetup && <th className="p-3">Subjects/{terminology.staff}</th>}
               {user?.role !== 'faculty' && <th className="p-3 w-48">Actions</th>}
             </tr>
           </thead>
@@ -542,16 +596,16 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
                   fetchFaculty();
                 }}
                 role={user?.role}
-                showSubjects={terminology.academic && !embedded}
-                canManageSubjects={!embedded}
+                showSubjects={terminology.academic && !embedded && !branchSetup}
+                canManageSubjects={!embedded && !branchSetup}
                 showAcademicSession={terminology.academic}
               />
             ))}
           </tbody>
         </table>
-      </div>
+      </div>}
 
-      {!embedded && terminology.academic && managingClass && (
+      {!embedded && !branchSetup && terminology.academic && managingClass && (
         <ManageSubjectsModal
           cls={managingClass}
           onClose={() => setManagingClass(null)}
