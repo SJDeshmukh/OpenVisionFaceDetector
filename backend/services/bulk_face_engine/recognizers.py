@@ -1,13 +1,18 @@
 """AdaFace IR101 WebFace12M (512-d) face recognition inference & enrollment helpers."""
 
-from typing import List, Optional
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
 
 from .config import DEFAULT_DETECTOR, DEFAULT_RECOGNIZER, DEFAULT_TILING
 from .detectors import run_detection
-from .image_ops import align_face_5pt, generate_synthetic_views, l2_normalize
+from .image_ops import (
+    align_face_5pt,
+    generate_enrollment_views,
+    generate_synthetic_views,
+    l2_normalize,
+)
 from .registry import LoadedModel, registry
 
 
@@ -126,3 +131,109 @@ def extract_gallery_embeddings_from_bgr(
     views = generate_synthetic_views(aligned) if use_synthetic else [aligned]
     embs = extract_embeddings_batch(views, recognizer_id=DEFAULT_RECOGNIZER)
     return [e for e in embs if e is not None and e.size > 0]
+
+
+def fuse_consistent_enrollment_embeddings(
+    embeddings: Sequence[np.ndarray],
+    weights: Sequence[float],
+    labels: Sequence[str],
+    *,
+    min_similarity: float = 0.68,
+) -> Tuple[np.ndarray, Dict[str, object]]:
+    """Filter augmented embeddings against the real crop and fuse one prototype.
+
+    Augmentations support one real observation; they are not independent proof
+    of identity and must not be stored as separate trusted observations.
+    """
+    if not embeddings or len(embeddings) != len(weights) or len(embeddings) != len(labels):
+        return np.zeros((0,), dtype=np.float32), {
+            "accepted_views": [],
+            "rejected_views": list(labels),
+            "view_similarities": {},
+        }
+
+    normalized = [l2_normalize(np.asarray(emb, dtype=np.float32).reshape(-1)) for emb in embeddings]
+    if normalized[0].size == 0:
+        return np.zeros((0,), dtype=np.float32), {
+            "accepted_views": [],
+            "rejected_views": list(labels),
+            "view_similarities": {},
+        }
+
+    original = normalized[0]
+    accepted: List[str] = []
+    rejected: List[str] = []
+    similarities: Dict[str, float] = {}
+    weighted = np.zeros_like(original, dtype=np.float32)
+    total_weight = 0.0
+    for emb, raw_weight, label in zip(normalized, weights, labels):
+        if emb.size != original.size:
+            rejected.append(label)
+            continue
+        similarity = float(np.dot(original, emb))
+        similarities[label] = round(similarity, 4)
+        if label != labels[0] and similarity < min_similarity:
+            rejected.append(label)
+            continue
+        weight = max(0.0, float(raw_weight))
+        if weight <= 0.0:
+            rejected.append(label)
+            continue
+        accepted.append(label)
+        weighted += emb * weight
+        total_weight += weight
+
+    prototype = l2_normalize(weighted / total_weight) if total_weight > 0.0 else np.zeros((0,), dtype=np.float32)
+    return prototype, {
+        "accepted_views": accepted,
+        "rejected_views": rejected,
+        "view_similarities": similarities,
+    }
+
+
+def extract_consistent_enrollment_prototype(
+    aligned_bgr: np.ndarray,
+    *,
+    min_similarity: float = 0.68,
+) -> Tuple[np.ndarray, Dict[str, object]]:
+    """Create one consistency-filtered prototype from a labelled aligned face."""
+    if aligned_bgr is None or aligned_bgr.size == 0:
+        return np.zeros((0,), dtype=np.float32), {
+            "accepted_views": [], "rejected_views": [], "view_similarities": {}
+        }
+    views = generate_enrollment_views(aligned_bgr)
+    embeddings = extract_embeddings_batch([view[1] for view in views], recognizer_id=DEFAULT_RECOGNIZER)
+    return fuse_consistent_enrollment_embeddings(
+        embeddings,
+        [view[2] for view in views],
+        [view[0] for view in views],
+        min_similarity=min_similarity,
+    )
+
+
+def find_consistent_observation_cluster(
+    observations: Sequence[Tuple[int, np.ndarray]],
+    *,
+    min_similarity: float = 0.68,
+    min_observations: int = 3,
+) -> List[int]:
+    """Return IDs for a mutually supported cluster of real observations."""
+    valid = [
+        (int(observation_id), l2_normalize(np.asarray(embedding, dtype=np.float32).reshape(-1)))
+        for observation_id, embedding in observations
+        if embedding is not None and np.asarray(embedding).size > 0
+    ]
+    if len(valid) < min_observations:
+        return []
+
+    best: List[Tuple[int, np.ndarray]] = []
+    for _, anchor in valid:
+        cluster = [(observation_id, emb) for observation_id, emb in valid if float(np.dot(anchor, emb)) >= min_similarity]
+        if len(cluster) > len(best):
+            best = cluster
+    if len(best) < min_observations:
+        return []
+
+    centroid = l2_normalize(np.mean([emb for _, emb in best], axis=0))
+    supported = [observation_id for observation_id, emb in best if float(np.dot(centroid, emb)) >= min_similarity]
+    return supported if len(supported) >= min_observations else []

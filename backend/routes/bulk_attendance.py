@@ -999,6 +999,7 @@ def delete_lecture(lecture_id):
         if not lecture or not _faculty_can_use_scope(c, vendor_id, g.username, lecture[1], lecture[2], lecture[3], lecture[0]):
             conn.close()
             return jsonify({"error": "This lecture is not assigned to you"}), 403
+    c.execute("DELETE FROM lecture_whatsapp_deliveries WHERE lecture_id = ? AND vendor_id = ?", (lecture_id, vendor_id))
     c.execute("DELETE FROM lecture_attendance WHERE lecture_id = ? AND vendor_id = ?", (lecture_id, vendor_id))
     c.execute("DELETE FROM lectures WHERE id = ? AND vendor_id = ?", (lecture_id, vendor_id))
     conn.commit()
@@ -1192,6 +1193,15 @@ def mark_lecture_attendance(lecture_id):
                 pass
     except Exception:
         pass
+
+    # Parent WhatsApp notifications are college-configured and asynchronous.
+    # The worker re-reads the committed status and uses an idempotent delivery
+    # record, so refreshes or repeated saves cannot send duplicate messages.
+    try:
+        from services.evolution_whatsapp_service import notify_lecture_parent_attendance_async
+        notify_lecture_parent_attendance_async(vendor_id, lecture_id, entries)
+    except Exception:
+        logger.exception("Could not queue lecture parent WhatsApp notifications")
 
     return jsonify({
         "status": "marked", 

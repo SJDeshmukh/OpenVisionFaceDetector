@@ -38,6 +38,7 @@ import FaceResetRequests from './pages/FaceResetRequests';
 import OwnerAdvances from './pages/OwnerAdvances';
 import HostelAlerts from './pages/HostelAlerts';
 import HostelAllocation from './pages/HostelAllocation';
+import LectureParentNotifications from './pages/LectureParentNotifications';
 import PrivacyPolicy from './pages/PrivacyPolicy';
 import WeatherThemeManager from './components/WeatherThemeManager';
 import SessionTransitionLayer from './components/SessionTransitionLayer';
@@ -226,6 +227,7 @@ function App() {
                 <Route path="/institution-structure" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="structure" /></FeatureRoute>} />
                 <Route path="/institution-admins" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="admins" /></FeatureRoute>} />
                 <Route path="/institution-holidays" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="holidays" /></FeatureRoute>} />
+                <Route path="/parent-whatsapp-notifications" element={<FeatureRoute anyOf={['bulk_image_attendance']}><LectureParentNotifications /></FeatureRoute>} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin', 'branch_admin', 'rector', 'hod', 'user', 'student', 'staff']} />}>
                 <Route path="/classes" element={<InstitutionClassesRoute><StaffNavigationRoute navKey="classes"><FeatureRoute anyOf={['classes', 'bulk_image_attendance']}><Classes /></FeatureRoute></StaffNavigationRoute></InstitutionClassesRoute>} />

@@ -174,6 +174,7 @@ def process_delete_vendor_task(vendor_id):
             # 1. Sub-child items
             ("class_batch_items", f"DELETE FROM class_batch_items WHERE batch_id IN (SELECT id FROM class_batches WHERE vendor_id = {placeholder})", (vendor_id,)),
             ("registration_batch_items", f"DELETE FROM registration_batch_items WHERE batch_id IN (SELECT id FROM registration_batches WHERE vendor_id = {placeholder})", (vendor_id,)),
+            ("lecture_whatsapp_deliveries", f"DELETE FROM lecture_whatsapp_deliveries WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("lecture_attendance", f"DELETE FROM lecture_attendance WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("parent_security_events", f"DELETE FROM parent_security_events WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("parent_face_registration_requests", f"DELETE FROM parent_face_registration_requests WHERE vendor_id = {placeholder}", (vendor_id,)),

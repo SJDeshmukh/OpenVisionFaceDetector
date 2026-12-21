@@ -69,14 +69,18 @@ const SearchableSelect = ({
     });
   };
 
+  const closeMenu = () => {
+    setOpen(false);
+    setQuery('');
+  };
+
   useEffect(() => {
     if (!open) return undefined;
     positionMenu();
     const reposition = () => positionMenu();
     const closeOnOutsideClick = (event) => {
       if (!rootRef.current?.contains(event.target) && !menuRef.current?.contains(event.target)) {
-        setOpen(false);
-        setQuery('');
+        closeMenu();
       }
     };
     window.addEventListener('resize', reposition);
@@ -107,14 +111,13 @@ const SearchableSelect = ({
       target: { value: option.value, name: name || '' },
       currentTarget: { value: option.value, name: name || '' },
     });
-    setOpen(false);
-    setQuery('');
+    closeMenu();
   };
 
   const handleKeyDown = (event) => {
     if (event.key === 'Escape') {
-      setOpen(false);
-      setQuery('');
+      event.preventDefault();
+      closeMenu();
       return;
     }
     if (!open && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) {
@@ -125,6 +128,7 @@ const SearchableSelect = ({
     if (!open) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
+      if (filteredOptions.length === 0) return;
       const direction = event.key === 'ArrowDown' ? 1 : -1;
       let next = activeIndex;
       for (let attempts = 0; attempts < filteredOptions.length; attempts += 1) {
@@ -141,19 +145,11 @@ const SearchableSelect = ({
   return (
     <div
       ref={rootRef}
-      className={`relative min-w-[8rem] ${className} ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-text'} ${open ? 'ring-2 ring-blue-500/20' : ''}`}
+      className={`relative min-w-[8rem] ${className} ${disabled ? 'cursor-not-allowed opacity-60' : open ? 'cursor-text' : 'cursor-pointer'} ${open ? 'ring-2 ring-blue-500/20' : ''}`}
       style={style}
       title={title}
-      onClick={(event) => {
-        // React events from the portalled options menu still bubble through
-        // this component tree. Ignore those clicks so a completed selection
-        // is not immediately reopened by the wrapper.
-        if (!rootRef.current?.contains(event.target)) return;
-        inputRef.current?.focus();
-        openMenu();
-      }}
     >
-      <Search size={15} className={`pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 ${open ? 'text-blue-500' : 'text-slate-400'}`} />
+      {open && <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-blue-500" />}
       <input
         ref={inputRef}
         id={inputId}
@@ -162,6 +158,7 @@ const SearchableSelect = ({
         aria-label={ariaLabel || selected?.label || 'Select option'}
         aria-expanded={open}
         aria-controls={listboxId}
+        aria-haspopup="listbox"
         aria-autocomplete="list"
         aria-activedescendant={open && filteredOptions[activeIndex] ? `${listboxId}-${activeIndex}` : undefined}
         autoComplete="off"
@@ -169,15 +166,32 @@ const SearchableSelect = ({
         value={open ? query : (selected?.label || '')}
         placeholder={selected?.label || 'Select or search'}
         onFocus={openMenu}
+        onClick={() => {
+          if (!open) openMenu();
+        }}
         onChange={(event) => {
           setQuery(event.target.value.slice(0, 200));
           setActiveIndex(0);
           if (!open) setOpen(true);
         }}
         onKeyDown={handleKeyDown}
-        className="searchable-select-input w-full min-w-0 border-0 !bg-transparent py-0 pl-6 pr-7 text-inherit outline-none placeholder:text-slate-400 disabled:cursor-not-allowed"
+        className={`searchable-select-input w-full min-w-0 border-0 !bg-transparent py-0 pr-7 text-inherit outline-none placeholder:text-slate-400 disabled:cursor-not-allowed ${open ? 'pl-6' : 'pl-0 cursor-pointer'}`}
       />
-      <ChevronDown size={16} className={`pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} />
+      <button
+        type="button"
+        tabIndex={-1}
+        disabled={disabled}
+        aria-label={open ? 'Close options' : 'Open options'}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (open) closeMenu();
+          else openMenu();
+        }}
+        className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 disabled:pointer-events-none"
+      >
+        <ChevronDown size={16} className={`transition-transform duration-150 ${open ? 'rotate-180' : ''}`} />
+      </button>
 
       <select
         tabIndex={-1}

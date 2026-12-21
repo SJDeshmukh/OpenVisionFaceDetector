@@ -66,6 +66,11 @@ def get_db():
     return get_db_connection()
 
 
+def _vendor_has_feature(vendor_id, feature):
+    from utils import vendor_has_feature
+    return vendor_has_feature(vendor_id, feature)
+
+
 def get_or_create_settings(vendor_id):
     """Fetches or initializes the vendor_whatsapp_settings record."""
     conn = get_db()
@@ -75,6 +80,7 @@ def get_or_create_settings(vendor_id):
         c.execute("""
             SELECT id, vendor_id, instance_name, phone_number, status, 
                    auto_punch_alerts, auto_leave_alerts, auto_advance_alerts, auto_late_alerts, 
+                   lecture_parent_alerts, lecture_parent_statuses, lecture_parent_template,
                    last_connected_at 
             FROM vendor_whatsapp_settings 
             WHERE vendor_id = ?
@@ -90,6 +96,7 @@ def get_or_create_settings(vendor_id):
             c.execute("""
                 SELECT id, vendor_id, instance_name, phone_number, status, 
                        auto_punch_alerts, auto_leave_alerts, auto_advance_alerts, auto_late_alerts, 
+                       lecture_parent_alerts, lecture_parent_statuses, lecture_parent_template,
                        last_connected_at 
                 FROM vendor_whatsapp_settings 
                 WHERE vendor_id = ?
@@ -99,6 +106,7 @@ def get_or_create_settings(vendor_id):
         # Convert row to dict
         keys = ['id', 'vendor_id', 'instance_name', 'phone_number', 'status', 
                 'auto_punch_alerts', 'auto_leave_alerts', 'auto_advance_alerts', 'auto_late_alerts', 
+                'lecture_parent_alerts', 'lecture_parent_statuses', 'lecture_parent_template',
                 'last_connected_at']
         if hasattr(row, 'keys'):
             return dict(row)
@@ -117,7 +125,11 @@ def update_settings(vendor_id, data):
     try:
         fields = []
         params = []
-        for key in ['phone_number', 'status', 'auto_punch_alerts', 'auto_leave_alerts', 'auto_advance_alerts', 'auto_late_alerts']:
+        for key in [
+            'phone_number', 'status', 'auto_punch_alerts', 'auto_leave_alerts',
+            'auto_advance_alerts', 'auto_late_alerts', 'lecture_parent_alerts',
+            'lecture_parent_statuses', 'lecture_parent_template',
+        ]:
             if key in data:
                 fields.append(f"{key} = ?")
                 val = data[key]
@@ -523,6 +535,189 @@ def _linked_parent_contact(cursor, vendor_id, person_id, custom_data):
         return (phone, "en") if clean_phone_number(phone) else (None, "en")
     except Exception:
         return None, "en"
+
+
+DEFAULT_LECTURE_PARENT_TEMPLATE = (
+    "🏫 *Lecture Attendance Update*\n\n"
+    "Dear Parent/Guardian,\n"
+    "Attendance for *{student_name}* has been marked *{status}* for "
+    "*{subject}*.\n\n"
+    "📅 *Date:* {lecture_date}\n"
+    "🕒 *Time:* {lecture_time}\n"
+    "🎓 *Class:* {class_name}\n"
+    "👩‍🏫 *Faculty:* {faculty_name}\n\n"
+    "_This is an automated notification from {college_name} via TapInX._"
+)
+
+
+def _lecture_notification_statuses(settings):
+    raw = (settings or {}).get("lecture_parent_statuses")
+    try:
+        values = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        values = []
+    return {str(value).strip().lower() for value in (values or []) if str(value).strip().lower() in {"present", "absent"}}
+
+
+def _claim_lecture_delivery(cursor, conn, vendor_id, lecture_id, person_id, attendance_status, phone):
+    """Atomically claim a retryable delivery; sent/active rows are never duplicated."""
+    cursor.execute(
+        """INSERT INTO lecture_whatsapp_deliveries
+           (vendor_id, lecture_id, person_id, attendance_status, recipient_phone, status, attempts)
+           VALUES (?, ?, ?, ?, ?, 'queued', 0)
+           ON CONFLICT(vendor_id, lecture_id, person_id, attendance_status) DO NOTHING""",
+        (vendor_id, lecture_id, person_id, attendance_status, clean_phone_number(phone)),
+    )
+    conn.commit()
+    cursor.execute(
+        """UPDATE lecture_whatsapp_deliveries
+           SET status = 'processing', attempts = attempts + 1,
+               attempted_at = CURRENT_TIMESTAMP, recipient_phone = ?, error = NULL
+           WHERE vendor_id = ? AND lecture_id = ? AND person_id = ?
+             AND attendance_status = ? AND status IN ('queued', 'failed') AND attempts < 3""",
+        (clean_phone_number(phone), vendor_id, lecture_id, person_id, attendance_status),
+    )
+    claimed = int(cursor.rowcount or 0) == 1
+    conn.commit()
+    return claimed
+
+
+def dispatch_lecture_parent_notifications(vendor_id, lecture_id, attendance_entries):
+    """Send configured, idempotent parent WhatsApp notifications for one lecture."""
+    if not _vendor_has_feature(vendor_id, "bulk_image_attendance"):
+        return {"status": "skipped", "reason": "Bulk attendance is not enabled"}
+    settings = get_or_create_settings(vendor_id)
+    enabled_statuses = _lecture_notification_statuses(settings)
+    if not settings or not settings.get("lecture_parent_alerts") or not enabled_statuses:
+        return {"status": "skipped", "reason": "Lecture parent notifications are disabled"}
+    if not whatsapp_instance_is_connected(vendor_id, settings.get("status")):
+        return {"status": "skipped", "reason": "WhatsApp is disconnected"}
+
+    normalized_entries = {}
+    for entry in attendance_entries or []:
+        try:
+            person_id = int(entry.get("person_id"))
+            status = str(entry.get("status") or "present").strip().lower()
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if person_id > 0 and status in enabled_statuses:
+            normalized_entries[person_id] = status
+    if not normalized_entries:
+        return {"status": "skipped", "reason": "No configured attendance statuses were marked"}
+
+    conn = get_db()
+    sent = failed = skipped = 0
+    try:
+        c = conn.cursor()
+        c.execute(
+            """SELECT l.subject, l.class_year, l.division, l.branch, l.lecture_date,
+                      l.start_time, l.teacher, v.company_name
+                 FROM lectures l
+                 JOIN vendors v ON v.id = l.vendor_id
+                WHERE l.id = ? AND l.vendor_id = ?""",
+            (lecture_id, vendor_id),
+        )
+        lecture = c.fetchone()
+        if not lecture:
+            return {"status": "skipped", "reason": "Lecture was not found"}
+
+        subject = _row_value(lecture, 0, "subject")
+        class_year = _row_value(lecture, 1, "class_year")
+        division = _row_value(lecture, 2, "division")
+        branch = _row_value(lecture, 3, "branch")
+        lecture_date = _row_value(lecture, 4, "lecture_date")
+        lecture_time = _row_value(lecture, 5, "start_time")
+        faculty_name = _row_value(lecture, 6, "teacher")
+        college_name = _row_value(lecture, 7, "company_name")
+        class_name = " · ".join(
+            value for value in (
+                _message_field(branch, "", 80),
+                _message_field(class_year, "", 50),
+                _message_field(division, "", 50),
+            ) if value
+        ) or "Class"
+        template = str(settings.get("lecture_parent_template") or DEFAULT_LECTURE_PARENT_TEMPLATE)[:4000]
+
+        for person_id, requested_status in normalized_entries.items():
+            c.execute(
+                """SELECT la.status, f.name, f.custom_data, f.student_status, f.login_enabled
+                     FROM lecture_attendance la
+                     JOIN faces f ON f.id = la.person_id AND f.vendor_id = la.vendor_id
+                    WHERE la.vendor_id = ? AND la.lecture_id = ? AND la.person_id = ?""",
+                (vendor_id, lecture_id, person_id),
+            )
+            student = c.fetchone()
+            current_status = str(_row_value(student, 0, "status") or "").lower()
+            if (
+                not student
+                or current_status != requested_status
+                or not is_active_student(
+                    _row_value(student, 3, "student_status"),
+                    _row_value(student, 4, "login_enabled"),
+                )
+            ):
+                skipped += 1
+                continue
+
+            student_name = _row_value(student, 1, "name")
+            custom_data = _row_value(student, 2, "custom_data")
+            parent_phone, _ = _linked_parent_contact(c, vendor_id, person_id, custom_data)
+            if not parent_phone or not _claim_lecture_delivery(
+                c, conn, vendor_id, lecture_id, person_id, current_status, parent_phone,
+            ):
+                skipped += 1
+                continue
+
+            message = _render_configured_message(template, {
+                "student_name": _message_field(student_name, "Student", 100),
+                "status": current_status.title(),
+                "subject": _message_field(subject, "Lecture", 120),
+                "lecture_date": _message_field(lecture_date, "-", 30),
+                "lecture_time": _message_field(lecture_time, "-", 30),
+                "class_name": class_name,
+                "faculty_name": _message_field(faculty_name, "Faculty", 100),
+                "college_name": _message_field(college_name, "College", 140),
+            })
+            result = send_whatsapp_text(vendor_id, parent_phone, message)
+            was_sent = bool(result and result.get("success") is True and result.get("messageId"))
+            c.execute(
+                """UPDATE lecture_whatsapp_deliveries
+                   SET status = ?, message_id = ?, error = ?,
+                       sent_at = CASE WHEN ? = 'sent' THEN CURRENT_TIMESTAMP ELSE sent_at END
+                   WHERE vendor_id = ? AND lecture_id = ? AND person_id = ?
+                     AND attendance_status = ? AND status = 'processing'""",
+                (
+                    "sent" if was_sent else "failed",
+                    str((result or {}).get("messageId") or "")[:255] or None,
+                    None if was_sent else str((result or {}).get("error") or "Delivery failed")[:500],
+                    "sent" if was_sent else "failed",
+                    vendor_id, lecture_id, person_id, current_status,
+                ),
+            )
+            conn.commit()
+            if was_sent:
+                sent += 1
+            else:
+                failed += 1
+        return {"status": "completed", "sent": sent, "failed": failed, "skipped": skipped}
+    finally:
+        conn.close()
+
+
+def notify_lecture_parent_attendance_async(vendor_id, lecture_id, attendance_entries):
+    """Queue parent messages without delaying the faculty attendance response."""
+    entries_snapshot = [
+        {"person_id": entry.get("person_id"), "status": entry.get("status", "present")}
+        for entry in (attendance_entries or []) if isinstance(entry, dict)
+    ]
+
+    def worker():
+        try:
+            dispatch_lecture_parent_notifications(vendor_id, lecture_id, entries_snapshot)
+        except Exception:
+            logger.exception("Lecture parent WhatsApp notification failed for lecture %s", lecture_id)
+
+    submit_whatsapp_job(worker)
 
 
 def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update):

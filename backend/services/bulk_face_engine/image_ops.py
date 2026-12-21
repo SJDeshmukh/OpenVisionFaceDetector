@@ -183,6 +183,35 @@ def generate_synthetic_views(aligned_bgr: np.ndarray) -> List[np.ndarray]:
     return views
 
 
+def generate_enrollment_views(aligned_bgr: np.ndarray) -> List[Tuple[str, np.ndarray, float]]:
+    """Return conservative ``(name, image, reliability)`` enrollment views."""
+    face = cv2.resize(aligned_bgr, (112, 112), interpolation=cv2.INTER_LANCZOS4)
+    h, w = face.shape[:2]
+    center = (w / 2.0, h / 2.0)
+    views: List[Tuple[str, np.ndarray, float]] = [
+        ("original", face, 1.0),
+        ("horizontal_flip", cv2.flip(face, 1), 0.9),
+    ]
+
+    for angle, name in ((-5.0, "rotate_minus_5"), (5.0, "rotate_plus_5")):
+        matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
+        rotated = cv2.warpAffine(face, matrix, (w, h), borderMode=cv2.BORDER_REFLECT_101)
+        views.append((name, rotated, 0.8))
+
+    brighter = cv2.convertScaleAbs(face, alpha=1.15, beta=10)
+    darker = np.clip(face.astype(np.float32) * 0.85 - 10.0, 0, 255).astype(np.uint8)
+    views.extend([
+        ("brighter", brighter, 0.7),
+        ("darker", darker, 0.7),
+        ("mild_blur", cv2.GaussianBlur(face, (3, 3), 0.6), 0.5),
+    ])
+
+    reduced = cv2.resize(face, (64, 64), interpolation=cv2.INTER_AREA)
+    restored = cv2.resize(reduced, (112, 112), interpolation=cv2.INTER_LINEAR)
+    views.append(("low_resolution", restored, 0.5))
+    return views
+
+
 def estimate_pose_yaw_ratio(landmarks_5pt) -> float:
     """
     Estimate normalized horizontal yaw ratio in [0.0, 1.0] from 5 SCRFD keypoints:

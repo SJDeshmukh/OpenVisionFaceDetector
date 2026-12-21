@@ -26,12 +26,17 @@ from services.bulk_face_engine.image_ops import (
     compute_face_sharpness,
     estimate_head_pose_3d,
     estimate_pose_yaw_ratio,
+    generate_enrollment_views,
     generate_synthetic_views,
     generate_tiles,
     l2_normalize,
     nms_boxes,
 )
-from services.bulk_face_engine.recognizers import _preprocess_recognizer
+from services.bulk_face_engine.recognizers import (
+    _preprocess_recognizer,
+    find_consistent_observation_cluster,
+    fuse_consistent_enrollment_embeddings,
+)
 from services.bulk_face_engine.registry import ModelRegistry
 from services.model_lifecycle_service import reconcile_loaded_models
 
@@ -109,6 +114,44 @@ def test_synthetic_views_and_pose_helpers():
     assert aligned.shape == (112, 112, 3)
     assert compute_face_sharpness(aligned) == 0.0
     assert np.isclose(np.linalg.norm(l2_normalize(np.array([3.0, 4.0], dtype=np.float32))), 1.0)
+
+
+def test_enrollment_views_are_mild_weighted_and_fixed_size():
+    face = np.full((112, 112, 3), 120, dtype=np.uint8)
+    views = generate_enrollment_views(face)
+    assert [name for name, _, _ in views] == [
+        "original", "horizontal_flip", "rotate_minus_5", "rotate_plus_5",
+        "brighter", "darker", "mild_blur", "low_resolution",
+    ]
+    assert [weight for _, _, weight in views] == [1.0, 0.9, 0.8, 0.8, 0.7, 0.7, 0.5, 0.5]
+    assert all(image.shape == (112, 112, 3) for _, image, _ in views)
+
+
+def test_enrollment_fusion_rejects_identity_inconsistent_view():
+    original = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    consistent = np.array([0.9, 0.1, 0.0], dtype=np.float32)
+    inconsistent = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+    prototype, diagnostics = fuse_consistent_enrollment_embeddings(
+        [original, consistent, inconsistent],
+        [1.0, 0.8, 0.7],
+        ["original", "rotate_plus_5", "brighter"],
+        min_similarity=0.68,
+    )
+    assert diagnostics["accepted_views"] == ["original", "rotate_plus_5"]
+    assert diagnostics["rejected_views"] == ["brighter"]
+    assert np.isclose(np.linalg.norm(prototype), 1.0)
+    assert prototype[0] > 0.99
+
+
+def test_three_independent_consistent_observations_are_required_for_trust():
+    base = l2_normalize(np.array([1.0, 0.0, 0.0], dtype=np.float32))
+    close_a = l2_normalize(np.array([0.98, 0.08, 0.0], dtype=np.float32))
+    close_b = l2_normalize(np.array([0.97, -0.06, 0.0], dtype=np.float32))
+    outlier = l2_normalize(np.array([0.0, 1.0, 0.0], dtype=np.float32))
+    assert find_consistent_observation_cluster([(1, base), (2, close_a)]) == []
+    assert find_consistent_observation_cluster(
+        [(1, base), (2, close_a), (3, close_b), (4, outlier)]
+    ) == [1, 2, 3]
 
 
 def test_blurry_adaface_match_above_035_is_not_rejected_for_quality():

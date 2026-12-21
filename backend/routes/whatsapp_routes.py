@@ -1,4 +1,5 @@
 import logging
+import json
 from flask import Blueprint, jsonify, request, g
 from utils import get_db_connection, vendor_has_feature
 from services.auth_service import authenticate_vendor_access
@@ -9,7 +10,8 @@ from services.evolution_whatsapp_service import (
     sync_connection_state,
     disconnect_instance,
     send_whatsapp_text,
-    clean_phone_number
+    clean_phone_number,
+    DEFAULT_LECTURE_PARENT_TEMPLATE,
 )
 
 logger = logging.getLogger("whatsapp_routes")
@@ -18,7 +20,7 @@ whatsapp_bp = Blueprint("whatsapp_bp", __name__)
 
 
 def _authenticate_whatsapp_access():
-    """Validates user access via standard authenticate_vendor_access() and enforces whatsapp_alerts feature."""
+    """Validate tenant access and an enabled WhatsApp-capable product feature."""
     vendor_id, err = authenticate_vendor_access()
     if err:
         return None, None, err
@@ -28,9 +30,10 @@ def _authenticate_whatsapp_access():
     if role != "super_admin" and not (
         vendor_has_feature(vendor_id, "whatsapp_alerts")
         or vendor_has_feature(vendor_id, "hostel_attendance_alerts")
+        or vendor_has_feature(vendor_id, "bulk_image_attendance")
     ):
         return None, None, (jsonify({
-            "error": "WhatsApp Alerts feature is not enabled for your company. Please contact support/administrator to activate it.",
+            "error": "WhatsApp notifications are not enabled for this organization.",
             "code": "FEATURE_NOT_ENABLED"
         }), 403)
 
@@ -63,6 +66,61 @@ def update_whatsapp_settings():
     success = update_settings(vendor_id, data)
     settings = get_or_create_settings(vendor_id)
     return jsonify({"success": success, "settings": settings})
+
+
+def _lecture_settings_payload(settings):
+    raw_statuses = (settings or {}).get("lecture_parent_statuses")
+    try:
+        statuses = json.loads(raw_statuses) if isinstance(raw_statuses, str) else raw_statuses
+    except (TypeError, ValueError):
+        statuses = ["absent"]
+    statuses = [status for status in (statuses or []) if status in ("present", "absent")]
+    return {
+        "enabled": bool((settings or {}).get("lecture_parent_alerts")),
+        "statuses": statuses or ["absent"],
+        "template": (settings or {}).get("lecture_parent_template") or DEFAULT_LECTURE_PARENT_TEMPLATE,
+        "gateway_status": (settings or {}).get("status") or "disconnected",
+        "gateway_phone": (settings or {}).get("phone_number"),
+    }
+
+
+@whatsapp_bp.route("/api/whatsapp/lecture-settings", methods=["GET", "POST"])
+def lecture_parent_notification_settings():
+    vendor_id, role, err = _authenticate_whatsapp_access()
+    if err:
+        return err
+    if role not in ("super_admin", "vendor_admin", "admin", "owner"):
+        return jsonify({"error": "College Administrator access required"}), 403
+    if not vendor_has_feature(vendor_id, "bulk_image_attendance"):
+        return jsonify({"error": "Bulk Image Attendance is not enabled"}), 403
+
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        enabled = bool(data.get("enabled"))
+        statuses = data.get("statuses")
+        if not isinstance(statuses, list):
+            return jsonify({"error": "statuses must be a list"}), 400
+        statuses = list(dict.fromkeys(
+            str(status).strip().lower() for status in statuses
+            if str(status).strip().lower() in {"present", "absent"}
+        ))
+        if enabled and not statuses:
+            return jsonify({"error": "Select at least one attendance status"}), 400
+        template = str(data.get("template") or "").strip()
+        if not template:
+            return jsonify({"error": "Message template is required"}), 400
+        if len(template) > 4000:
+            return jsonify({"error": "Message template must be 4000 characters or fewer"}), 400
+        saved = update_settings(vendor_id, {
+            "lecture_parent_alerts": enabled,
+            "lecture_parent_statuses": json.dumps(statuses),
+            "lecture_parent_template": template,
+        })
+        if not saved:
+            return jsonify({"error": "Unable to save lecture notification settings"}), 500
+
+    settings = get_or_create_settings(vendor_id)
+    return jsonify({"success": True, "settings": _lecture_settings_payload(settings)})
 
 
 @whatsapp_bp.route("/api/whatsapp/qr", methods=["GET"])

@@ -695,7 +695,14 @@ const BulkImageAttendance = () => {
       });
       const result = response.data || {};
       if (!silent) {
-        alert(`Assignments saved. Trusted templates added: ${result.saved || 0}; automatic matches not learned: ${result.skipped_automatic || 0}; pending outlier review: ${result.pending_review || 0}; quality skips: ${result.skipped_quality || 0}.`);
+        alert(
+          `Assignments saved. Trusted templates added: ${result.saved || 0}; ` +
+          `observations promoted after 3 consistent classroom samples: ${result.promoted_observations || 0}; ` +
+          `pending identity verification: ${result.pending_review || 0}; ` +
+          `duplicate observations ignored: ${result.duplicate_observations || 0}; ` +
+          `automatic matches not learned: ${result.skipped_automatic || 0}; ` +
+          `quality skips: ${result.skipped_quality || 0}.`
+        );
       }
       return { ok: true, result };
     } catch (e) {

@@ -695,11 +695,37 @@ class VendorWhatsAppSetting(Base):
     auto_leave_alerts = Column(Integer, default=1)
     auto_advance_alerts = Column(Integer, default=1)
     auto_late_alerts = Column(Integer, default=0)
+    lecture_parent_alerts = Column(Integer, default=0)
+    lecture_parent_statuses = Column(Text, default='["absent"]')
+    lecture_parent_template = Column(Text)
     last_connected_at = Column(DateTime)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     vendor = relationship("Vendor", back_populates="whatsapp_setting")
+
+
+class LectureWhatsAppDelivery(Base):
+    __tablename__ = 'lecture_whatsapp_deliveries'
+    __table_args__ = (
+        UniqueConstraint(
+            'vendor_id', 'lecture_id', 'person_id', 'attendance_status',
+            name='uq_lecture_whatsapp_delivery_status',
+        ),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    vendor_id = Column(Integer, ForeignKey('vendors.id'), nullable=False)
+    lecture_id = Column(Integer, ForeignKey('lectures.id'), nullable=False)
+    person_id = Column(Integer, ForeignKey('faces.id'), nullable=False)
+    attendance_status = Column(String(20), nullable=False)
+    recipient_phone = Column(String(50))
+    status = Column(String(30), nullable=False, default='queued')
+    attempts = Column(Integer, nullable=False, default=0)
+    error = Column(Text)
+    message_id = Column(String(255))
+    created_at = Column(DateTime, default=datetime.utcnow)
+    attempted_at = Column(DateTime)
+    sent_at = Column(DateTime)
 
 class VendorDeviceToken(Base):
     __tablename__ = 'vendor_device_tokens'

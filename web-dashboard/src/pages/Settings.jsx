@@ -104,7 +104,7 @@ const Settings = () => {
 
   const getAuthHeaders = () => (user?.token ? { Authorization: `Bearer ${user.token}` } : {});
   const hasWhatsappFeature = (Array.isArray(user?.features) && (
-    user.features.includes('whatsapp_alerts') || user.features.includes('hostel_attendance_alerts')
+    user.features.includes('whatsapp_alerts') || user.features.includes('hostel_attendance_alerts') || user.features.includes('bulk_image_attendance')
   )) || user?.role === 'super_admin';
   const hasLateMarkFeature = Array.isArray(user?.features) && user.features.includes('late_mark');
 

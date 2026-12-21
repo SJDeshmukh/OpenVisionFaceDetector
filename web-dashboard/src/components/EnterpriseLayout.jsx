@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Users, ClipboardList, Video, FileText, Settings,
   Shield, Bell, LogOut, CalendarClock, DollarSign, Activity,
-  Menu, X, FileCheck, Zap, ChevronRight, Building2, GraduationCap, UserCog, BookOpen
+  Menu, X, FileCheck, Zap, ChevronRight, Building2, GraduationCap, UserCog, BookOpen, MessageCircle
 } from 'lucide-react';
 import { Image as ImageIcon } from 'lucide-react';
 import BrandLogo from './BrandLogo';
@@ -276,6 +276,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
         { name: 'College Holidays', path: '/institution-holidays', icon: CalendarClock },
         { name: 'Academic Attendance', path: '/academic-attendance', icon: ClipboardList },
         { name: 'Academic Reports', path: '/academic-reports', icon: FileText },
+        { name: 'Parent WhatsApp', path: '/parent-whatsapp-notifications', icon: MessageCircle },
       ];
       const sectionItems = institutionSections.filter(section => !navItems.some(item => item.path === section.path));
       const dashboardIndex = navItems.findIndex(item => item.path === '/dashboard');

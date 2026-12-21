@@ -8,6 +8,7 @@ DIRECT_DELETE_ORDER = (
     "shift_segments",
     "shift_assignments",
     "holidays",
+    "lecture_whatsapp_deliveries",
     "lecture_attendance",
     "academic_calendar_events",
     "academic_institution_holidays",

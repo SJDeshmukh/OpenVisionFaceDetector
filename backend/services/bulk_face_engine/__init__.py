@@ -20,6 +20,7 @@ from .image_ops import (
     compute_face_sharpness,
     estimate_head_pose_3d,
     estimate_pose_yaw_ratio,
+    generate_enrollment_views,
     generate_synthetic_views,
     generate_tiles,
     l2_normalize,
@@ -27,9 +28,12 @@ from .image_ops import (
 )
 from .recognizers import (
     align_crop_for_recognition,
+    extract_consistent_enrollment_prototype,
     extract_embedding,
     extract_embeddings_batch,
     extract_gallery_embeddings_from_bgr,
+    find_consistent_observation_cluster,
+    fuse_consistent_enrollment_embeddings,
 )
 from .registry import LoadedModel, ModelRegistry, registry
 
@@ -65,9 +69,13 @@ __all__ = [
     "compute_face_sharpness",
     "estimate_head_pose_3d",
     "estimate_pose_yaw_ratio",
+    "extract_consistent_enrollment_prototype",
     "extract_embedding",
     "extract_embeddings_batch",
     "extract_gallery_embeddings_from_bgr",
+    "find_consistent_observation_cluster",
+    "fuse_consistent_enrollment_embeddings",
+    "generate_enrollment_views",
     "generate_synthetic_views",
     "generate_tiles",
     "l2_normalize",
