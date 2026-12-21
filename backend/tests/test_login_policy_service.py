@@ -3,7 +3,7 @@ import pytest
 from services.login_policy_service import can_use_password_login
 
 
-@pytest.mark.parametrize("role", ["super_admin", "vendor_admin", "admin", "owner"])
+@pytest.mark.parametrize("role", ["super_admin", "vendor_admin", "admin", "owner", "year_admin"])
 def test_admin_roles_can_use_web_password_login(role):
     assert can_use_password_login(role, "web") is True
 

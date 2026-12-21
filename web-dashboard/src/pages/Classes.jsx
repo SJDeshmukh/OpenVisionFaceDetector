@@ -29,7 +29,6 @@ const Classes = () => {
   const [editingSessionId, setEditingSessionId] = useState(null);
   const [programForm, setProgramForm] = useState({ code: '', name: '', duration_years: 3, structure: 'SEMESTER', semesters_per_year: 2 });
   const [editingProgramId, setEditingProgramId] = useState(null);
-  const [promotion, setPromotion] = useState({ source_session_id: '', target_session_id: '', students: [] });
   const [showAcademicSetup, setShowAcademicSetup] = useState(false);
 
   const authConfig = user?.token ? { headers: { Authorization: `Bearer ${user.token}` } } : {};
@@ -202,38 +201,6 @@ const Classes = () => {
     }
   };
 
-  const previewPromotions = async () => {
-    if (!promotion.source_session_id || !promotion.target_session_id) return;
-    try {
-      const res = await axios.post(`${API_URL}/academic/promotions/preview`, {
-        source_session_id: Number(promotion.source_session_id),
-        target_session_id: Number(promotion.target_session_id),
-      }, authConfig);
-      setPromotion(p => ({ ...p, students: res.data?.students || [] }));
-    } catch (e) {
-      alert(e.response?.data?.error || 'Failed to preview promotions');
-    }
-  };
-
-  const executePromotions = async () => {
-    if (!promotion.students.length || !(await confirmDialog(
-      `Apply promotion decisions for ${promotion.students.length} students?`,
-      { title: 'Apply promotions?', confirmLabel: 'Apply' },
-    ))) return;
-    try {
-      await axios.post(`${API_URL}/academic/promotions/execute`, {
-        source_session_id: Number(promotion.source_session_id),
-        target_session_id: Number(promotion.target_session_id),
-        decisions: promotion.students.map(s => ({ person_id: s.person_id, action: s.selected_action || s.suggested_action })),
-      }, authConfig);
-      setPromotion(p => ({ ...p, students: [] }));
-      await Promise.all([fetchAcademicConfig(), fetchItems()]);
-      alert('Academic lifecycle updated successfully.');
-    } catch (e) {
-      alert(e.response?.data?.error || 'Failed to apply promotions');
-    }
-  };
-
   const addMasterSubject = async (e) => {
     e.preventDefault();
     if (!masterForm.subject_name.trim()) return;
@@ -332,7 +299,7 @@ const Classes = () => {
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-bold text-slate-800">{terminology.groups}</h1>
-      {user?.role !== 'faculty' && terminology.academic && (
+      {user?.role !== 'faculty' && user?.role !== 'year_admin' && terminology.academic && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <button type="button" onClick={() => setShowAcademicSetup(v => !v)} className="w-full flex items-center justify-between p-4 hover:bg-slate-50">
             <div className="flex items-center gap-3 text-left">
@@ -394,18 +361,7 @@ const Classes = () => {
                   <div className="flex flex-wrap gap-2">{activePrograms.map(p => <span key={p.id} className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs border bg-white text-slate-700"><span>{p.code} · {p.duration_years} year{Number(p.duration_years) === 1 ? '' : 's'}</span><button type="button" onClick={() => startEditProgram(p)} title="Edit program" className="text-slate-500 hover:text-indigo-600"><Pencil size={12} /></button><button type="button" onClick={() => deleteProgram(p.id)} title="Delete program" className="text-slate-400 hover:text-red-600"><Trash2 size={12} /></button></span>)}</div>
                 </form>
               </div>
-              {academicConfig.sessions.length >= 2 && (
-                <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                  <div><h3 className="font-semibold text-slate-800">Promotion and graduation</h3><p className="text-xs text-slate-500">Preview every student before applying. Final-year students are suggested for graduation.</p></div>
-                  <div className="flex flex-wrap items-end gap-3">
-                    <label className="text-xs font-medium text-slate-600">From Session<select className="mt-1 block p-2 border rounded-lg text-sm text-slate-800" value={promotion.source_session_id} onChange={e => setPromotion(p => ({ ...p, source_session_id: e.target.value, students: [] }))}><option value="">Source session</option>{academicConfig.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select></label>
-                    <label className="text-xs font-medium text-slate-600">To Session<select className="mt-1 block p-2 border rounded-lg text-sm text-slate-800" value={promotion.target_session_id} onChange={e => setPromotion(p => ({ ...p, target_session_id: e.target.value, students: [] }))}><option value="">Active target session</option>{academicConfig.sessions.filter(s => s.status === 'ACTIVE').map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select></label>
-                    <button type="button" onClick={previewPromotions} className="px-4 py-2 border border-indigo-200 text-indigo-700 rounded-lg text-sm font-semibold">Preview</button>
-                    {promotion.students.length > 0 && <button type="button" onClick={executePromotions} className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-semibold">Apply decisions</button>}
-                  </div>
-                  {promotion.students.length > 0 && <div className="max-h-64 overflow-auto border rounded-lg divide-y">{promotion.students.map((s, index) => <div key={s.person_id} className="grid grid-cols-[1fr_auto_auto] gap-3 items-center p-3 text-sm"><div><b>{s.student_name}</b><div className="text-xs text-slate-500">{s.program_code} · Year {s.year_of_study} · {s.division}</div></div><span className="text-xs text-slate-500">{s.suggested_action === 'graduate' ? 'Program complete' : `Year ${s.target_year_of_study}`}</span><select value={s.selected_action || s.suggested_action} onChange={e => setPromotion(p => ({ ...p, students: p.students.map((row, i) => i === index ? { ...row, selected_action: e.target.value } : row) }))} className="p-1.5 border rounded-lg"><option value="promote">Promote</option><option value="repeat">Repeat</option><option value="graduate">Graduate</option><option value="leave">Leave</option></select></div>)}</div>}
-                </div>
-              )}
+              {academicConfig.sessions.length >= 2 && <div className="flex items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4"><div><h3 className="font-semibold text-indigo-900">Promotion and graduation</h3><p className="text-xs text-indigo-700">Promotions now use a review queue so current enrollments remain unchanged until College Admin approval.</p></div><a href="/promotion-queue" className="whitespace-nowrap rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Open Promotion Queue</a></div>}
             </div>
           )}
         </div>

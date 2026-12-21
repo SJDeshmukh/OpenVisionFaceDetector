@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Users, ClipboardList, Video, FileText, Settings,
   Shield, Bell, LogOut, CalendarClock, DollarSign, Activity,
-  Menu, X, FileCheck, Zap, ChevronRight, Building2, GraduationCap
+  Menu, X, FileCheck, Zap, ChevronRight, Building2, GraduationCap, UserCog
 } from 'lucide-react';
 import { Image as ImageIcon } from 'lucide-react';
 import BrandLogo from './BrandLogo';
@@ -20,6 +20,8 @@ const adminNavItems = [
   { name: 'People',               path: '/people',               icon: Users },
   { name: 'Faces',                path: '/faces',                icon: ImageIcon },
   { name: 'Classes',              path: '/classes',              icon: Users },
+  { name: 'Institution Access',   path: '/institution-access',   icon: UserCog },
+  { name: 'Promotion Queue',      path: '/promotion-queue',       icon: GraduationCap },
   { name: 'Resident Academic Setup', path: '/resident-academic-setup', icon: GraduationCap },
   { name: 'Timetable',            path: '/timetable',            icon: CalendarClock },
   { name: 'Wages',                path: '/wages',                icon: DollarSign },
@@ -58,10 +60,17 @@ const ownerNavItems = [
 
 const facultyNavItems = [
   { name: 'Classes',          path: '/classes',              icon: Users },
+  { name: 'Promotion Queue',  path: '/promotion-queue',      icon: GraduationCap },
   { name: 'People',           path: '/people',               icon: Users },
   { name: 'Bulk Attendance',  path: '/bulk-image-attendance',icon: ClipboardList },
   { name: 'Attendance',       path: '/attendance',           icon: ClipboardList },
   { name: 'Reports',          path: '/reports',              icon: FileText },
+];
+
+const yearAdminNavItems = [
+  { name: 'Institution Access', path: '/institution-access', icon: UserCog },
+  { name: 'Classes', path: '/classes', icon: Users },
+  { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
 ];
 
 /* ── Variants ── */
@@ -113,6 +122,8 @@ export const Sidebar = ({ isOpen, onClose }) => {
     navItems = superAdminNavItems.filter(item => item.path !== '/admin/live-feed' || liveFeedUnlocked);
   } else if (user?.role === 'faculty') {
     navItems = facultyNavItems;
+  } else if (user?.role === 'year_admin') {
+    navItems = yearAdminNavItems;
   } else if (user?.role === 'owner') {
     navItems = ownerNavItems;
   } else if (user?.role === 'admin' || user?.role === 'vendor_admin' || user?.role === 'staff') {
@@ -134,7 +145,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
         ];
   }
 
-  if (user?.role !== 'super_admin' && user?.role !== 'faculty') {
+  if (user?.role !== 'super_admin' && user?.role !== 'faculty' && user?.role !== 'year_admin') {
     const bundleId = user?.frontend_bundle_id || 'default_attendance';
     const vertical = String(user?.vertical || '').trim().toLowerCase();
     const faceResetSupported = !['daily_wages', 'wages', 'factory', 'enterprise'].includes(vertical) &&
@@ -173,6 +184,14 @@ export const Sidebar = ({ isOpen, onClose }) => {
     if (!hostelAllocationSupported) navItems = navItems.filter(item => item.name !== 'Hostel Allocation');
     if (!residentAcademicSupported) navItems = navItems.filter(item => item.name !== 'Resident Academic Setup');
     if (staffSession) navItems = navItems.filter(item => staffCanAccessPath(staffSession, item.path));
+    const institutionAccessSupported = ['vendor_admin', 'admin', 'owner'].includes(user?.role) &&
+      ['classes', 'academic_management', 'bulk_image_attendance'].some(feature => user?.features?.includes(feature));
+    if (institutionAccessSupported && !navItems.some(item => item.path === '/institution-access')) {
+      navItems = [...navItems, { name: 'Institution Access', path: '/institution-access', icon: UserCog }];
+    }
+    if (institutionAccessSupported && !navItems.some(item => item.path === '/promotion-queue')) {
+      navItems = [...navItems, { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap }];
+    }
   }
 
   const navLabel = (item) => {

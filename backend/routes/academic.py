@@ -8,7 +8,6 @@ from services.academic_lifecycle_service import (
     create_academic_program,
     create_academic_session,
     enroll_student,
-    execute_promotions,
     list_academic_config,
     list_enrollments,
     promotion_preview,
@@ -16,6 +15,29 @@ from services.academic_lifecycle_service import (
     update_academic_session,
 )
 from services.auth_service import require_auth
+from services.auth_service import hash_password
+from services.login_identity_service import is_valid_login_email, normalize_login_email
+from services.academic_access_service import (
+    ACADEMIC_ACCESS_ROLES,
+    INSTITUTION_ADMIN_ROLES,
+    assign_faculty,
+    ensure_academic_access_tables,
+    list_academic_access,
+    remove_faculty_assignment,
+    replace_year_admin_scopes,
+)
+from services.promotion_queue_service import (
+    COLLEGE_ADMIN_ROLES,
+    PROMOTION_ROLES,
+    apply_promotion_batch,
+    cancel_promotion_batch,
+    create_promotion_batch,
+    ensure_promotion_queue_tables,
+    list_promotion_batches,
+    promotion_options,
+    submit_promotion_batch,
+    update_promotion_selection,
+)
 from utils import log_audit, require_feature
 
 
@@ -37,16 +59,300 @@ def _error(exc):
     raise exc
 
 
-@academic_bp.route("/academic/config", methods=["GET"])
+def _institution_admin_error():
+    if getattr(g, "user_role", None) not in INSTITUTION_ADMIN_ROLES:
+        return jsonify({"error": "Institution Admin permission required", "code": "FORBIDDEN"}), 403
+    if not getattr(g, "vendor_id", None):
+        return jsonify({"error": "Vendor context is required", "code": "MISSING_VENDOR"}), 400
+    return None
+
+
+@academic_bp.route("/academic/access", methods=["GET"])
 @require_auth()
 @require_feature("academic_management", "classes")
-def academic_config():
-    role_error = _manager_error()
+def academic_access_list():
+    if g.user_role not in ACADEMIC_ACCESS_ROLES:
+        return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        result = list_academic_access(conn, g.vendor_id, g.username, g.user_role)
+        return jsonify({"success": True, **result})
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/year-admins", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_year_admin_create():
+    role_error = _institution_admin_error()
+    if role_error:
+        return role_error
+    data = request.get_json(silent=True) or {}
+    username = normalize_login_email(data.get("username"))
+    password = str(data.get("password") or "")
+    if not is_valid_login_email(username):
+        return jsonify({"error": "A valid Year Admin email is required"}), 400
+    if len(password) < 8:
+        return jsonify({"error": "Password must contain at least 8 characters"}), 400
+    if len(password) > 128:
+        return jsonify({"error": "Password must be 128 characters or fewer"}), 400
+    conn = get_db_connection()
+    try:
+        ensure_academic_access_tables(conn)
+        cursor = conn.cursor()
+        cursor.execute("SELECT vendor_id, role FROM system_users WHERE LOWER(username) = LOWER(?)", (username,))
+        existing = cursor.fetchone()
+        if existing:
+            return jsonify({"error": "Email address is already registered"}), 409
+        cursor.execute(
+            """INSERT INTO system_users
+               (username, password, password_plain, role, vendor_id, has_set_password, force_password_change)
+               VALUES (?, ?, NULL, 'year_admin', ?, 0, 1)""",
+            (username, hash_password(password), g.vendor_id),
+        )
+        replace_year_admin_scopes(conn, g.vendor_id, username, data.get("scopes"), g.username)
+        conn.commit()
+        log_audit("year_admin_created", {"username": username, "scope_count": len(data.get("scopes") or [])}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "username": username}), 201
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/year-admins/<path:username>/scopes", methods=["PUT"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_year_admin_scope_update(username):
+    role_error = _institution_admin_error()
     if role_error:
         return role_error
     conn = get_db_connection()
     try:
-        return jsonify({"success": True, **list_academic_config(conn, g.vendor_id)})
+        normalized = normalize_login_email(username)
+        ensure_academic_access_tables(conn)
+        replace_year_admin_scopes(conn, g.vendor_id, normalized, (request.get_json(silent=True) or {}).get("scopes"), g.username)
+        conn.commit()
+        log_audit("year_admin_scopes_updated", {"username": normalized}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/year-admins/<path:username>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_year_admin_delete(username):
+    role_error = _institution_admin_error()
+    if role_error:
+        return role_error
+    conn = get_db_connection()
+    try:
+        ensure_academic_access_tables(conn)
+        normalized = normalize_login_email(username)
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) = 'year_admin'",
+            (normalized, g.vendor_id),
+        )
+        if not cursor.fetchone():
+            return jsonify({"error": "Year Admin account not found"}), 404
+        cursor.execute("DELETE FROM active_sessions WHERE LOWER(username) = LOWER(?) AND vendor_id = ?", (normalized, g.vendor_id))
+        cursor.execute("DELETE FROM academic_admin_scopes WHERE LOWER(username) = LOWER(?) AND vendor_id = ?", (normalized, g.vendor_id))
+        cursor.execute(
+            "DELETE FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) = 'year_admin'",
+            (normalized, g.vendor_id),
+        )
+        conn.commit()
+        log_audit("year_admin_deleted", {"username": normalized}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/faculty-assignments", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_faculty_assignment_create():
+    if g.user_role not in ACADEMIC_ACCESS_ROLES:
+        return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        payload = request.get_json(silent=True) or {}
+        assign_faculty(conn, g.vendor_id, g.username, g.user_role, payload)
+        conn.commit()
+        log_audit("faculty_academic_assignment_created", payload, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True}), 201
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/faculty-assignments/<int:assignment_id>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_faculty_assignment_delete(assignment_id):
+    if g.user_role not in ACADEMIC_ACCESS_ROLES:
+        return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        remove_faculty_assignment(conn, g.vendor_id, g.username, g.user_role, assignment_id)
+        conn.commit()
+        log_audit("faculty_academic_assignment_deleted", {"assignment_id": assignment_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/promotion-queue", methods=["GET", "POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_promotion_queue():
+    if g.user_role not in PROMOTION_ROLES:
+        return jsonify({"error": "Promotion queue permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        ensure_promotion_queue_tables(conn)
+        if request.method == "GET":
+            return jsonify({
+                "success": True,
+                "options": promotion_options(conn, g.vendor_id, g.username, g.user_role),
+                "batches": list_promotion_batches(conn, g.vendor_id, g.username, g.user_role),
+            })
+        batch_id = create_promotion_batch(
+            conn, g.vendor_id, g.username, g.user_role, request.get_json(silent=True) or {},
+        )
+        log_audit("promotion_queue_created", {"batch_id": batch_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "id": batch_id}), 201
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/promotion-queue/<int:batch_id>", methods=["PUT"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_promotion_queue_update(batch_id):
+    if g.user_role not in PROMOTION_ROLES:
+        return jsonify({"error": "Promotion queue permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        ensure_promotion_queue_tables(conn)
+        update_promotion_selection(
+            conn, g.vendor_id, batch_id, g.username, g.user_role,
+            request.get_json(silent=True) or {},
+        )
+        log_audit("promotion_queue_updated", {"batch_id": batch_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/promotion-queue/<int:batch_id>/submit", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_promotion_queue_submit(batch_id):
+    if g.user_role not in PROMOTION_ROLES:
+        return jsonify({"error": "Promotion queue permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        ensure_promotion_queue_tables(conn)
+        submit_promotion_batch(conn, g.vendor_id, batch_id, g.username, g.user_role)
+        log_audit("promotion_queue_submitted", {"batch_id": batch_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/promotion-queue/<int:batch_id>/cancel", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_promotion_queue_cancel(batch_id):
+    if g.user_role not in PROMOTION_ROLES:
+        return jsonify({"error": "Promotion queue permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        ensure_promotion_queue_tables(conn)
+        cancel_promotion_batch(conn, g.vendor_id, batch_id, g.username, g.user_role)
+        log_audit("promotion_queue_cancelled", {"batch_id": batch_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/promotion-queue/<int:batch_id>/apply", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_promotion_queue_apply(batch_id):
+    if g.user_role not in COLLEGE_ADMIN_ROLES:
+        return jsonify({"error": "College Admin approval is required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        ensure_promotion_queue_tables(conn)
+        results = apply_promotion_batch(conn, g.vendor_id, batch_id, g.username)
+        log_audit(
+            "promotion_queue_applied", {"batch_id": batch_id, "student_count": len(results)},
+            target_vendor_id=g.vendor_id,
+        )
+        return jsonify({"success": True, "results": results})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/config", methods=["GET"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_config():
+    if g.user_role not in (MANAGER_ROLES | {"year_admin"}):
+        return jsonify({"error": "Academic configuration permission required", "code": "FORBIDDEN"}), 403
+    if not g.vendor_id:
+        return jsonify({"error": "Vendor context is required", "code": "MISSING_VENDOR"}), 400
+    conn = get_db_connection()
+    try:
+        config = list_academic_config(conn, g.vendor_id)
+        if g.user_role == "year_admin":
+            ensure_academic_access_tables(conn)
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT academic_session_id, program_id FROM academic_admin_scopes
+                   WHERE vendor_id = ? AND LOWER(username) = LOWER(?) AND is_active = 1""",
+                (g.vendor_id, g.username),
+            )
+            rows = cursor.fetchall() or []
+            session_ids = {int(row[0]) for row in rows}
+            all_programs = any(row[1] is None for row in rows)
+            program_ids = {int(row[1]) for row in rows if row[1] is not None}
+            config["sessions"] = [item for item in config["sessions"] if int(item["id"]) in session_ids]
+            if not all_programs:
+                config["programs"] = [item for item in config["programs"] if int(item["id"]) in program_ids]
+        return jsonify({"success": True, **config})
     finally:
         conn.close()
 
@@ -99,7 +405,15 @@ def academic_session_delete(session_id):
         return role_error
     conn = get_db_connection()
     try:
+        ensure_promotion_queue_tables(conn)
         with conn.cursor() as cur:
+            cur.execute(
+                """SELECT COUNT(*) FROM academic_promotion_batches
+                   WHERE vendor_id = %s AND (source_session_id = %s OR target_session_id = %s)""",
+                (g.vendor_id, session_id, session_id),
+            )
+            if int(cur.fetchone()[0] or 0):
+                return jsonify({"error": "This session is used by a promotion queue and cannot be deleted"}), 409
             cur.execute(
                 "DELETE FROM academic_sessions WHERE id = %s AND vendor_id = %s",
                 (session_id, g.vendor_id),
@@ -165,7 +479,14 @@ def academic_program_delete(program_id):
         return role_error
     conn = get_db_connection()
     try:
+        ensure_promotion_queue_tables(conn)
         with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM academic_promotion_batches WHERE vendor_id = %s AND program_id = %s",
+                (g.vendor_id, program_id),
+            )
+            if int(cur.fetchone()[0] or 0):
+                return jsonify({"error": "This program is used by a promotion queue and cannot be deleted"}), 409
             cur.execute(
                 "DELETE FROM academic_programs WHERE id = %s AND vendor_id = %s",
                 (program_id, g.vendor_id),
@@ -250,27 +571,7 @@ def promotions_execute():
     role_error = _manager_error()
     if role_error:
         return role_error
-    data = request.get_json(silent=True) or {}
-    conn = get_db_connection()
-    try:
-        source = int(data.get("source_session_id"))
-        target = int(data.get("target_session_id"))
-        decisions = data.get("decisions") or []
-        if not isinstance(decisions, list):
-            raise AcademicLifecycleError("decisions must be a list")
-        results = execute_promotions(conn, g.vendor_id, source, target, decisions, g.username)
-        log_audit(
-            "academic_promotions_executed",
-            {"source_session_id": source, "target_session_id": target, "count": len(results)},
-            target_vendor_id=g.vendor_id,
-        )
-        return jsonify({"success": True, "results": results})
-    except (TypeError, ValueError) as exc:
-        if isinstance(exc, AcademicLifecycleError):
-            return _error(exc)
-        return jsonify({"error": "source_session_id and target_session_id are required", "code": "VALIDATION_ERROR"}), 400
-    except Exception as exc:
-        conn.rollback()
-        return _error(exc)
-    finally:
-        conn.close()
+    return jsonify({
+        "error": "Direct promotion is disabled. Prepare and approve a Promotion Queue instead.",
+        "code": "PROMOTION_QUEUE_REQUIRED",
+    }), 409

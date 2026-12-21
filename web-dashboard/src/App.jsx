@@ -17,6 +17,8 @@ import LiveAttendance from './pages/LiveAttendance';
 import BulkImageAttendance from './pages/BulkImageAttendance';
 import Classes from './pages/Classes';
 import AcademicManagement from './pages/AcademicManagement';
+import InstitutionAccess from './pages/InstitutionAccess';
+import PromotionQueue from './pages/PromotionQueue';
 import SuperAdminDashboard from './pages/SuperAdminDashboard'; // New
 import SuperAdminLogin from './pages/SuperAdminLogin';
 import LiveFeed from './pages/LiveFeed';
@@ -49,6 +51,9 @@ const RootRedirect = () => {
   }
   if (user?.role === 'staff') {
     return <Navigate to="/leave-management" replace />;
+  }
+  if (user?.role === 'year_admin') {
+    return <Navigate to="/institution-access" replace />;
   }
   if (user?.role === 'parent') {
     return <Navigate to="/parent" replace />;
@@ -86,6 +91,7 @@ const ProtectedRoute = ({ allowedRoles }) => {
   if (allowedRoles && !allowedRoles.includes(user.role)) {
     // If role not allowed, redirect to home or authorized page
     if (user.role === 'super_admin') return <Navigate to="/admin/vendors" replace />;
+    if (user.role === 'year_admin') return <Navigate to="/institution-access" replace />;
     if (user.role === 'staff') return <Navigate to="/leave-management" replace />;
     if (user.role === 'parent') return <Navigate to="/parent" replace />;
     if (user.role === 'user' || user.role === 'student') {
@@ -179,6 +185,16 @@ function App() {
                 <Route path="/owner/advances" element={<FeatureRoute anyOf={['payroll', 'report_payroll']}><OwnerAdvances /></FeatureRoute>} />
               </Route>
 
+              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin']} />}>
+                <Route path="/institution-access" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess /></FeatureRoute>} />
+              </Route>
+              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin', 'rector', 'hod', 'user', 'student', 'faculty', 'staff']} />}>
+                <Route path="/classes" element={<StaffNavigationRoute navKey="classes"><FeatureRoute anyOf={['classes', 'bulk_image_attendance']}><Classes /></FeatureRoute></StaffNavigationRoute>} />
+              </Route>
+              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin', 'faculty']} />}>
+                <Route path="/promotion-queue" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><PromotionQueue /></FeatureRoute>} />
+              </Route>
+
               {/* Admin/Rector/HOD/Faculty Routes */}
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'rector', 'hod', 'user', 'student', 'faculty', 'staff']} />}>
                 <Route path="/" element={<RootRedirect />} />
@@ -192,7 +208,6 @@ function App() {
                 <Route path="/wages" element={<StaffNavigationRoute navKey="wages"><FeatureRoute anyOf={['payroll', 'report_payroll', 'payable_hours']}><Wages /></FeatureRoute></StaffNavigationRoute>} />
                 <Route path="/live-attendance" element={<StaffNavigationRoute navKey="live_attendance"><FeatureRoute anyOf={['live_attendance']}><LiveAttendance /></FeatureRoute></StaffNavigationRoute>} />
                 <Route path="/bulk-image-attendance" element={<StaffNavigationRoute navKey="bulk_image_attendance"><FeatureRoute anyOf={['bulk_image_attendance']}><BulkImageAttendance /></FeatureRoute></StaffNavigationRoute>} />
-                <Route path="/classes" element={<StaffNavigationRoute navKey="classes"><FeatureRoute anyOf={['classes', 'bulk_image_attendance']}><Classes /></FeatureRoute></StaffNavigationRoute>} />
                 <Route path="/resident-academic-setup" element={<StaffNavigationRoute navKey="academic_management"><FeatureRoute anyOf={['academic_management']}><AcademicManagement /></FeatureRoute></StaffNavigationRoute>} />
                 <Route path="/faces" element={<StaffNavigationRoute navKey="faces"><FeatureRoute anyOf={['bulk_image_attendance', 'classes']}><Faces /></FeatureRoute></StaffNavigationRoute>} />
                 <Route path="/leave-management" element={<StaffNavigationRoute navKey="leave_management"><FeatureRoute anyOf={['leave_management', 'parent_login']}><LeaveManagement /></FeatureRoute></StaffNavigationRoute>} />

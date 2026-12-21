@@ -858,7 +858,7 @@ def list_classes():
     try:
         conn = get_db_connection()
         c = conn.cursor()
-        manager_roles = {'super_admin', 'vendor_admin', 'admin', 'owner'}
+        manager_roles = {'super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin'}
         include_archived = (
             request.args.get('include_archived', '').strip().lower() in {'1', 'true', 'yes'}
             and g.user_role in manager_roles
@@ -895,6 +895,37 @@ def list_classes():
                         "session_code": r[11], "program_code": r[12], "program_name": r[13],
                     })
             conn.close()
+            return jsonify({"classes": items})
+
+        if g.user_role == 'year_admin':
+            from services.academic_access_service import ensure_academic_access_tables
+            ensure_academic_access_tables(conn)
+            c.execute("""SELECT DISTINCT c.id, c.class_year, c.division, c.branch, c.label, c.mapped_subjects,
+                                c.academic_session_id, c.program_id, c.year_of_study, c.semester, c.status,
+                                s.code AS session_code, p.code AS program_code, p.name AS program_name
+                         FROM classes c
+                         JOIN academic_admin_scopes aas
+                           ON aas.vendor_id = c.vendor_id AND aas.academic_session_id = c.academic_session_id
+                          AND aas.year_of_study = c.year_of_study
+                          AND (aas.program_id IS NULL OR aas.program_id = c.program_id)
+                         LEFT JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
+                         LEFT JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
+                         WHERE c.vendor_id = ? AND LOWER(aas.username) = LOWER(?) AND aas.is_active = 1"""
+                      + active_class_clause + " ORDER BY c.created_at DESC", (vendor_id, g.username))
+            rows = c.fetchall() or []
+            conn.close()
+            items = []
+            for r in rows:
+                try:
+                    mapped = json.loads(r[5]) if r[5] else []
+                except (json.JSONDecodeError, ValueError):
+                    mapped = []
+                items.append({
+                    "id": r[0], "class_year": r[1], "division": r[2], "branch": r[3], "label": r[4],
+                    "mapped_subjects": mapped, "academic_session_id": r[6], "program_id": r[7],
+                    "year_of_study": r[8], "semester": r[9], "status": r[10], "session_code": r[11],
+                    "program_code": r[12], "program_name": r[13],
+                })
             return jsonify({"classes": items})
 
         if not vendor_id:
@@ -942,7 +973,7 @@ def create_class():
     vendor_id, error = authenticate_vendor_access()
     if error:
         return error
-    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner'}:
+    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin'}:
         return jsonify({"error": "Access Denied"}), 403
     data = request.get_json(silent=True) or {}
     try:
@@ -950,8 +981,16 @@ def create_class():
         c = conn.cursor()
 
         if data.get('academic_session_id') or data.get('academic_session') or data.get('program_id') or data.get('program_code'):
+            if g.user_role == 'year_admin':
+                from services.academic_access_service import ensure_academic_access_tables
+                ensure_academic_access_tables(conn)
             scope = validate_enrollment_scope(conn, vendor_id, data)
             class_id = ensure_academic_class(conn, vendor_id, scope)
+            if g.user_role == 'year_admin':
+                from services.academic_access_service import class_in_year_admin_scope
+                if not class_in_year_admin_scope(conn, vendor_id, g.username, class_id):
+                    conn.rollback(); conn.close()
+                    return jsonify({"error": "This class is outside your assigned academic year"}), 403
             if data.get('label'):
                 c.execute(
                     "UPDATE classes SET label = ? WHERE id = ? AND vendor_id = ?",
@@ -961,6 +1000,9 @@ def create_class():
             conn.close()
             return jsonify({"ok": True, "id": class_id}), 201
 
+        if g.user_role == 'year_admin':
+            conn.close()
+            return jsonify({"error": "Year Admins must create classes inside an assigned academic session and year"}), 400
         class_year = str(data.get('class_year') or '').strip()
         division = str(data.get('division') or '').strip()
         branch = str(data.get('branch') or '').strip()
@@ -1007,18 +1049,26 @@ def update_class(cid: int):
     vendor_id, error = authenticate_vendor_access()
     if error:
         return error
-    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner'}:
+    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin'}:
         return jsonify({"error": "Access Denied"}), 403
     data = request.get_json(silent=True) or {}
     try:
         conn = get_db_connection()
         c = conn.cursor()
+        if 'mapped_subjects' in data:
+            from services.academic_access_service import ensure_academic_access_tables
+            ensure_academic_access_tables(conn)
             
         c.execute("SELECT vendor_id, class_year, division, branch, academic_session_id FROM classes WHERE id = ?", (cid,))
         row = c.fetchone()
         if not row or (vendor_id and int(row[0]) != int(vendor_id)):
             conn.close()
             return jsonify({"error": "not found"}), 404
+        if g.user_role == 'year_admin':
+            from services.academic_access_service import class_in_year_admin_scope
+            if not class_in_year_admin_scope(conn, vendor_id, g.username, cid):
+                conn.close()
+                return jsonify({"error": "This class is outside your assigned academic year"}), 403
         old_year, old_division, old_branch = row[1], row[2], row[3]
         if row[4] and any(key in data for key in ("class_year", "division", "branch", "academic_session_id", "program_id", "year_of_study", "semester")):
             conn.close()
@@ -1083,6 +1133,9 @@ def update_class(cid: int):
                 c.execute("""UPDATE person_embeddings SET class_year = ?, division = ?, branch = ?
                              WHERE person_id = ? AND vendor_id = ?""",
                           (new_year, new_division, new_branch, person_id, vendor_id))
+            if 'mapped_subjects' in data:
+                from services.academic_access_service import sync_class_faculty_assignments
+                sync_class_faculty_assignments(conn, vendor_id, cid, data.get('mapped_subjects') or [], g.username)
             conn.commit()
             cache_delete_vendor_prefix(vendor_id)
         conn.close()
@@ -1103,16 +1156,31 @@ def delete_class(cid: int):
     vendor_id, error = authenticate_vendor_access()
     if error:
         return error
-    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner'}:
+    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin'}:
         return jsonify({"error": "Access Denied"}), 403
     try:
         conn = get_db_connection()
         c = conn.cursor()
+        if g.user_role == 'year_admin':
+            from services.academic_access_service import class_in_year_admin_scope, ensure_academic_access_tables
+            ensure_academic_access_tables(conn)
+            if not class_in_year_admin_scope(conn, vendor_id, g.username, cid):
+                conn.close()
+                return jsonify({"error": "This class is outside your assigned academic year"}), 403
         c.execute("SELECT class_year, division, branch FROM classes WHERE id = ? AND vendor_id = ?", (cid, vendor_id))
         class_row = c.fetchone()
         if not class_row:
             conn.close()
             return jsonify({"error": "not found"}), 404
+        from services.promotion_queue_service import ensure_promotion_queue_tables
+        ensure_promotion_queue_tables(conn)
+        c.execute(
+            "SELECT COUNT(*) FROM academic_promotion_batches WHERE vendor_id = ? AND source_class_id = ?",
+            (vendor_id, cid),
+        )
+        if int(c.fetchone()[0] or 0):
+            conn.close()
+            return jsonify({"error": "This class has promotion history and cannot be deleted"}), 409
         c.execute(
             "SELECT COUNT(*) FROM student_enrollments WHERE vendor_id = ? AND class_id = ?",
             (vendor_id, cid),
@@ -1148,6 +1216,7 @@ def delete_class(cid: int):
                 "error": "Move all students to another class before deleting this class",
                 "assigned_students": len(assigned),
             }), 409
+        c.execute("DELETE FROM faculty_academic_assignments WHERE class_id = ? AND vendor_id = ?", (cid, vendor_id))
         c.execute("DELETE FROM classes WHERE id = ? AND vendor_id = ?", (cid, vendor_id))
         conn.commit()
         cache_delete_vendor_prefix(vendor_id)

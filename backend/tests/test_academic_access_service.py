@@ -1,0 +1,161 @@
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from services.academic_access_service import (
+    assign_faculty,
+    class_in_year_admin_scope,
+    ensure_academic_access_tables,
+    list_academic_access,
+    remove_faculty_assignment,
+    replace_year_admin_scopes,
+)
+from services.academic_lifecycle_service import AcademicLifecycleError, create_academic_program, create_academic_session
+
+
+@pytest.fixture()
+def access_db():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE system_users (
+            username TEXT PRIMARY KEY, password TEXT, role TEXT, vendor_id INTEGER,
+            person_id INTEGER, has_set_password INTEGER DEFAULT 0,
+            force_password_change INTEGER DEFAULT 0
+        );
+        CREATE TABLE faces (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL,
+            name TEXT, phone TEXT, designation TEXT, custom_data TEXT DEFAULT '{}'
+        );
+        CREATE TABLE classes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL,
+            class_year TEXT, division TEXT, branch TEXT, label TEXT,
+            mapped_subjects TEXT DEFAULT '[]', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE attendance (id INTEGER PRIMARY KEY AUTOINCREMENT);
+        CREATE TABLE lectures (id INTEGER PRIMARY KEY AUTOINCREMENT);
+        INSERT INTO faces (id, vendor_id, name, designation) VALUES (1, 8, 'Ada Faculty', 'Faculty');
+        INSERT INTO system_users (username, role, vendor_id, person_id) VALUES
+            ('year1@example.edu', 'year_admin', 8, NULL),
+            ('faculty@example.edu', 'faculty', 8, 1),
+            ('other@example.edu', 'faculty', 9, NULL);
+        """
+    )
+    ensure_academic_access_tables(conn)
+    yield conn
+    conn.close()
+
+
+def _structure(conn):
+    session = create_academic_session(conn, 8, {
+        "code": "2026-27", "name": "2026-27", "start_date": "2026-06-01",
+        "end_date": "2027-05-31", "status": "ACTIVE",
+    }, "institution@example.edu")
+    program = create_academic_program(conn, 8, {
+        "code": "BE-CSE", "name": "B.E. Computer Science", "duration_years": 4,
+        "structure": "SEMESTER", "semesters_per_year": 2,
+    }, "institution@example.edu")
+    other_program = create_academic_program(conn, 8, {
+        "code": "BSC", "name": "B.Sc.", "duration_years": 3,
+        "structure": "SEMESTER", "semesters_per_year": 2,
+    }, "institution@example.edu")
+    conn.execute(
+        """INSERT INTO classes
+           (vendor_id, class_year, division, branch, label, mapped_subjects,
+            academic_session_id, program_id, year_of_study, semester, status)
+           VALUES (8, '1', 'A', 'CSE', 'BE CSE Year 1 A', '[]', ?, ?, 1, 1, 'ACTIVE')""",
+        (session, program),
+    )
+    allowed_class = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute(
+        """INSERT INTO classes
+           (vendor_id, class_year, division, branch, label, mapped_subjects,
+            academic_session_id, program_id, year_of_study, semester, status)
+           VALUES (8, '2', 'A', 'CSE', 'BE CSE Year 2 A', '[]', ?, ?, 2, 3, 'ACTIVE')""",
+        (session, program),
+    )
+    denied_class = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.commit()
+    return session, program, other_program, allowed_class, denied_class
+
+
+def test_year_admin_scope_filters_classes(access_db):
+    session, program, _, allowed, denied = _structure(access_db)
+    replace_year_admin_scopes(access_db, 8, "year1@example.edu", [{
+        "academic_session_id": session, "program_id": program, "year_of_study": 1,
+    }], "institution@example.edu")
+    access_db.commit()
+
+    assert class_in_year_admin_scope(access_db, 8, "year1@example.edu", allowed)
+    assert not class_in_year_admin_scope(access_db, 8, "year1@example.edu", denied)
+    result = list_academic_access(access_db, 8, "year1@example.edu", "year_admin")
+    assert [item["id"] for item in result["classes"]] == [allowed]
+    assert result["scopes"][0]["program_code"] == "BE-CSE"
+
+
+def test_scope_rejects_wrong_tenant_and_invalid_year(access_db):
+    session, program, _, _, _ = _structure(access_db)
+    with pytest.raises(AcademicLifecycleError, match="between 1 and 4"):
+        replace_year_admin_scopes(access_db, 8, "year1@example.edu", [{
+            "academic_session_id": session, "program_id": program, "year_of_study": 5,
+        }], "institution@example.edu")
+
+    other_session = create_academic_session(access_db, 9, {
+        "code": "2026-27", "name": "Other", "start_date": "2026-06-01",
+        "end_date": "2027-05-31", "status": "ACTIVE",
+    }, "other@example.edu")
+    with pytest.raises(AcademicLifecycleError, match="session not found"):
+        replace_year_admin_scopes(access_db, 8, "year1@example.edu", [{
+            "academic_session_id": other_session, "program_id": program, "year_of_study": 1,
+        }], "institution@example.edu")
+
+
+def test_faculty_assignment_is_scoped_and_keeps_class_mapping_in_sync(access_db):
+    session, program, _, allowed, denied = _structure(access_db)
+    replace_year_admin_scopes(access_db, 8, "year1@example.edu", [{
+        "academic_session_id": session, "program_id": program, "year_of_study": 1,
+    }], "institution@example.edu")
+    access_db.commit()
+
+    assign_faculty(access_db, 8, "year1@example.edu", "year_admin", {
+        "faculty_username": "faculty@example.edu", "class_id": allowed,
+        "subject_name": "Data Structures",
+    })
+    access_db.commit()
+    assignment = access_db.execute(
+        "SELECT id FROM faculty_academic_assignments WHERE class_id = ?", (allowed,)
+    ).fetchone()
+    assert assignment
+    mapped = json.loads(access_db.execute("SELECT mapped_subjects FROM classes WHERE id = ?", (allowed,)).fetchone()[0])
+    assert mapped == [{"subject": "Data Structures", "faculty": "faculty@example.edu"}]
+
+    with pytest.raises(AcademicLifecycleError) as forbidden:
+        assign_faculty(access_db, 8, "year1@example.edu", "year_admin", {
+            "faculty_username": "faculty@example.edu", "class_id": denied,
+            "subject_name": "Algorithms",
+        })
+    assert forbidden.value.status == 403
+
+    remove_faculty_assignment(access_db, 8, "year1@example.edu", "year_admin", assignment[0])
+    access_db.commit()
+    assert json.loads(access_db.execute("SELECT mapped_subjects FROM classes WHERE id = ?", (allowed,)).fetchone()[0]) == []
+
+
+def test_cannot_assign_faculty_from_another_tenant(access_db):
+    session, program, _, allowed, _ = _structure(access_db)
+    replace_year_admin_scopes(access_db, 8, "year1@example.edu", [{
+        "academic_session_id": session, "program_id": program, "year_of_study": 1,
+    }], "institution@example.edu")
+    with pytest.raises(AcademicLifecycleError) as missing:
+        assign_faculty(access_db, 8, "year1@example.edu", "year_admin", {
+            "faculty_username": "other@example.edu", "class_id": allowed, "subject_name": "Physics",
+        })
+    assert missing.value.status == 404

@@ -129,6 +129,8 @@ const Login = () => {
       navigate(redirectTarget, { replace: true });
     } else if (user.role === 'super_admin') {
       navigate('/admin/vendors', { replace: true });
+    } else if (user.role === 'year_admin') {
+      navigate('/institution-access', { replace: true });
     } else if (user.role === 'staff') {
       navigate('/leave-management', { replace: true });
     } else if (user.role === 'parent') {
@@ -173,6 +175,7 @@ const Login = () => {
         }
         let target = redirectTarget;
         if (!target && result.role === 'faculty') target = '/classes';
+        if (!target && result.role === 'year_admin') target = '/institution-access';
         if (result.role === 'user' || result.role === 'student') {
           const vertical = storedUser?.vertical || result.vertical;
           const isStudent = usesStudentRecords(vertical);

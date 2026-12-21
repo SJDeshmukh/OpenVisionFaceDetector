@@ -1,0 +1,220 @@
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from services.academic_access_service import replace_year_admin_scopes
+from services.academic_lifecycle_service import (
+    AcademicLifecycleError,
+    create_academic_program,
+    create_academic_session,
+    enroll_student,
+)
+from services.promotion_queue_service import (
+    apply_promotion_batch,
+    create_promotion_batch,
+    ensure_promotion_queue_tables,
+    list_promotion_batches,
+    submit_promotion_batch,
+    update_promotion_selection,
+)
+
+
+@pytest.fixture()
+def promotion_db():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE system_users (
+            username TEXT PRIMARY KEY, password TEXT, role TEXT, vendor_id INTEGER,
+            person_id INTEGER, has_set_password INTEGER DEFAULT 0,
+            force_password_change INTEGER DEFAULT 0
+        );
+        CREATE TABLE faces (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL,
+            name TEXT, phone TEXT, designation TEXT, custom_data TEXT DEFAULT '{}', department TEXT
+        );
+        CREATE TABLE classes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, class_year TEXT,
+            division TEXT, branch TEXT, label TEXT, mapped_subjects TEXT DEFAULT '[]',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE attendance (id INTEGER PRIMARY KEY AUTOINCREMENT);
+        CREATE TABLE lectures (id INTEGER PRIMARY KEY AUTOINCREMENT);
+        INSERT INTO system_users (username, role, vendor_id) VALUES
+            ('admin@example.edu', 'vendor_admin', 8),
+            ('year@example.edu', 'year_admin', 8),
+            ('faculty@example.edu', 'faculty', 8),
+            ('outsider@example.edu', 'faculty', 8);
+        INSERT INTO faces (vendor_id, name) VALUES
+            (8, 'Student One'), (8, 'Student Two'), (8, 'Existing Next Year');
+        """
+    )
+    ensure_promotion_queue_tables(conn)
+    source_session = create_academic_session(conn, 8, {
+        "code": "2026-27", "name": "2026-27", "start_date": "2026-06-01",
+        "end_date": "2027-05-31", "status": "ACTIVE",
+    }, "admin@example.edu")
+    program = create_academic_program(conn, 8, {
+        "code": "BE-CSE", "name": "B.E. CSE", "duration_years": 4,
+        "structure": "SEMESTER", "semesters_per_year": 2,
+    }, "admin@example.edu")
+    for person_id, roll in ((1, "1"), (2, "2")):
+        enroll_student(conn, 8, person_id, {
+            "academic_session_id": source_session, "program_id": program,
+            "year_of_study": 1, "semester": 1, "division": "A", "roll_number": roll,
+        }, "admin@example.edu")
+    source_class = conn.execute(
+        "SELECT class_id FROM student_enrollments WHERE person_id = 1 AND status = 'ACTIVE'"
+    ).fetchone()[0]
+    target_session = create_academic_session(conn, 8, {
+        "code": "2027-28", "name": "2027-28", "start_date": "2027-06-01",
+        "end_date": "2028-05-31", "status": "ACTIVE",
+    }, "admin@example.edu")
+    enroll_student(conn, 8, 3, {
+        "academic_session_id": target_session, "program_id": program,
+        "year_of_study": 2, "semester": 3, "division": "A", "roll_number": "99",
+    }, "admin@example.edu")
+    replace_year_admin_scopes(conn, 8, "year@example.edu", [{
+        "academic_session_id": source_session, "program_id": program, "year_of_study": 1,
+    }], "admin@example.edu")
+    conn.execute(
+        """INSERT INTO faculty_academic_assignments
+           (vendor_id, faculty_username, class_id, subject_name, assigned_by)
+           VALUES (8, 'faculty@example.edu', ?, 'Mathematics', 'admin@example.edu')""",
+        (source_class,),
+    )
+    conn.commit()
+    yield conn, source_session, target_session, program, source_class
+    conn.close()
+
+
+def test_queue_defaults_all_students_and_only_applies_selected(promotion_db):
+    conn, source_session, target_session, _, source_class = promotion_db
+    batch_id = create_promotion_batch(conn, 8, "year@example.edu", "year_admin", {
+        "source_class_id": source_class, "target_session_id": target_session,
+    })
+    batch = list_promotion_batches(conn, 8, "year@example.edu", "year_admin")[0]
+    assert len(batch["items"]) == 2
+    assert all(item["selected"] == 1 for item in batch["items"])
+
+    decisions = [
+        {"id": item["id"], "selected": index == 0, "target_division": "A"}
+        for index, item in enumerate(batch["items"])
+    ]
+    update_promotion_selection(
+        conn, 8, batch_id, "year@example.edu", "year_admin", {"items": decisions},
+    )
+    submit_promotion_batch(conn, 8, batch_id, "year@example.edu", "year_admin")
+
+    # Submission is only a queue operation; no enrollment changes before approval.
+    assert conn.execute(
+        "SELECT COUNT(*) FROM student_enrollments WHERE academic_session_id = ?", (target_session,)
+    ).fetchone()[0] == 1
+
+    results = apply_promotion_batch(conn, 8, batch_id, "admin@example.edu")
+    assert len(results) == 1
+    assert conn.execute(
+        "SELECT COUNT(*) FROM student_enrollments WHERE academic_session_id = ?", (target_session,)
+    ).fetchone()[0] == 2
+    # Deselected student remains active in the source session.
+    assert conn.execute(
+        "SELECT status FROM student_enrollments WHERE person_id = 2 AND academic_session_id = ?",
+        (source_session,),
+    ).fetchone()[0] == "ACTIVE"
+    # Student already present in next year is preserved.
+    assert conn.execute(
+        "SELECT status FROM student_enrollments WHERE person_id = 3 AND academic_session_id = ?",
+        (target_session,),
+    ).fetchone()[0] == "ACTIVE"
+
+
+def test_student_cannot_be_added_to_two_open_queues(promotion_db):
+    conn, _, target_session, _, source_class = promotion_db
+    create_promotion_batch(conn, 8, "year@example.edu", "year_admin", {
+        "source_class_id": source_class, "target_session_id": target_session,
+    })
+    with pytest.raises(AcademicLifecycleError) as duplicate:
+        create_promotion_batch(conn, 8, "year@example.edu", "year_admin", {
+            "source_class_id": source_class, "target_session_id": target_session,
+        })
+    assert duplicate.value.code == "PROMOTION_ALREADY_QUEUED"
+
+
+def test_only_assigned_faculty_can_prepare_class_queue(promotion_db):
+    conn, _, target_session, _, source_class = promotion_db
+    with pytest.raises(AcademicLifecycleError) as denied:
+        create_promotion_batch(conn, 8, "outsider@example.edu", "faculty", {
+            "source_class_id": source_class, "target_session_id": target_session,
+        })
+    assert denied.value.status == 403
+
+    batch_id = create_promotion_batch(conn, 8, "faculty@example.edu", "faculty", {
+        "source_class_id": source_class, "target_session_id": target_session,
+    })
+    assert batch_id
+
+
+def test_stale_source_enrollment_aborts_without_partial_promotion(promotion_db):
+    conn, source_session, target_session, _, source_class = promotion_db
+    batch_id = create_promotion_batch(conn, 8, "year@example.edu", "year_admin", {
+        "source_class_id": source_class, "target_session_id": target_session,
+    })
+    submit_promotion_batch(conn, 8, batch_id, "year@example.edu", "year_admin")
+    conn.execute(
+        "UPDATE student_enrollments SET status = 'LEFT' WHERE person_id = 2 AND academic_session_id = ?",
+        (source_session,),
+    )
+    conn.commit()
+    with pytest.raises(AcademicLifecycleError) as stale:
+        apply_promotion_batch(conn, 8, batch_id, "admin@example.edu")
+    conn.rollback()
+    assert stale.value.code == "STALE_PROMOTION_QUEUE"
+    assert conn.execute(
+        "SELECT COUNT(*) FROM student_enrollments WHERE academic_session_id = ?", (target_session,)
+    ).fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT status FROM academic_promotion_batches WHERE id = ?", (batch_id,)
+    ).fetchone()[0] == "SUBMITTED"
+
+
+def test_existing_target_enrollment_is_never_overwritten(promotion_db):
+    conn, _, target_session, program, source_class = promotion_db
+    batch_id = create_promotion_batch(conn, 8, "year@example.edu", "year_admin", {
+        "source_class_id": source_class, "target_session_id": target_session,
+    })
+    submit_promotion_batch(conn, 8, batch_id, "year@example.edu", "year_admin")
+
+    # Simulate a target-year enrollment created by another workflow after the
+    # queue was submitted. The source enrollment deliberately remains active.
+    conn.execute(
+        """INSERT INTO student_enrollments
+           (vendor_id, person_id, academic_session_id, program_id, class_id,
+            year_of_study, semester, division, roll_number, status,
+            effective_from, source, change_reason, created_by)
+           VALUES (8, 1, ?, ?, NULL, 2, 3, 'A', '1', 'ACTIVE',
+                   '2027-06-01', 'MANUAL', 'External enrollment', 'admin@example.edu')""",
+        (target_session, program),
+    )
+    conn.commit()
+
+    with pytest.raises(AcademicLifecycleError) as duplicate:
+        apply_promotion_batch(conn, 8, batch_id, "admin@example.edu")
+    conn.rollback()
+
+    assert duplicate.value.code == "TARGET_ENROLLMENT_EXISTS"
+    target_row = conn.execute(
+        """SELECT roll_number, change_reason FROM student_enrollments
+           WHERE person_id = 1 AND academic_session_id = ?""",
+        (target_session,),
+    ).fetchone()
+    assert tuple(target_row) == ("1", "External enrollment")
+    assert conn.execute(
+        "SELECT status FROM academic_promotion_batches WHERE id = ?", (batch_id,)
+    ).fetchone()[0] == "SUBMITTED"

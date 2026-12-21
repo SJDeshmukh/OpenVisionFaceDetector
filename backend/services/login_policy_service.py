@@ -3,6 +3,7 @@ WEB_PASSWORD_ADMIN_ROLES = frozenset({
     "vendor_admin",
     "admin",
     "owner",
+    "year_admin",
 })
 
 
