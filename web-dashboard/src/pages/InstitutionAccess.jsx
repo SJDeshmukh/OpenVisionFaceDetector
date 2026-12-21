@@ -9,10 +9,11 @@ const adminRoles = new Set(['super_admin', 'vendor_admin', 'admin', 'owner']);
 const emptyScope = { academic_session_id: '', year_of_study: '' };
 const emptyBranchScope = { academic_session_id: '', program_id: '' };
 
-export default function InstitutionAccess() {
+export default function InstitutionAccess({ section = 'overview' }) {
   const { user } = useAuth();
   const isInstitutionAdmin = adminRoles.has(user?.role);
   const isYearAdmin = user?.role === 'year_admin';
+  const activeSection = isYearAdmin ? 'overview' : section;
   const [data, setData] = useState({ scopes: [], branch_scopes: [], classes: [], faculty: [], assignments: [], timetable: [], institution_holidays: [] });
   const [config, setConfig] = useState({ sessions: [], programs: [] });
   const [yearAdmin, setYearAdmin] = useState({ username: '', password: '', scopes: [{ ...emptyScope }] });
@@ -156,15 +157,52 @@ export default function InstitutionAccess() {
 
   const input = 'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800';
   const card = 'rounded-xl border border-slate-200 bg-white p-5 shadow-sm';
+  const sectionCopy = {
+    overview: {
+      title: isYearAdmin ? 'Year Administration' : 'Institution Overview',
+      description: isYearAdmin
+        ? 'Monitor your assigned year across every branch and prepare promotion queues.'
+        : 'Monitor the institution structure and delegated academic administration.',
+    },
+    structure: {
+      title: 'Academic Structure',
+      description: 'Configure sessions, branches, years and divisions used throughout the institution.',
+    },
+    admins: {
+      title: 'Administrator Access',
+      description: 'Create Year Administrators and Branch Administrators, then control their assigned scope.',
+    },
+    holidays: {
+      title: 'College Holidays',
+      description: 'Configure institution-wide closures that override every branch timetable and attendance schedule.',
+    },
+  };
+  const heading = sectionCopy[activeSection] || sectionCopy.overview;
 
   return <div className="space-y-6">
     <div>
-      <h1 className="text-2xl font-bold text-slate-800">{isYearAdmin ? 'Year Administration' : 'Institution Access'}</h1>
-      <p className="mt-1 text-sm text-slate-500">{isYearAdmin ? 'Monitor your assigned year across every branch and prepare promotion queues.' : 'Configure Year Admins across all branches and Branch Admins for specific programs.'}</p>
+      <h1 className="text-2xl font-bold text-slate-800">{heading.title}</h1>
+      <p className="mt-1 text-sm text-slate-500">{heading.description}</p>
     </div>
     {message && <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800">{message}</div>}
 
-    {isInstitutionAdmin && <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    {isInstitutionAdmin && activeSection === 'overview' && <>
+      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className={card}><strong className="text-2xl text-slate-800">{config.sessions.length}</strong><p className="mt-1 text-xs text-slate-500">Academic sessions</p></div>
+        <div className={card}><strong className="text-2xl text-slate-800">{config.programs.filter(program => program.is_active).length}</strong><p className="mt-1 text-xs text-slate-500">Active branches</p></div>
+        <div className={card}><strong className="text-2xl text-slate-800">{yearAdmins.length}</strong><p className="mt-1 text-xs text-slate-500">Year Administrators</p></div>
+        <div className={card}><strong className="text-2xl text-slate-800">{branchAdmins.length}</strong><p className="mt-1 text-xs text-slate-500">Branch Administrators</p></div>
+      </section>
+      <section className={card}>
+        <h2 className="font-bold text-slate-800">Responsibility boundaries</h2>
+        <div className="mt-4 grid gap-3 md:grid-cols-2">
+          <div className="rounded-lg border border-indigo-100 bg-indigo-50 p-4"><strong className="text-sm text-indigo-900">College Admin</strong><p className="mt-1 text-xs leading-5 text-indigo-800">Academic structure, administrator access, college-wide holidays, monitoring and final promotion approval.</p></div>
+          <div className="rounded-lg border border-violet-100 bg-violet-50 p-4"><strong className="text-sm text-violet-900">Branch Admin</strong><p className="mt-1 text-xs leading-5 text-violet-800">Subjects, faculty registration and mapping, branch exams, academic calendar and year-wise timetables.</p></div>
+        </div>
+      </section>
+    </>}
+
+    {isInstitutionAdmin && activeSection === 'structure' && <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="mb-4">
         <h2 className="font-bold text-slate-800">Academic structure</h2>
         <p className="mt-1 text-xs text-slate-500">Create academic sessions, branches/programs, years and divisions here before configuring administrators. The Session and Year selectors below use this structure.</p>
@@ -178,7 +216,7 @@ export default function InstitutionAccess() {
       <div className="mt-4 grid gap-3 sm:grid-cols-3"><div className="rounded-lg bg-slate-50 p-3"><strong className="text-xl text-slate-800">{data.classes.length}</strong><p className="text-xs text-slate-500">Classes in scope</p></div><div className="rounded-lg bg-slate-50 p-3"><strong className="text-xl text-slate-800">{data.assignments.length}</strong><p className="text-xs text-slate-500">Faculty assignments</p></div><div className="rounded-lg bg-slate-50 p-3"><strong className="text-xl text-slate-800">{data.timetable?.length || 0}</strong><p className="text-xs text-slate-500">Timetable periods</p></div></div>
     </section>}
 
-    {isInstitutionAdmin && <div className="grid gap-5 xl:grid-cols-2">
+    {isInstitutionAdmin && activeSection === 'admins' && <div className="grid gap-5 xl:grid-cols-2">
       <form onSubmit={saveYearAdmin} className={card}>
         <div className="mb-4 flex items-center gap-2"><ShieldCheck className="text-indigo-600" size={20}/><h2 className="font-bold text-slate-800">Create Year Admin</h2></div>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -213,28 +251,31 @@ export default function InstitutionAccess() {
         <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => setBranchAdmin(v => ({ ...v, scopes: [...v.scopes, { ...emptyBranchScope }] }))} className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm"><Plus size={15}/>Add branch</button><button disabled={busy} className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white">{editingBranchUsername ? 'Save scopes' : 'Create Branch Admin'}</button>{editingBranchUsername && <button type="button" onClick={() => { setEditingBranchUsername(''); setBranchAdmin({ username: '', password: '', scopes: [{ ...emptyBranchScope }] }); }} className="rounded-lg border px-4 py-2 text-sm">Cancel</button>}</div>
       </form>
 
-      <form onSubmit={saveHoliday} className={card}>
-        <div className="mb-4 flex items-center gap-2"><CalendarDays className="text-red-600" size={20}/><h2 className="font-bold text-slate-800">College-wide holidays</h2></div>
-        <p className="mb-3 text-xs text-slate-500">A holiday configured here overrides every branch, year, class timetable and disables attendance for that date.</p>
-        <select required className={input} value={holiday.academic_session_id} onChange={e => setHoliday(v => ({ ...v, academic_session_id: e.target.value }))}><option value="">Academic session</option>{config.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select>
-        <input required maxLength={150} className={input} placeholder="Holiday name" value={holiday.name} onChange={e => setHoliday(v => ({ ...v, name: e.target.value }))}/>
-        <input required type="date" className={input} value={holiday.holiday_date} onChange={e => setHoliday(v => ({ ...v, holiday_date: e.target.value }))}/>
-        <input maxLength={500} className={input} placeholder="Notes (optional)" value={holiday.notes} onChange={e => setHoliday(v => ({ ...v, notes: e.target.value }))}/>
-        <button disabled={busy} className="mt-4 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Save college holiday</button>
-      </form>
     </div>}
 
-    {isInstitutionAdmin && <section className={card}>
+    {isInstitutionAdmin && activeSection === 'admins' && <section className={card}>
       <div className="mb-3 flex items-center gap-2"><GraduationCap size={20} className="text-indigo-600"/><h2 className="font-bold text-slate-800">Year Admin scopes</h2></div>
       {yearAdmins.length === 0 ? <p className="text-sm text-slate-500">No Year Admins configured yet.</p> : <div className="grid gap-3 md:grid-cols-2">{yearAdmins.map(([username, scopes]) => <div key={username} className="rounded-lg border p-3"><div className="flex justify-between gap-3"><strong className="text-sm text-slate-800">{username}</strong><div className="flex items-center gap-3"><button onClick={() => editYearAdmin(username, scopes)} className="text-xs font-semibold text-indigo-600">Edit scopes</button><button onClick={() => removeYearAdmin(username)} className="text-red-500"><Trash2 size={16}/></button></div></div><div className="mt-2 flex flex-wrap gap-1">{scopes.map(s => <span key={s.id} className="rounded-full bg-indigo-50 px-2 py-1 text-xs text-indigo-700">{s.session_code} · {s.program_code || 'All programs'} · Year {s.year_of_study}</span>)}</div></div>)}</div>}
     </section>}
 
-    {isInstitutionAdmin && <section className={card}>
+    {isInstitutionAdmin && activeSection === 'admins' && <section className={card}>
       <div className="mb-3 flex items-center gap-2"><ShieldCheck size={20} className="text-violet-600"/><h2 className="font-bold text-slate-800">Branch Admin scopes</h2></div>
       {branchAdmins.length === 0 ? <p className="text-sm text-slate-500">No Branch Admins configured yet.</p> : <div className="grid gap-3 md:grid-cols-2">{branchAdmins.map(([username, scopes]) => <div key={username} className="rounded-lg border p-3"><div className="flex justify-between gap-3"><strong className="text-sm text-slate-800">{username}</strong><div className="flex items-center gap-3"><button onClick={() => editBranchAdmin(username, scopes)} className="text-xs font-semibold text-violet-600">Edit scopes</button><button onClick={() => removeBranchAdmin(username)} className="text-red-500"><Trash2 size={16}/></button></div></div><div className="mt-2 flex flex-wrap gap-1">{scopes.map(s => <span key={s.id} className="rounded-full bg-violet-50 px-2 py-1 text-xs text-violet-700">{s.session_code} · {s.program_code}</span>)}</div></div>)}</div>}
     </section>}
 
-    {isInstitutionAdmin && <section className={card}>
+    {isInstitutionAdmin && activeSection === 'holidays' && <form onSubmit={saveHoliday} className={card}>
+      <div className="mb-4 flex items-center gap-2"><CalendarDays className="text-red-600" size={20}/><h2 className="font-bold text-slate-800">Add college-wide holiday</h2></div>
+      <p className="mb-3 text-xs text-slate-500">A holiday configured here overrides every branch, year and division timetable and disables attendance for that date.</p>
+      <div className="grid gap-3 md:grid-cols-2">
+        <select required className={input} value={holiday.academic_session_id} onChange={e => setHoliday(v => ({ ...v, academic_session_id: e.target.value }))}><option value="">Academic session</option>{config.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select>
+        <input required maxLength={150} className={input} placeholder="Holiday name" value={holiday.name} onChange={e => setHoliday(v => ({ ...v, name: e.target.value }))}/>
+        <input required type="date" className={input} value={holiday.holiday_date} onChange={e => setHoliday(v => ({ ...v, holiday_date: e.target.value }))}/>
+        <input maxLength={500} className={input} placeholder="Notes (optional)" value={holiday.notes} onChange={e => setHoliday(v => ({ ...v, notes: e.target.value }))}/>
+      </div>
+      <button disabled={busy} className="mt-4 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Save college holiday</button>
+    </form>}
+
+    {isInstitutionAdmin && activeSection === 'holidays' && <section className={card}>
       <div className="mb-4 flex items-center gap-2"><CalendarDays size={20} className="text-red-600"/><h2 className="font-bold text-slate-800">Configured college holidays</h2></div>
       <div className="divide-y rounded-lg border">{data.institution_holidays.length === 0 ? <p className="p-4 text-sm text-slate-500">No college-wide holidays configured.</p> : data.institution_holidays.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3 text-sm"><div><strong className="text-slate-800">{String(item.holiday_date).slice(0, 10)} · {item.name}</strong><p className="text-xs text-slate-500">{item.session_code}{item.notes ? ` · ${item.notes}` : ''}</p></div><button type="button" onClick={() => removeHoliday(item.id)} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
     </section>}

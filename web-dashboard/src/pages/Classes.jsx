@@ -521,7 +521,7 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
               <th className="p-3">{groupFields.primary}</th>
               <th className="p-3">{groupFields.secondary}</th>
               <th className="p-3">{groupFields.tertiary}</th>
-              {terminology.academic && <th className="p-3">Subjects/{terminology.staff}</th>}
+              {terminology.academic && !embedded && <th className="p-3">Subjects/{terminology.staff}</th>}
               {user?.role !== 'faculty' && <th className="p-3 w-48">Actions</th>}
             </tr>
           </thead>
@@ -542,7 +542,7 @@ const Classes = ({ embedded = false, onConfigurationChanged }) => {
                   fetchFaculty();
                 }}
                 role={user?.role}
-                showSubjects={terminology.academic}
+                showSubjects={terminology.academic && !embedded}
                 canManageSubjects={!embedded}
                 showAcademicSession={terminology.academic}
               />

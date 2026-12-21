@@ -32,6 +32,7 @@ from services.academic_access_service import (
     list_academic_access,
     list_resolved_academic_schedule,
     remove_faculty_assignment,
+    remove_faculty_scope_assignment,
     replace_branch_admin_scopes,
     replace_year_admin_scopes,
     save_timetable_entry,
@@ -537,6 +538,25 @@ def academic_faculty_assignment_delete(assignment_id):
         remove_faculty_assignment(conn, g.vendor_id, g.username, g.user_role, assignment_id)
         conn.commit()
         log_audit("faculty_academic_assignment_deleted", {"assignment_id": assignment_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/faculty-scope-assignments/<int:assignment_id>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_faculty_scope_assignment_delete(assignment_id):
+    if g.user_role != "branch_admin":
+        return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        remove_faculty_scope_assignment(conn, g.vendor_id, g.username, g.user_role, assignment_id)
+        conn.commit()
+        log_audit("faculty_scope_assignment_deleted", {"assignment_id": assignment_id}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True})
     except Exception as exc:
         conn.rollback()

@@ -132,7 +132,7 @@ const InstitutionClassesRoute = ({ children }) => {
   const vertical = String(user?.vertical || '').trim().toLowerCase();
   if (!['school', 'college'].includes(vertical)) return children;
   if (['admin', 'vendor_admin', 'owner'].includes(user?.role)) {
-    return <Navigate to="/institution-access" replace />;
+    return <Navigate to="/institution-structure" replace />;
   }
   return <Navigate to="/dashboard" replace />;
 };
@@ -214,7 +214,13 @@ function App() {
               </Route>
 
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin']} />}>
-                <Route path="/institution-access" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess /></FeatureRoute>} />
+                <Route path="/institution-access" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="overview" /></FeatureRoute>} />
+              </Route>
+              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner']} />}>
+                <Route path="/institution-overview" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="overview" /></FeatureRoute>} />
+                <Route path="/institution-structure" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="structure" /></FeatureRoute>} />
+                <Route path="/institution-admins" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="admins" /></FeatureRoute>} />
+                <Route path="/institution-holidays" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="holidays" /></FeatureRoute>} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin', 'branch_admin', 'rector', 'hod', 'user', 'student', 'staff']} />}>
                 <Route path="/classes" element={<InstitutionClassesRoute><StaffNavigationRoute navKey="classes"><FeatureRoute anyOf={['classes', 'bulk_image_attendance']}><Classes /></FeatureRoute></StaffNavigationRoute></InstitutionClassesRoute>} />

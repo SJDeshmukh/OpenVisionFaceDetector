@@ -371,3 +371,41 @@ def test_subject_scope_rejects_unassigned_branch_and_invalid_year(access_db):
             "academic_session_id": session, "program_id": program,
             "year_of_study": 5, "name": "Invalid Year Subject",
         })
+
+
+def test_branch_admin_assigns_faculty_by_year_and_semester_without_division(access_db):
+    session = create_academic_session(access_db, 8, {
+        "code": "2028-29", "name": "2028-29", "start_date": "2028-06-01",
+        "end_date": "2029-05-31", "status": "ACTIVE",
+    }, "institution@example.edu")
+    program = create_academic_program(access_db, 8, {
+        "code": "BE-AI", "name": "B.E. Artificial Intelligence", "duration_years": 4,
+        "structure": "SEMESTER", "semesters_per_year": 2,
+    }, "institution@example.edu")
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    save_academic_subject(access_db, 8, "branch@example.edu", {
+        "academic_session_id": session, "program_id": program,
+        "year_of_study": 2, "semester": 3, "name": "Machine Learning",
+    })
+
+    assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
+        "faculty_username": "faculty@example.edu", "academic_session_id": session,
+        "program_id": program, "year_of_study": 2, "semester": 3,
+        "subject_name": "Machine Learning",
+    })
+    access_db.commit()
+
+    result = list_academic_access(access_db, 8, "branch@example.edu", "branch_admin")
+    assert result["classes"] == []
+    assert result["subjects"][0]["semester"] == 3
+    assert result["scope_assignments"][0]["faculty_username"] == "faculty@example.edu"
+    assert result["scope_assignments"][0]["year_of_study"] == 2
+    assert result["scope_assignments"][0]["semester"] == 3
+
+    with pytest.raises(AcademicLifecycleError, match="between 3 and 4"):
+        save_academic_subject(access_db, 8, "branch@example.edu", {
+            "academic_session_id": session, "program_id": program,
+            "year_of_study": 2, "semester": 5, "name": "Invalid Semester",
+        })

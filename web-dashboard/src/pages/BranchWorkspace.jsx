@@ -7,17 +7,17 @@ const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Satur
 
 const pageDetails = {
   faculty: ['Faculty Management', 'Register and review faculty logins available to your assigned branches.'],
-  subjects: ['Subjects', 'Create subjects separately for every assigned session, branch and year.'],
-  assignments: ['Faculty Assignments', 'Map the correct faculty member to a subject, year and division.'],
+  subjects: ['Subjects', 'Create subjects separately for every assigned session, branch, year and semester.'],
+  assignments: ['Faculty Assignments', 'Map faculty to the correct branch, year, semester and subject before building division timetables.'],
   timetable: ['Branch Timetable', 'Configure recurring periods using the approved faculty assignments.'],
   calendar: ['Academic Calendar', 'Configure event types, examinations, preparatory leave and branch events.'],
 };
 
 export default function BranchWorkspace({ section = 'faculty' }) {
-  const [data, setData] = useState({ branch_scopes: [], classes: [], faculty: [], assignments: [], timetable: [], event_types: [], calendar_events: [], subjects: [] });
+  const [data, setData] = useState({ branch_scopes: [], classes: [], faculty: [], assignments: [], scope_assignments: [], timetable: [], event_types: [], calendar_events: [], subjects: [] });
   const [facultyLogin, setFacultyLogin] = useState({ username: '', password: '' });
-  const [assignment, setAssignment] = useState({ faculty_username: '', class_id: '', subject_name: '' });
-  const [subject, setSubject] = useState({ scope_key: '', name: '' });
+  const [assignment, setAssignment] = useState({ faculty_username: '', branch_key: '', year_of_study: '', semester: '', subject_name: '' });
+  const [subject, setSubject] = useState({ branch_key: '', year_of_study: '', semester: '', name: '' });
   const [entry, setEntry] = useState({ class_id: '', faculty_username: '', subject_name: '', weekday: '1', period_number: '1', start_time: '', end_time: '', room: '' });
   const [eventType, setEventType] = useState({ program_id: '', name: '', category: 'EXAM', attendance_mode: 'REQUIRED', color: '#7c3aed' });
   const [calendarEvent, setCalendarEvent] = useState({ class_id: '', event_type_id: '', event_date: '', period_number: '', start_time: '', end_time: '', faculty_username: '', subject_name: '', title: '', room: '', notes: '' });
@@ -28,44 +28,63 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     const { data: response } = await axios.get(`${API_URL}/academic/access`);
     setData({
       branch_scopes: response.branch_scopes || [], classes: response.classes || [],
-      faculty: response.faculty || [], assignments: response.assignments || [], timetable: response.timetable || [],
+      faculty: response.faculty || [], assignments: response.assignments || [], scope_assignments: response.scope_assignments || [], timetable: response.timetable || [],
       event_types: response.event_types || [], calendar_events: response.calendar_events || [], subjects: response.subjects || [],
     });
   };
   useEffect(() => { load().catch(error => setMessage(error.response?.data?.error || 'Unable to load branch workspace.')); }, []);
 
+  const selectedTimetableClass = useMemo(() => data.classes.find(item => String(item.id) === String(entry.class_id)), [data.classes, entry.class_id]);
   const selectedAssignments = useMemo(
-    () => data.assignments.filter(item => String(item.class_id) === String(entry.class_id)),
-    [data.assignments, entry.class_id],
+    () => data.scope_assignments.filter(item => selectedTimetableClass && String(item.academic_session_id) === String(selectedTimetableClass.academic_session_id) && String(item.program_id) === String(selectedTimetableClass.program_id) && String(item.year_of_study) === String(selectedTimetableClass.year_of_study) && (item.semester == null || String(item.semester) === String(selectedTimetableClass.semester))),
+    [data.scope_assignments, selectedTimetableClass],
   );
-  const subjectScopeOptions = useMemo(
-    () => data.branch_scopes.flatMap(scope => Array.from(
-      { length: Math.max(1, Number(scope.duration_years || 1)) },
-      (_, index) => ({
-        key: `${scope.academic_session_id}|${scope.program_id}|${index + 1}`,
-        academic_session_id: scope.academic_session_id,
-        program_id: scope.program_id,
-        year_of_study: index + 1,
-        label: `${scope.session_code} · ${scope.program_code} · Year ${index + 1}`,
-      }),
-    )),
+  const subjectBranchOptions = useMemo(
+    () => data.branch_scopes.map(scope => ({
+      ...scope,
+      key: `${scope.academic_session_id}|${scope.program_id}`,
+      label: `${scope.session_code} · ${scope.program_code}`,
+    })),
     [data.branch_scopes],
   );
-  const selectedAssignmentClass = useMemo(
-    () => data.classes.find(item => String(item.id) === String(assignment.class_id)),
-    [data.classes, assignment.class_id],
+  const selectedSubjectBranch = useMemo(
+    () => subjectBranchOptions.find(item => item.key === subject.branch_key),
+    [subjectBranchOptions, subject.branch_key],
+  );
+  const subjectYearOptions = useMemo(
+    () => Array.from(
+      { length: Math.max(0, Number(selectedSubjectBranch?.duration_years || 0)) },
+      (_, index) => index + 1,
+    ),
+    [selectedSubjectBranch],
+  );
+  const subjectSemesterOptions = useMemo(
+    () => String(selectedSubjectBranch?.structure || '').toUpperCase() !== 'SEMESTER' || !subject.year_of_study ? [] : Array.from(
+      { length: Math.max(1, Number(selectedSubjectBranch?.semesters_per_year || 2)) },
+      (_, index) => ((Number(subject.year_of_study) - 1) * Number(selectedSubjectBranch?.semesters_per_year || 2)) + index + 1,
+    ),
+    [selectedSubjectBranch, subject.year_of_study],
+  );
+  const selectedAssignmentBranch = useMemo(() => subjectBranchOptions.find(item => item.key === assignment.branch_key), [subjectBranchOptions, assignment.branch_key]);
+  const assignmentYearOptions = useMemo(() => Array.from({ length: Math.max(0, Number(selectedAssignmentBranch?.duration_years || 0)) }, (_, index) => index + 1), [selectedAssignmentBranch]);
+  const assignmentSemesterOptions = useMemo(
+    () => String(selectedAssignmentBranch?.structure || '').toUpperCase() !== 'SEMESTER' || !assignment.year_of_study ? [] : Array.from(
+      { length: Math.max(1, Number(selectedAssignmentBranch?.semesters_per_year || 2)) },
+      (_, index) => ((Number(assignment.year_of_study) - 1) * Number(selectedAssignmentBranch?.semesters_per_year || 2)) + index + 1,
+    ),
+    [selectedAssignmentBranch, assignment.year_of_study],
   );
   const availableSubjects = useMemo(
-    () => data.subjects.filter(item => selectedAssignmentClass && String(item.academic_session_id) === String(selectedAssignmentClass.academic_session_id) && String(item.program_id) === String(selectedAssignmentClass.program_id) && String(item.year_of_study) === String(selectedAssignmentClass.year_of_study)),
-    [data.subjects, selectedAssignmentClass],
+    () => data.subjects.filter(item => selectedAssignmentBranch && String(item.academic_session_id) === String(selectedAssignmentBranch.academic_session_id) && String(item.program_id) === String(selectedAssignmentBranch.program_id) && String(item.year_of_study) === String(assignment.year_of_study) && (item.semester == null || String(item.semester) === String(assignment.semester))),
+    [data.subjects, selectedAssignmentBranch, assignment.year_of_study, assignment.semester],
   );
   const selectedCalendarClass = useMemo(
     () => data.classes.find(item => String(item.id) === String(calendarEvent.class_id)),
     [data.classes, calendarEvent.class_id],
   );
   const calendarAssignments = useMemo(
-    () => data.assignments.filter(item => String(item.class_id) === String(calendarEvent.class_id)),
-    [data.assignments, calendarEvent.class_id],
+    () => data.scope_assignments.filter(item => selectedCalendarClass && String(item.academic_session_id) === String(selectedCalendarClass.academic_session_id) && String(item.program_id) === String(selectedCalendarClass.program_id) && String(item.year_of_study) === String(selectedCalendarClass.year_of_study) && (item.semester == null || String(item.semester) === String(selectedCalendarClass.semester))),
+    [data.scope_assignments, selectedCalendarClass],
   );
   const availableEventTypes = useMemo(
     () => data.event_types.filter(item => !selectedCalendarClass || String(item.program_id) === String(selectedCalendarClass.program_id)),
@@ -85,7 +104,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     try {
       await axios.post(`${API_URL}/auth/register`, { ...facultyLogin, role: 'faculty' });
       setFacultyLogin({ username: '', password: '' });
-      setMessage('Faculty login created. Assign the faculty member to a class and subject.');
+      setMessage('Faculty login created. Map the faculty member to a year, semester and subject from Faculty Assignments.');
       await load();
     } catch (error) { setMessage(error.response?.data?.error || 'Unable to create faculty login.'); }
     finally { setBusy(false); }
@@ -94,27 +113,38 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const assignFaculty = async event => {
     event.preventDefault(); setBusy(true); setMessage('');
     try {
-      await axios.post(`${API_URL}/academic/faculty-assignments`, { ...assignment, class_id: Number(assignment.class_id) });
-      setAssignment({ faculty_username: '', class_id: '', subject_name: '' });
-      setMessage('Faculty, branch, year and subject association saved.');
+      if (!selectedAssignmentBranch) throw new Error('Select an assigned session and branch.');
+      await axios.post(`${API_URL}/academic/faculty-assignments`, {
+        faculty_username: assignment.faculty_username,
+        academic_session_id: Number(selectedAssignmentBranch.academic_session_id),
+        program_id: Number(selectedAssignmentBranch.program_id),
+        year_of_study: Number(assignment.year_of_study),
+        semester: assignment.semester ? Number(assignment.semester) : null,
+        subject_name: assignment.subject_name,
+      });
+      setAssignment({ faculty_username: '', branch_key: '', year_of_study: '', semester: '', subject_name: '' });
+      setMessage('Faculty assigned to the selected branch, year, semester and subject.');
       await load();
-    } catch (error) { setMessage(error.response?.data?.error || 'Unable to assign faculty.'); }
+    } catch (error) { setMessage(error.response?.data?.error || error.message || 'Unable to assign faculty.'); }
     finally { setBusy(false); }
   };
 
   const saveSubject = async event => {
     event.preventDefault(); setBusy(true); setMessage('');
     try {
-      const selectedScope = subjectScopeOptions.find(item => item.key === subject.scope_key);
-      if (!selectedScope) throw new Error('Select an assigned branch and year.');
+      if (!selectedSubjectBranch) throw new Error('Select an assigned session and branch.');
+      const selectedYear = Number(subject.year_of_study);
+      if (!subjectYearOptions.includes(selectedYear)) throw new Error('Select a valid year of study.');
+      if (String(selectedSubjectBranch.structure || '').toUpperCase() === 'SEMESTER' && !subjectSemesterOptions.includes(Number(subject.semester))) throw new Error('Select a semester.');
       await axios.post(`${API_URL}/academic/subjects`, {
-        academic_session_id: Number(selectedScope.academic_session_id),
-        program_id: Number(selectedScope.program_id),
-        year_of_study: Number(selectedScope.year_of_study),
+        academic_session_id: Number(selectedSubjectBranch.academic_session_id),
+        program_id: Number(selectedSubjectBranch.program_id),
+        year_of_study: selectedYear,
+        semester: subject.semester ? Number(subject.semester) : null,
         name: subject.name,
       });
-      setSubject({ scope_key: '', name: '' });
-      setMessage('Subject created for the selected branch and year.');
+      setSubject({ branch_key: '', year_of_study: '', semester: '', name: '' });
+      setMessage('Subject created for the selected branch, year and semester.');
       await load();
     } catch (error) { setMessage(error.response?.data?.error || error.message || 'Unable to create subject.'); }
     finally { setBusy(false); }
@@ -188,29 +218,37 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     {section === 'subjects' && <>
       <form onSubmit={saveSubject} className={card}>
         <div className="mb-4 flex items-center gap-2"><BookOpen size={20} className="text-blue-600"/><h2 className="font-bold text-slate-800">Create branch and year subject</h2></div>
-        <p className="mb-3 text-xs text-slate-500">Example: selecting CSE Year 1 creates a subject only for CSE Year 1.</p>
-        <select required className={input} value={subject.scope_key} onChange={e => setSubject(v => ({ ...v, scope_key: e.target.value }))}><option value="">Select branch and year</option>{subjectScopeOptions.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select>
-        <input required maxLength={150} className={input} placeholder="Subject name" value={subject.name} onChange={e => setSubject(v => ({ ...v, name: e.target.value }))}/>
+        <p className="mb-3 text-xs text-slate-500">First choose the assigned academic session and branch, then choose the exact year for the subject.</p>
+        <div className="grid gap-3 md:grid-cols-3">
+          <label className="text-xs font-medium text-slate-600">Academic session and branch<select required className={input} value={subject.branch_key} onChange={e => setSubject(v => ({ ...v, branch_key: e.target.value, year_of_study: '', semester: '' }))}><option value="">Select session and branch</option>{subjectBranchOptions.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
+          <label className="text-xs font-medium text-slate-600">Year of study<select required disabled={!selectedSubjectBranch} className={input} value={subject.year_of_study} onChange={e => setSubject(v => ({ ...v, year_of_study: e.target.value, semester: '' }))}><option value="">{selectedSubjectBranch ? 'Select year' : 'Choose a branch first'}</option>{subjectYearOptions.map(year => <option key={year} value={year}>Year {year}</option>)}</select></label>
+          {String(selectedSubjectBranch?.structure || '').toUpperCase() === 'SEMESTER' && <label className="text-xs font-medium text-slate-600">Semester<select required disabled={!subject.year_of_study} className={input} value={subject.semester} onChange={e => setSubject(v => ({ ...v, semester: e.target.value }))}><option value="">Select semester</option>{subjectSemesterOptions.map(semester => <option key={semester} value={semester}>Semester {semester}</option>)}</select></label>}
+        </div>
+        {subjectBranchOptions.length === 0 && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">No branch scope is assigned to this login. The College Admin must assign an academic session and branch in Institution Access.</p>}
+        {selectedSubjectBranch && subjectYearOptions.length === 0 && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">This branch has no course duration configured. The College Admin must set the number of academic years before subjects can be created.</p>}
+        <label className="mt-3 block text-xs font-medium text-slate-600">Subject name<input required maxLength={150} className={input} placeholder="Example: Data Structures" value={subject.name} onChange={e => setSubject(v => ({ ...v, name: e.target.value }))}/></label>
         <button disabled={busy} className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Create subject</button>
       </form>
       <section className={card}>
         <h2 className="mb-3 font-bold text-slate-800">Configured subjects by branch and year</h2>
-        <div className="divide-y rounded-lg border">{data.subjects.length === 0 ? <p className="p-4 text-sm text-slate-500">No subjects configured.</p> : data.subjects.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name}</strong><p className="text-xs text-slate-500">{item.program_code} · Year {item.year_of_study}</p></div><button type="button" onClick={() => remove(`/academic/subjects/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
+        <div className="divide-y rounded-lg border">{data.subjects.length === 0 ? <p className="p-4 text-sm text-slate-500">No subjects configured.</p> : data.subjects.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name}</strong><p className="text-xs text-slate-500">{item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><button type="button" onClick={() => remove(`/academic/subjects/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
       </section>
     </>}
 
     {section === 'assignments' && <>
       <form onSubmit={assignFaculty} className={card}>
-        <div className="mb-4 flex items-center gap-2"><Users size={20} className="text-violet-600"/><h2 className="font-bold text-slate-800">Assign faculty to subject and year</h2></div>
+        <div className="mb-4 flex items-center gap-2"><Users size={20} className="text-violet-600"/><h2 className="font-bold text-slate-800">Assign faculty to year, semester and subject</h2></div>
         <select required className={input} value={assignment.faculty_username} onChange={e => setAssignment(v => ({ ...v, faculty_username: e.target.value }))}><option value="">Select faculty</option>{data.faculty.map(item => <option key={item.username} value={item.username}>{item.name ? `${item.name} — ` : ''}{item.username}</option>)}</select>
-        <select required disabled={data.classes.length === 0} className={input} value={assignment.class_id} onChange={e => setAssignment(v => ({ ...v, class_id: e.target.value, subject_name: '' }))}><option value="">{data.classes.length ? 'Select branch, year and division' : 'No year/division configured by College Admin'}</option>{data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select>
-        <select required disabled={!assignment.class_id} className={input} value={assignment.subject_name} onChange={e => setAssignment(v => ({ ...v, subject_name: e.target.value }))}><option value="">Select configured subject</option>{availableSubjects.map(item => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
-        {data.classes.length === 0 && <p className="mt-2 text-xs text-amber-700">Subjects can be configured now. Faculty assignment and timetables become available after the College Admin adds at least one division/section for this branch and year in Institution Access.</p>}
+        <select required className={input} value={assignment.branch_key} onChange={e => setAssignment(v => ({ ...v, branch_key: e.target.value, year_of_study: '', semester: '', subject_name: '' }))}><option value="">Select session and branch</option>{subjectBranchOptions.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select>
+        <select required disabled={!selectedAssignmentBranch} className={input} value={assignment.year_of_study} onChange={e => setAssignment(v => ({ ...v, year_of_study: e.target.value, semester: '', subject_name: '' }))}><option value="">Select year</option>{assignmentYearOptions.map(year => <option key={year} value={year}>Year {year}</option>)}</select>
+        {String(selectedAssignmentBranch?.structure || '').toUpperCase() === 'SEMESTER' && <select required disabled={!assignment.year_of_study} className={input} value={assignment.semester} onChange={e => setAssignment(v => ({ ...v, semester: e.target.value, subject_name: '' }))}><option value="">Select semester</option>{assignmentSemesterOptions.map(semester => <option key={semester} value={semester}>Semester {semester}</option>)}</select>}
+        <select required disabled={!assignment.year_of_study || (String(selectedAssignmentBranch?.structure || '').toUpperCase() === 'SEMESTER' && !assignment.semester)} className={input} value={assignment.subject_name} onChange={e => setAssignment(v => ({ ...v, subject_name: e.target.value }))}><option value="">Select configured subject</option>{availableSubjects.map(item => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
+        {assignment.year_of_study && availableSubjects.length === 0 && <p className="mt-2 text-xs text-amber-700">No subject is configured for this year{assignment.semester ? ` and Semester ${assignment.semester}` : ''}. Create it from the Subjects page first.</p>}
         <button disabled={busy} className="mt-4 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Save assignment</button>
       </form>
       <section className={card}>
         <h2 className="mb-3 font-bold text-slate-800">Faculty assignments</h2>
-        <div className="divide-y rounded-lg border">{data.assignments.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments configured.</p> : data.assignments.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.subject_name}</strong><p className="text-xs text-slate-500">{item.faculty_username} · {item.class_label}</p></div><button type="button" onClick={() => remove(`/academic/faculty-assignments/${item.id}`, 'Remove this faculty assignment?')} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
+        <div className="divide-y rounded-lg border">{data.scope_assignments.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments configured.</p> : data.scope_assignments.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.subject_name}</strong><p className="text-xs text-slate-500">{item.faculty_username} · {item.session_code} · {item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><button type="button" onClick={() => remove(`/academic/faculty-scope-assignments/${item.id}`, 'Remove this faculty assignment?')} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
       </section>
     </>}
 

@@ -51,6 +51,12 @@ def ensure_academic_access_tables(conn):
             class_id INTEGER NOT NULL, subject_name TEXT NOT NULL, assigned_by TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(vendor_id, faculty_username, class_id, subject_name))""",
+        f"""CREATE TABLE IF NOT EXISTS academic_faculty_scope_assignments (
+            id {serial}, vendor_id INTEGER NOT NULL, faculty_username TEXT NOT NULL,
+            academic_session_id INTEGER NOT NULL, program_id INTEGER NOT NULL,
+            year_of_study INTEGER NOT NULL, semester INTEGER, subject_name TEXT NOT NULL,
+            assigned_by TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""",
         f"""CREATE TABLE IF NOT EXISTS academic_branch_admin_scopes (
             id {serial}, vendor_id INTEGER NOT NULL, username TEXT NOT NULL,
             academic_session_id INTEGER NOT NULL, program_id INTEGER NOT NULL,
@@ -98,6 +104,8 @@ def ensure_academic_access_tables(conn):
         "CREATE INDEX IF NOT EXISTS idx_academic_admin_scope_lookup ON academic_admin_scopes(vendor_id, username, is_active, academic_session_id, year_of_study)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_academic_admin_scope ON academic_admin_scopes(vendor_id, username, academic_session_id, COALESCE(program_id, 0), year_of_study)",
         "CREATE INDEX IF NOT EXISTS idx_faculty_assignment_class ON faculty_academic_assignments(vendor_id, class_id, subject_name)",
+        "CREATE INDEX IF NOT EXISTS idx_faculty_scope_assignment ON academic_faculty_scope_assignments(vendor_id, academic_session_id, program_id, year_of_study, semester)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_faculty_scope_assignment ON academic_faculty_scope_assignments(vendor_id, faculty_username, academic_session_id, program_id, year_of_study, COALESCE(semester, 0), subject_name)",
         "CREATE INDEX IF NOT EXISTS idx_branch_admin_scope_lookup ON academic_branch_admin_scopes(vendor_id, username, is_active, academic_session_id, program_id)",
         "CREATE INDEX IF NOT EXISTS idx_academic_timetable_class ON academic_timetable_entries(vendor_id, class_id, weekday, period_number)",
         "CREATE INDEX IF NOT EXISTS idx_academic_event_types_program ON academic_event_types(vendor_id, program_id, is_active)",
@@ -111,12 +119,17 @@ def ensure_academic_access_tables(conn):
     if _is_pg(conn):
         cursor.execute("ALTER TABLE lectures ADD COLUMN IF NOT EXISTS academic_calendar_event_id INTEGER")
         cursor.execute("ALTER TABLE lectures ADD COLUMN IF NOT EXISTS timetable_entry_id INTEGER")
+        cursor.execute("ALTER TABLE academic_subjects ADD COLUMN IF NOT EXISTS semester INTEGER")
     else:
         for column in ("academic_calendar_event_id INTEGER", "timetable_entry_id INTEGER"):
             try:
                 cursor.execute(f"ALTER TABLE lectures ADD COLUMN {column}")
             except Exception:
                 pass
+        try:
+            cursor.execute("ALTER TABLE academic_subjects ADD COLUMN semester INTEGER")
+        except Exception:
+            pass
     conn.commit()
 
 
@@ -478,7 +491,7 @@ def save_academic_subject(conn, vendor_id, actor, payload):
         if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
             raise AcademicLifecycleError("This branch and year are outside your assigned branch", "FORBIDDEN", 403)
         cursor.execute(
-            "SELECT academic_session_id, program_id, year_of_study FROM classes WHERE id = ? AND vendor_id = ?",
+            "SELECT academic_session_id, program_id, year_of_study, semester FROM classes WHERE id = ? AND vendor_id = ?",
             (class_id, vendor_id),
         )
         scope_row = cursor.fetchone()
@@ -492,7 +505,7 @@ def save_academic_subject(conn, vendor_id, actor, payload):
         if not _session_program_in_branch_scope(conn, vendor_id, actor, session_id, program_id):
             raise AcademicLifecycleError("This session and branch are outside your assigned scope", "FORBIDDEN", 403)
         cursor.execute(
-            "SELECT duration_years FROM academic_programs WHERE id = ? AND vendor_id = ? AND is_active = 1",
+            "SELECT duration_years, structure, semesters_per_year FROM academic_programs WHERE id = ? AND vendor_id = ? AND is_active = 1",
             (program_id, vendor_id),
         )
         program = cursor.fetchone()
@@ -500,16 +513,26 @@ def save_academic_subject(conn, vendor_id, actor, payload):
             raise AcademicLifecycleError("Branch/program not found", "PROGRAM_NOT_FOUND", 404)
         if year_of_study < 1 or year_of_study > int(program[0]):
             raise AcademicLifecycleError(f"Year of study must be between 1 and {int(program[0])}")
-        scope_row = (session_id, program_id, year_of_study)
+        semester = None
+        if str(program[1]).upper() == "SEMESTER" and payload.get("semester") not in (None, ""):
+            try:
+                semester = int(payload.get("semester"))
+            except (TypeError, ValueError) as exc:
+                raise AcademicLifecycleError("Select a valid semester") from exc
+            first_semester = ((year_of_study - 1) * int(program[2])) + 1
+            last_semester = year_of_study * int(program[2])
+            if semester < first_semester or semester > last_semester:
+                raise AcademicLifecycleError(f"Semester must be between {first_semester} and {last_semester} for Year {year_of_study}")
+        scope_row = (session_id, program_id, year_of_study, semester)
     if not scope_row or any(value is None for value in scope_row[:3]):
         raise AcademicLifecycleError("The selected scope is not linked to a session, branch and year")
     cursor.execute(
         """INSERT INTO academic_subjects
-           (vendor_id, academic_session_id, program_id, year_of_study, name, created_by)
-           VALUES (?, ?, ?, ?, ?, ?)
+           (vendor_id, academic_session_id, program_id, year_of_study, semester, name, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(vendor_id, academic_session_id, program_id, year_of_study, name)
-           DO UPDATE SET is_active = 1, updated_at = CURRENT_TIMESTAMP""",
-        (vendor_id, int(scope_row[0]), int(scope_row[1]), int(scope_row[2]), name, actor),
+           DO UPDATE SET semester = excluded.semester, is_active = 1, updated_at = CURRENT_TIMESTAMP""",
+        (vendor_id, int(scope_row[0]), int(scope_row[1]), int(scope_row[2]), scope_row[3], name, actor),
     )
 
 
@@ -517,13 +540,13 @@ def delete_academic_subject(conn, vendor_id, actor, subject_id):
     ensure_academic_access_tables(conn)
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT academic_session_id, program_id, year_of_study, name FROM academic_subjects WHERE id = ? AND vendor_id = ?",
+        "SELECT academic_session_id, program_id, year_of_study, semester, name FROM academic_subjects WHERE id = ? AND vendor_id = ?",
         (subject_id, vendor_id),
     )
     subject = cursor.fetchone()
     if not subject:
         raise AcademicLifecycleError("Subject not found", "SUBJECT_NOT_FOUND", 404)
-    session_id, program_id, year_of_study, name = int(subject[0]), int(subject[1]), int(subject[2]), subject[3]
+    session_id, program_id, year_of_study, semester, name = int(subject[0]), int(subject[1]), int(subject[2]), subject[3], subject[4]
     if not _program_in_branch_scope(conn, vendor_id, actor, program_id):
         raise AcademicLifecycleError("This subject is outside your assigned branch", "FORBIDDEN", 403)
     cursor.execute(
@@ -531,6 +554,14 @@ def delete_academic_subject(conn, vendor_id, actor, subject_id):
            WHERE a.vendor_id = ? AND c.academic_session_id = ? AND c.program_id = ? AND c.year_of_study = ?
              AND LOWER(a.subject_name) = LOWER(?) LIMIT 1""",
         (vendor_id, session_id, program_id, year_of_study, name),
+    )
+    if cursor.fetchone():
+        raise AcademicLifecycleError("Remove this subject's faculty assignments before deleting it", "SUBJECT_IN_USE", 409)
+    cursor.execute(
+        """SELECT 1 FROM academic_faculty_scope_assignments
+           WHERE vendor_id = ? AND academic_session_id = ? AND program_id = ? AND year_of_study = ?
+             AND (? IS NULL OR semester = ?) AND LOWER(subject_name) = LOWER(?) LIMIT 1""",
+        (vendor_id, session_id, program_id, year_of_study, semester, semester, name),
     )
     if cursor.fetchone():
         raise AcademicLifecycleError("Remove this subject's faculty assignments before deleting it", "SUBJECT_IN_USE", 409)
@@ -650,6 +681,41 @@ def list_academic_access(conn, vendor_id, username, role):
     faculty_cols = ["username", "name", "phone", "designation"]
     faculty = [_dict(row, faculty_cols) for row in (cursor.fetchall() or [])]
 
+    # Keep legacy class-level permissions available for attendance/timetable while
+    # the source of truth remains the branch/year/semester assignment.
+    cursor.execute(
+        """INSERT INTO faculty_academic_assignments
+           (vendor_id, faculty_username, class_id, subject_name, assigned_by)
+           SELECT a.vendor_id, a.faculty_username, c.id, a.subject_name, a.assigned_by
+           FROM academic_faculty_scope_assignments a
+           JOIN classes c ON c.vendor_id = a.vendor_id
+             AND c.academic_session_id = a.academic_session_id AND c.program_id = a.program_id
+             AND c.year_of_study = a.year_of_study
+             AND (a.semester IS NULL OR c.semester = a.semester)
+           WHERE a.vendor_id = ?
+           ON CONFLICT(vendor_id, faculty_username, class_id, subject_name) DO NOTHING""",
+        (vendor_id,),
+    )
+    scope_assignments = []
+    if role == "branch_admin":
+        cursor.execute(
+            """SELECT a.id, a.faculty_username, a.academic_session_id, a.program_id,
+                      a.year_of_study, a.semester, a.subject_name, a.assigned_by,
+                      ses.code AS session_code, p.code AS program_code, p.name AS program_name
+               FROM academic_faculty_scope_assignments a
+               JOIN academic_sessions ses ON ses.id = a.academic_session_id AND ses.vendor_id = a.vendor_id
+               JOIN academic_programs p ON p.id = a.program_id AND p.vendor_id = a.vendor_id
+               WHERE a.vendor_id = ? AND EXISTS (
+                   SELECT 1 FROM academic_branch_admin_scopes bas
+                   WHERE bas.vendor_id = a.vendor_id AND LOWER(bas.username) = LOWER(?)
+                     AND bas.academic_session_id = a.academic_session_id
+                     AND bas.program_id = a.program_id AND bas.is_active = 1)
+               ORDER BY ses.start_date DESC, p.code, a.year_of_study, a.semester, a.subject_name""",
+            (vendor_id, username),
+        )
+        scope_assignment_cols = ["id", "faculty_username", "academic_session_id", "program_id", "year_of_study", "semester", "subject_name", "assigned_by", "session_code", "program_code", "program_name"]
+        scope_assignments = [_dict(row, scope_assignment_cols) for row in (cursor.fetchall() or [])]
+
     class_ids = [int(item["id"]) for item in classes]
     assignments = []
     if class_ids:
@@ -744,21 +810,21 @@ def list_academic_access(conn, vendor_id, username, role):
     scope_pairs = sorted(scope_pairs)
     for session_id, program_id, year_of_study in scope_pairs:
         cursor.execute(
-            """INSERT INTO academic_subjects (vendor_id, academic_session_id, program_id, year_of_study, name, created_by)
-               SELECT DISTINCT a.vendor_id, c.academic_session_id, c.program_id, c.year_of_study, a.subject_name, a.assigned_by
+            """INSERT INTO academic_subjects (vendor_id, academic_session_id, program_id, year_of_study, semester, name, created_by)
+               SELECT DISTINCT a.vendor_id, c.academic_session_id, c.program_id, c.year_of_study, c.semester, a.subject_name, a.assigned_by
                FROM faculty_academic_assignments a JOIN classes c ON c.id = a.class_id AND c.vendor_id = a.vendor_id
                WHERE a.vendor_id = ? AND c.academic_session_id = ? AND c.program_id = ? AND c.year_of_study = ?
                ON CONFLICT(vendor_id, academic_session_id, program_id, year_of_study, name) DO NOTHING""",
             (vendor_id, session_id, program_id, year_of_study),
         )
         cursor.execute(
-            """SELECT s.id, s.academic_session_id, s.program_id, s.year_of_study, s.name, p.code AS program_code
+            """SELECT s.id, s.academic_session_id, s.program_id, s.year_of_study, s.semester, s.name, p.code AS program_code
                FROM academic_subjects s JOIN academic_programs p ON p.id = s.program_id AND p.vendor_id = s.vendor_id
                WHERE s.vendor_id = ? AND s.academic_session_id = ? AND s.program_id = ? AND s.year_of_study = ? AND s.is_active = 1
                ORDER BY s.name""",
             (vendor_id, session_id, program_id, year_of_study),
         )
-        subject_cols = ["id", "academic_session_id", "program_id", "year_of_study", "name", "program_code"]
+        subject_cols = ["id", "academic_session_id", "program_id", "year_of_study", "semester", "name", "program_code"]
         subjects.extend(_dict(row, subject_cols) for row in (cursor.fetchall() or []))
     session_ids = {int(item["academic_session_id"]) for item in classes if item.get("academic_session_id") is not None}
     if role == "branch_admin":
@@ -796,7 +862,7 @@ def list_academic_access(conn, vendor_id, username, role):
     conn.commit()
     return {
         "scopes": scopes, "branch_scopes": branch_scopes, "classes": classes,
-        "faculty": faculty, "assignments": assignments, "timetable": timetable,
+        "faculty": faculty, "assignments": assignments, "scope_assignments": scope_assignments, "timetable": timetable,
         "event_types": event_types, "calendar_events": calendar_events,
         "subjects": subjects, "institution_holidays": institution_holidays,
     }
@@ -808,10 +874,6 @@ def assign_faculty(conn, vendor_id, actor, actor_role, payload):
         raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
     email = str(payload.get("faculty_username") or "").strip().lower()
     subject = " ".join(str(payload.get("subject_name") or "").strip().split())
-    try:
-        class_id = int(payload.get("class_id"))
-    except (TypeError, ValueError) as exc:
-        raise AcademicLifecycleError("A valid class is required") from exc
     if not email or not subject or len(subject) > 150:
         raise AcademicLifecycleError("Faculty email and a subject up to 150 characters are required")
     cursor = conn.cursor()
@@ -821,6 +883,63 @@ def assign_faculty(conn, vendor_id, actor, actor_role, payload):
     )
     if not cursor.fetchone():
         raise AcademicLifecycleError("Registered faculty account not found", "FACULTY_NOT_FOUND", 404)
+    if payload.get("class_id") in (None, ""):
+        try:
+            session_id = int(payload.get("academic_session_id"))
+            program_id = int(payload.get("program_id"))
+            year_of_study = int(payload.get("year_of_study"))
+        except (TypeError, ValueError) as exc:
+            raise AcademicLifecycleError("Session, branch and year are required") from exc
+        if not _session_program_in_branch_scope(conn, vendor_id, actor, session_id, program_id):
+            raise AcademicLifecycleError("This session and branch are outside your assigned scope", "FORBIDDEN", 403)
+        cursor.execute(
+            "SELECT duration_years, structure, semesters_per_year FROM academic_programs WHERE id = ? AND vendor_id = ? AND is_active = 1",
+            (program_id, vendor_id),
+        )
+        program = cursor.fetchone()
+        if not program or year_of_study < 1 or year_of_study > int(program[0]):
+            raise AcademicLifecycleError("Select a valid year for this branch")
+        semester = None
+        if str(program[1]).upper() == "SEMESTER":
+            try:
+                semester = int(payload.get("semester"))
+            except (TypeError, ValueError) as exc:
+                raise AcademicLifecycleError("Select a semester for this assignment") from exc
+            first_semester = ((year_of_study - 1) * int(program[2])) + 1
+            last_semester = year_of_study * int(program[2])
+            if semester < first_semester or semester > last_semester:
+                raise AcademicLifecycleError(f"Semester must be between {first_semester} and {last_semester} for Year {year_of_study}")
+        cursor.execute(
+            """SELECT 1 FROM academic_subjects
+               WHERE vendor_id = ? AND academic_session_id = ? AND program_id = ? AND year_of_study = ?
+                 AND (semester IS NULL OR semester = ?) AND LOWER(name) = LOWER(?) AND is_active = 1 LIMIT 1""",
+            (vendor_id, session_id, program_id, year_of_study, semester, subject),
+        )
+        if not cursor.fetchone():
+            raise AcademicLifecycleError("Create this subject for the selected year and semester before assigning faculty", "SUBJECT_NOT_FOUND", 404)
+        cursor.execute(
+            """INSERT INTO academic_faculty_scope_assignments
+               (vendor_id, faculty_username, academic_session_id, program_id, year_of_study,
+                semester, subject_name, assigned_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT DO NOTHING""",
+            (vendor_id, email, session_id, program_id, year_of_study, semester, subject, actor),
+        )
+        cursor.execute(
+            """INSERT INTO faculty_academic_assignments
+               (vendor_id, faculty_username, class_id, subject_name, assigned_by)
+               SELECT ?, ?, c.id, ?, ? FROM classes c
+               WHERE c.vendor_id = ? AND c.academic_session_id = ? AND c.program_id = ?
+                 AND c.year_of_study = ? AND (? IS NULL OR c.semester = ?)
+               ON CONFLICT(vendor_id, faculty_username, class_id, subject_name) DO NOTHING""",
+            (vendor_id, email, subject, actor, vendor_id, session_id, program_id,
+             year_of_study, semester, semester),
+        )
+        return
+    try:
+        class_id = int(payload.get("class_id"))
+    except (TypeError, ValueError) as exc:
+        raise AcademicLifecycleError("A valid class is required") from exc
     cursor.execute("SELECT mapped_subjects, academic_session_id, program_id, year_of_study FROM classes WHERE id = ? AND vendor_id = ?", (class_id, vendor_id))
     class_row = cursor.fetchone()
     if not class_row:
@@ -939,6 +1058,51 @@ def remove_faculty_assignment(conn, vendor_id, actor, actor_role, assignment_id)
             and str(item.get("subject", "")).lower() == str(subject).lower()
         )]
         cursor.execute("UPDATE classes SET mapped_subjects = ? WHERE id = ? AND vendor_id = ?", (json.dumps(mapped), class_id, vendor_id))
+
+
+def remove_faculty_scope_assignment(conn, vendor_id, actor, actor_role, assignment_id):
+    ensure_academic_access_tables(conn)
+    if actor_role != "branch_admin":
+        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT faculty_username, academic_session_id, program_id, year_of_study,
+                  semester, subject_name
+           FROM academic_faculty_scope_assignments WHERE id = ? AND vendor_id = ?""",
+        (assignment_id, vendor_id),
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise AcademicLifecycleError("Faculty assignment not found", "ASSIGNMENT_NOT_FOUND", 404)
+    faculty, session_id, program_id, year_of_study, semester, subject = row
+    if not _session_program_in_branch_scope(conn, vendor_id, actor, int(session_id), int(program_id)):
+        raise AcademicLifecycleError("This assignment is outside your assigned branch", "FORBIDDEN", 403)
+    cursor.execute(
+        """SELECT 1 FROM academic_timetable_entries t JOIN classes c ON c.id = t.class_id AND c.vendor_id = t.vendor_id
+           WHERE t.vendor_id = ? AND c.academic_session_id = ? AND c.program_id = ? AND c.year_of_study = ?
+             AND (? IS NULL OR c.semester = ?) AND LOWER(t.faculty_username) = LOWER(?)
+             AND LOWER(t.subject_name) = LOWER(?) LIMIT 1""",
+        (vendor_id, session_id, program_id, year_of_study, semester, semester, faculty, subject),
+    )
+    if cursor.fetchone():
+        raise AcademicLifecycleError("Delete this faculty member's timetable entries before removing the assignment", "FACULTY_ASSIGNMENT_IN_USE", 409)
+    cursor.execute(
+        """SELECT 1 FROM academic_calendar_events e JOIN classes c ON c.id = e.class_id AND c.vendor_id = e.vendor_id
+           WHERE e.vendor_id = ? AND c.academic_session_id = ? AND c.program_id = ? AND c.year_of_study = ?
+             AND (? IS NULL OR c.semester = ?) AND LOWER(e.faculty_username) = LOWER(?)
+             AND LOWER(e.subject_name) = LOWER(?) LIMIT 1""",
+        (vendor_id, session_id, program_id, year_of_study, semester, semester, faculty, subject),
+    )
+    if cursor.fetchone():
+        raise AcademicLifecycleError("Delete this faculty member's scheduled events before removing the assignment", "FACULTY_ASSIGNMENT_IN_USE", 409)
+    cursor.execute(
+        """DELETE FROM faculty_academic_assignments
+           WHERE vendor_id = ? AND LOWER(faculty_username) = LOWER(?) AND LOWER(subject_name) = LOWER(?)
+             AND class_id IN (SELECT id FROM classes WHERE vendor_id = ? AND academic_session_id = ?
+                 AND program_id = ? AND year_of_study = ? AND (? IS NULL OR semester = ?))""",
+        (vendor_id, faculty, subject, vendor_id, session_id, program_id, year_of_study, semester, semester),
+    )
+    cursor.execute("DELETE FROM academic_faculty_scope_assignments WHERE id = ? AND vendor_id = ?", (assignment_id, vendor_id))
 
 
 def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):

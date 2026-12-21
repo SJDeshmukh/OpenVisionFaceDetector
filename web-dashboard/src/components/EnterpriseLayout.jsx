@@ -222,6 +222,22 @@ export const Sidebar = ({ isOpen, onClose }) => {
 
   if (['school', 'college'].includes(vertical)) {
     navItems = navItems.filter(item => item.path !== '/classes');
+    const isCollegeAdmin = ['vendor_admin', 'admin', 'owner'].includes(user?.role);
+    const hasAcademicAccess = ['classes', 'academic_management', 'bulk_image_attendance']
+      .some(feature => user?.features?.includes(feature));
+    if (isCollegeAdmin && hasAcademicAccess) {
+      navItems = navItems.filter(item => !['/institution-access', '/timetable'].includes(item.path));
+      const institutionSections = [
+        { name: 'Institution Overview', path: '/institution-overview', icon: LayoutDashboard },
+        { name: 'Academic Structure', path: '/institution-structure', icon: Building2 },
+        { name: 'Admin Access', path: '/institution-admins', icon: UserCog },
+        { name: 'College Holidays', path: '/institution-holidays', icon: CalendarClock },
+      ];
+      const sectionItems = institutionSections.filter(section => !navItems.some(item => item.path === section.path));
+      const dashboardIndex = navItems.findIndex(item => item.path === '/dashboard');
+      const insertAt = dashboardIndex >= 0 ? dashboardIndex + 1 : 0;
+      navItems = [...navItems.slice(0, insertAt), ...sectionItems, ...navItems.slice(insertAt)];
+    }
   }
 
   const navLabel = (item) => {
