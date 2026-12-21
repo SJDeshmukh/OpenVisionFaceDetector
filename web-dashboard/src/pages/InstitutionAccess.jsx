@@ -24,6 +24,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
   const [holiday, setHoliday] = useState({ academic_session_id: '', name: '', holiday_date: '', notes: '' });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [overviewDetail, setOverviewDetail] = useState('');
 
   const load = async () => {
     const requests = [axios.get(`${API_URL}/academic/access`)];
@@ -189,11 +190,41 @@ export default function InstitutionAccess({ section = 'overview' }) {
 
     {isInstitutionAdmin && activeSection === 'overview' && <>
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className={card}><strong className="text-2xl text-slate-800">{config.sessions.length}</strong><p className="mt-1 text-xs text-slate-500">Academic sessions</p></div>
-        <div className={card}><strong className="text-2xl text-slate-800">{config.programs.filter(program => program.is_active).length}</strong><p className="mt-1 text-xs text-slate-500">Active branches</p></div>
-        <div className={card}><strong className="text-2xl text-slate-800">{yearAdmins.length}</strong><p className="mt-1 text-xs text-slate-500">Year Administrators</p></div>
-        <div className={card}><strong className="text-2xl text-slate-800">{branchAdmins.length}</strong><p className="mt-1 text-xs text-slate-500">Branch Administrators</p></div>
+        {[
+          { key: 'sessions', count: config.sessions.length, label: 'Academic sessions', hint: 'View academic years' },
+          { key: 'programs', count: config.programs.filter(program => program.is_active).length, label: 'Active branches', hint: 'View programs and structure' },
+          { key: 'year_admins', count: yearAdmins.length, label: 'Year Administrators', hint: 'View assigned years' },
+          { key: 'branch_admins', count: branchAdmins.length, label: 'Branch Administrators', hint: 'View assigned branches' },
+        ].map(item => <button
+          key={item.key}
+          type="button"
+          aria-pressed={overviewDetail === item.key}
+          onClick={() => setOverviewDetail(item.key)}
+          className={`${card} group text-left transition-all hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-indigo-500/30 ${overviewDetail === item.key ? 'border-indigo-400 ring-2 ring-indigo-500/15' : ''}`}
+        >
+          <div className="flex items-start justify-between gap-3"><div><strong className="text-2xl text-slate-800">{item.count}</strong><p className="mt-1 text-xs font-semibold text-slate-600">{item.label}</p></div><span className={`mt-1 text-lg transition-transform group-hover:translate-x-0.5 ${overviewDetail === item.key ? 'text-indigo-600' : 'text-slate-300'}`} aria-hidden="true">→</span></div>
+          <p className="mt-3 text-[11px] font-medium text-indigo-600">{overviewDetail === item.key ? 'Showing details below' : item.hint}</p>
+        </button>)}
       </section>
+
+      {overviewDetail && <section className={`${card} border-indigo-200`}>
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-bold text-slate-800">{overviewDetail === 'sessions' ? 'Academic session details' : overviewDetail === 'programs' ? 'Active branch and program details' : overviewDetail === 'year_admins' ? 'Year Administrator assignments' : 'Branch Administrator assignments'}</h2>
+            <p className="mt-1 text-xs text-slate-500">The information below reflects the selected summary card.</p>
+          </div>
+          <button type="button" onClick={() => setOverviewDetail('')} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Close details</button>
+        </div>
+
+        {overviewDetail === 'sessions' && (config.sessions.length === 0 ? <p className="rounded-lg bg-slate-50 p-4 text-sm text-slate-500">No academic sessions configured.</p> : <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{config.sessions.map(session => <article key={session.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"><div className="flex items-start justify-between gap-3"><div><h3 className="font-bold text-slate-800">{session.code}</h3><p className="mt-0.5 text-xs text-slate-500">{session.name}</p></div><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${session.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-700' : session.status === 'PLANNED' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200 text-slate-600'}`}>{session.status}</span></div><p className="mt-3 text-xs text-slate-600">{String(session.start_date || '').slice(0, 10)} to {String(session.end_date || '').slice(0, 10)}</p></article>)}</div>)}
+
+        {overviewDetail === 'programs' && (config.programs.filter(program => program.is_active).length === 0 ? <p className="rounded-lg bg-slate-50 p-4 text-sm text-slate-500">No active branches or programs configured.</p> : <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{config.programs.filter(program => program.is_active).map(program => <article key={program.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"><h3 className="font-bold text-slate-800">{program.code}</h3><p className="mt-0.5 text-xs text-slate-500">{program.name}</p><div className="mt-3 flex flex-wrap gap-2 text-[11px] font-medium text-slate-600"><span className="rounded-full bg-white px-2 py-1">{program.duration_years} year{Number(program.duration_years) === 1 ? '' : 's'}</span><span className="rounded-full bg-white px-2 py-1">{program.structure === 'SEMESTER' ? `${program.semesters_per_year} semesters/year` : 'Annual'}</span></div></article>)}</div>)}
+
+        {overviewDetail === 'year_admins' && (yearAdmins.length === 0 ? <p className="rounded-lg bg-slate-50 p-4 text-sm text-slate-500">No Year Administrators configured.</p> : <div className="grid gap-3 md:grid-cols-2">{yearAdmins.map(([username, scopes]) => <article key={username} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"><h3 className="break-all text-sm font-bold text-slate-800">{username}</h3><div className="mt-3 flex flex-wrap gap-2">{scopes.map(scope => <span key={scope.id} className="rounded-full bg-indigo-100 px-2.5 py-1 text-xs font-medium text-indigo-700">{scope.session_code} · Year {scope.year_of_study}</span>)}</div></article>)}</div>)}
+
+        {overviewDetail === 'branch_admins' && (branchAdmins.length === 0 ? <p className="rounded-lg bg-slate-50 p-4 text-sm text-slate-500">No Branch Administrators configured.</p> : <div className="grid gap-3 md:grid-cols-2">{branchAdmins.map(([username, scopes]) => <article key={username} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"><h3 className="break-all text-sm font-bold text-slate-800">{username}</h3><div className="mt-3 flex flex-wrap gap-2">{scopes.map(scope => <span key={scope.id} className="rounded-full bg-violet-100 px-2.5 py-1 text-xs font-medium text-violet-700">{scope.session_code} · {scope.program_code || 'Assigned program'}</span>)}</div></article>)}</div>)}
+      </section>}
+
       <section className={card}>
         <h2 className="font-bold text-slate-800">Responsibility boundaries</h2>
         <div className="mt-4 grid gap-3 md:grid-cols-2">

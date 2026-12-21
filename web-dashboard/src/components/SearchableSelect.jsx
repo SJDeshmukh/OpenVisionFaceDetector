@@ -109,7 +109,6 @@ const SearchableSelect = ({
     });
     setOpen(false);
     setQuery('');
-    inputRef.current?.focus();
   };
 
   const handleKeyDown = (event) => {
@@ -145,7 +144,11 @@ const SearchableSelect = ({
       className={`relative min-w-[8rem] ${className} ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-text'} ${open ? 'ring-2 ring-blue-500/20' : ''}`}
       style={style}
       title={title}
-      onClick={() => {
+      onClick={(event) => {
+        // React events from the portalled options menu still bubble through
+        // this component tree. Ignore those clicks so a completed selection
+        // is not immediately reopened by the wrapper.
+        if (!rootRef.current?.contains(event.target)) return;
         inputRef.current?.focus();
         openMenu();
       }}
@@ -223,8 +226,14 @@ const SearchableSelect = ({
                   aria-selected={isSelected}
                   disabled={option.disabled}
                   onMouseEnter={() => setActiveIndex(index)}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => choose(option)}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    choose(option);
+                  }}
                   className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors ${isActive ? 'bg-blue-50 text-blue-700' : 'hover:bg-slate-50'} ${option.disabled ? 'cursor-not-allowed opacity-45' : ''}`}
                 >
                   <span className="truncate">{option.label || 'None'}</span>
