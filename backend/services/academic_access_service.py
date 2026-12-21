@@ -133,6 +133,74 @@ def ensure_academic_access_tables(conn):
     conn.commit()
 
 
+def _ensure_faculty_scope_classes(conn, vendor_id, username=None):
+    """Create a usable no-division cohort when a faculty scope has none.
+
+    Faculty may be assigned at Session -> Branch -> Year with semester and
+    division intentionally omitted.  Bulk attendance still needs a concrete,
+    tenant-owned class id, so older and newly-created scope assignments are
+    given a default cohort only when no matching class already exists.
+    """
+    cursor = conn.cursor()
+    username_clause = ""
+    params = [vendor_id]
+    if username:
+        username_clause = " AND LOWER(a.faculty_username) = LOWER(?)"
+        params.append(str(username).strip())
+    cursor.execute(
+        """SELECT DISTINCT a.academic_session_id, a.program_id,
+                          a.year_of_study, a.semester,
+                          s.code AS session_code, p.code AS program_code,
+                          p.name AS program_name
+           FROM academic_faculty_scope_assignments a
+           JOIN academic_sessions s ON s.id = a.academic_session_id
+             AND s.vendor_id = a.vendor_id
+           JOIN academic_programs p ON p.id = a.program_id
+             AND p.vendor_id = a.vendor_id
+           WHERE a.vendor_id = ?""" + username_clause,
+        tuple(params),
+    )
+    rows = cursor.fetchall() or []
+    columns = [
+        "academic_session_id", "program_id", "year_of_study", "semester",
+        "session_code", "program_code", "program_name",
+    ]
+    created = 0
+    for row in rows:
+        scope = _dict(row, columns)
+        cursor.execute(
+            """SELECT 1 FROM classes
+               WHERE vendor_id = ? AND academic_session_id = ? AND program_id = ?
+                 AND year_of_study = ? AND (? IS NULL OR semester = ?)
+               LIMIT 1""",
+            (
+                vendor_id, scope["academic_session_id"], scope["program_id"],
+                scope["year_of_study"], scope["semester"], scope["semester"],
+            ),
+        )
+        if cursor.fetchone():
+            continue
+        label = (
+            f"{scope['session_code']} · {scope['program_code']} · "
+            f"Year {scope['year_of_study']}"
+        )
+        if scope.get("semester") is not None:
+            label += f" · Semester {scope['semester']}"
+        cursor.execute(
+            """INSERT INTO classes
+               (vendor_id, class_year, division, branch, label, mapped_subjects,
+                academic_session_id, program_id, year_of_study, semester, status)
+               VALUES (?, ?, '', ?, ?, '[]', ?, ?, ?, ?, 'ACTIVE')""",
+            (
+                vendor_id, str(scope["year_of_study"]), scope["program_code"], label,
+                scope["academic_session_id"], scope["program_id"],
+                scope["year_of_study"], scope["semester"],
+            ),
+        )
+        created += 1
+    return created
+
+
 def list_faculty_assigned_classes(conn, vendor_id, username, include_archived=False):
     """Return a faculty login's classes and subjects from normalized assignments.
 
@@ -141,6 +209,10 @@ def list_faculty_assigned_classes(conn, vendor_id, username, include_archived=Fa
     mapping step. Legacy class assignments remain supported during migration.
     """
     ensure_academic_access_tables(conn)
+    if _ensure_faculty_scope_classes(conn, vendor_id, username):
+        # Compatibility backfill for scope assignments created before default
+        # no-division cohorts were introduced.
+        conn.commit()
     cursor = conn.cursor()
     active_clause = "" if include_archived else " AND (c.academic_session_id IS NULL OR c.status = 'ACTIVE')"
     cursor.execute(
@@ -1051,6 +1123,7 @@ def assign_faculty(conn, vendor_id, actor, actor_role, payload):
                ON CONFLICT DO NOTHING""",
             (vendor_id, email, session_id, program_id, year_of_study, semester, subject, actor),
         )
+        _ensure_faculty_scope_classes(conn, vendor_id, email)
         cursor.execute(
             """INSERT INTO faculty_academic_assignments
                (vendor_id, faculty_username, class_id, subject_name, assigned_by)

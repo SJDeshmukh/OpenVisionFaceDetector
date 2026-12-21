@@ -57,6 +57,12 @@ const BulkImageAttendance = () => {
     () => classes.find(c => c.class_year === selectedClass.class_year && c.division === selectedClass.division && c.branch === selectedClass.branch),
     [classes, selectedClass],
   );
+  const assignedSubjects = useMemo(() => {
+    const mapped = selectedClassRecord?.mapped_subjects || [];
+    if (user?.role !== 'faculty') return mapped;
+    const login = String(user?.username || user?.email || '').trim().toLowerCase();
+    return mapped.filter(item => String(item.faculty || '').trim().toLowerCase() === login);
+  }, [selectedClassRecord, user?.role, user?.username, user?.email]);
   const selectedSchedule = useMemo(
     () => todaySchedule.find(item => `${item.source}:${item.id}` === selectedScheduleKey),
     [todaySchedule, selectedScheduleKey],
@@ -221,7 +227,25 @@ const BulkImageAttendance = () => {
     (async () => {
       try {
         const r = await axios.get(`${API_URL}/classes`);
-        setClasses(r.data?.classes || []);
+        const rows = r.data?.classes || [];
+        setClasses(rows);
+        if (user?.role === 'faculty' && rows.length === 1) {
+          const onlyClass = {
+            class_year: rows[0].class_year || '',
+            division: rows[0].division || '',
+            branch: rows[0].branch || '',
+          };
+          setSelectedClass(current => {
+            const alreadySelected = rows.some(item =>
+              item.class_year === current.class_year
+              && item.division === current.division
+              && item.branch === current.branch
+            );
+            if (alreadySelected) return current;
+            localStorage.setItem('lastClassFilter', JSON.stringify(onlyClass));
+            return onlyClass;
+          });
+        }
       } catch (_) { }
     })();
     // Load threshold for selected class if any
@@ -257,12 +281,18 @@ const BulkImageAttendance = () => {
           setSelectedSubject(allowed[0].subject_name || '');
         } else {
           setSelectedScheduleKey('');
-          setSelectedSubject('');
+          setSelectedSubject(allowed.length === 0 && assignedSubjects.length === 1
+            ? assignedSubjects[0].subject
+            : '');
           setSelectedLectureId('');
         }
       })
-      .catch(() => { setTodaySchedule([]); setSelectedScheduleKey(''); });
-  }, [selectedClassRecord?.id, user?.username]);
+      .catch(() => {
+        setTodaySchedule([]);
+        setSelectedScheduleKey('');
+        setSelectedSubject(assignedSubjects.length === 1 ? assignedSubjects[0].subject : '');
+      });
+  }, [selectedClassRecord?.id, user?.username, assignedSubjects]);
 
   // Implicitly handle lecture creation/selection based on Subject Dropdown
   useEffect(() => {
@@ -892,9 +922,7 @@ const BulkImageAttendance = () => {
               return <select disabled className="p-2 border rounded-lg bg-red-50 text-red-500"><option>No subjects mapped</option></select>;
             }
 
-            const filteredMapped = user?.role === 'faculty' 
-              ? mapped.filter(m => m.faculty === user.username || m.faculty === user.email)
-              : mapped;
+            const filteredMapped = user?.role === 'faculty' ? assignedSubjects : mapped;
 
             return (
               <select

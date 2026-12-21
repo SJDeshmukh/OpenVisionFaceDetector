@@ -400,7 +400,9 @@ def test_branch_admin_assigns_faculty_by_year_and_semester_without_division(acce
     access_db.commit()
 
     result = list_academic_access(access_db, 8, "branch@example.edu", "branch_admin")
-    assert result["classes"] == []
+    assert len(result["classes"]) == 1
+    assert result["classes"][0]["division"] == ""
+    assert result["classes"][0]["semester"] == 3
     assert result["subjects"][0]["semester"] == 3
     assert result["scope_assignments"][0]["faculty_username"] == "faculty@example.edu"
     assert result["scope_assignments"][0]["year_of_study"] == 2
@@ -419,9 +421,8 @@ def test_branch_admin_assigns_faculty_by_year_and_semester_without_division(acce
     faculty_classes = list_faculty_assigned_classes(
         access_db, 8, "faculty@example.edu",
     )
-    assert len(faculty_classes) == 1
-    assert faculty_classes[0]["division"] == "A"
-    assert faculty_classes[0]["mapped_subjects"] == [{
+    division_class = next(item for item in faculty_classes if item["division"] == "A")
+    assert division_class["mapped_subjects"] == [{
         "subject": "Machine Learning", "faculty": "faculty@example.edu",
     }]
     assert faculty_can_use_class_subject(
@@ -439,7 +440,11 @@ def test_branch_admin_assigns_faculty_by_year_and_semester_without_division(acce
 
 
 def test_faculty_assignment_can_omit_semester_and_division(access_db):
-    session, program, _, _, _ = _structure(access_db)
+    session, _, _, _, _ = _structure(access_db)
+    program = create_academic_program(access_db, 8, {
+        "code": "BE-IT", "name": "B.E. Information Technology", "duration_years": 4,
+        "structure": "SEMESTER", "semesters_per_year": 2,
+    }, "institution@example.edu")
     replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
         "academic_session_id": session, "program_id": program,
     }], "institution@example.edu")
@@ -452,13 +457,6 @@ def test_faculty_assignment_can_omit_semester_and_division(access_db):
         "program_id": program, "year_of_study": 1,
         "subject_name": "Foundation Course",
     })
-    access_db.execute(
-        """INSERT INTO classes
-           (vendor_id, class_year, division, branch, label, mapped_subjects,
-            academic_session_id, program_id, year_of_study, semester, status)
-           VALUES (8, '1', '', 'BE-CSE', 'BE CSE Year 1', '[]', ?, ?, 1, NULL, 'ACTIVE')""",
-        (session, program),
-    )
     access_db.commit()
 
     faculty_classes = list_faculty_assigned_classes(access_db, 8, "faculty@example.edu")
