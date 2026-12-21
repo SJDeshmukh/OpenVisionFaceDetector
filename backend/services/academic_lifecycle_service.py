@@ -191,7 +191,7 @@ def list_academic_config(conn, vendor_id):
     return {"sessions": sessions, "programs": programs}
 
 
-def create_academic_session(conn, vendor_id, payload, actor):
+def create_academic_session(conn, vendor_id, payload, actor, commit=True):
     code = _code(payload.get("code"), "Session code")
     name = str(payload.get("name") or code).strip()[:100]
     start_date = _parse_date(payload.get("start_date"), "start_date")
@@ -231,7 +231,8 @@ def create_academic_session(conn, vendor_id, payload, actor):
             "UPDATE classes SET status = 'ACTIVE' WHERE vendor_id = ? AND academic_session_id = ?",
             (vendor_id, session_id),
         )
-    conn.commit()
+    if commit:
+        conn.commit()
     return session_id
 
 

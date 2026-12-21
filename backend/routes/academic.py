@@ -23,6 +23,8 @@ from services.academic_access_service import (
     ACADEMIC_ACCESS_ROLES,
     INSTITUTION_ADMIN_ROLES,
     assign_faculty,
+    copy_academic_session_configuration,
+    delete_planned_academic_session,
     delete_academic_subject,
     delete_academic_calendar_event,
     delete_academic_event_type,
@@ -726,11 +728,30 @@ def academic_session_create():
         return role_error
     conn = get_db_connection()
     try:
+        payload = request.get_json(silent=True) or {}
+        copy_from = payload.get("copy_from_session_id")
+        if copy_from not in (None, "") and str(payload.get("status") or "PLANNED").strip().upper() != "PLANNED":
+            raise AcademicLifecycleError(
+                "Create the copied session as Planned, review it, and then activate it",
+                "SESSION_COPY_REQUIRES_PLANNED",
+                409,
+            )
+        ensure_academic_access_tables(conn)
         session_id = create_academic_session(
-            conn, g.vendor_id, request.get_json(silent=True) or {}, g.username,
+            conn, g.vendor_id, payload, g.username, commit=False,
         )
-        log_audit("academic_session_created", {"session_id": session_id}, target_vendor_id=g.vendor_id)
-        return jsonify({"success": True, "id": session_id}), 201
+        copied = None
+        if copy_from not in (None, ""):
+            copied = copy_academic_session_configuration(
+                conn, g.vendor_id, copy_from, session_id, g.username, ensure=False,
+            )
+        conn.commit()
+        log_audit(
+            "academic_session_created",
+            {"session_id": session_id, "copy_from_session_id": copy_from, "copied": copied},
+            target_vendor_id=g.vendor_id,
+        )
+        return jsonify({"success": True, "id": session_id, "copied": copied}), 201
     except Exception as exc:
         conn.rollback()
         return _error(exc)
@@ -767,41 +788,17 @@ def academic_session_delete(session_id):
     conn = get_db_connection()
     try:
         ensure_promotion_queue_tables(conn)
-        with conn.cursor() as cur:
-            cur.execute(
-                """SELECT COUNT(*) FROM academic_promotion_batches
-                   WHERE vendor_id = %s AND (source_session_id = %s OR target_session_id = %s)""",
-                (g.vendor_id, session_id, session_id),
-            )
-            if int(cur.fetchone()[0] or 0):
-                return jsonify({"error": "This session is used by a promotion queue and cannot be deleted"}), 409
-            cur.execute(
-                """SELECT COUNT(*) FROM academic_branch_admin_scopes
-                   WHERE vendor_id = %s AND academic_session_id = %s""",
-                (g.vendor_id, session_id),
-            )
-            if int(cur.fetchone()[0] or 0):
-                return jsonify({"error": "Remove Branch Admin scopes for this session before deleting it"}), 409
-            cur.execute(
-                "SELECT COUNT(*) FROM academic_institution_holidays WHERE vendor_id = %s AND academic_session_id = %s",
-                (g.vendor_id, session_id),
-            )
-            if int(cur.fetchone()[0] or 0):
-                return jsonify({"error": "Remove this session's college holidays before deleting it"}), 409
-            cur.execute(
-                "SELECT COUNT(*) FROM academic_subjects WHERE vendor_id = %s AND academic_session_id = %s",
-                (g.vendor_id, session_id),
-            )
-            if int(cur.fetchone()[0] or 0):
-                return jsonify({"error": "Remove this session's configured subjects before deleting it"}), 409
-            cur.execute(
-                "DELETE FROM academic_sessions WHERE id = %s AND vendor_id = %s",
-                (session_id, g.vendor_id),
-            )
-            if cur.rowcount == 0:
-                return jsonify({"error": "Academic session not found"}), 404
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT COUNT(*) FROM academic_promotion_batches
+               WHERE vendor_id = ? AND (source_session_id = ? OR target_session_id = ?)""",
+            (g.vendor_id, session_id, session_id),
+        )
+        if int(cur.fetchone()[0] or 0):
+            return jsonify({"error": "This session is used by a promotion queue and cannot be deleted"}), 409
+        deleted = delete_planned_academic_session(conn, g.vendor_id, session_id)
         conn.commit()
-        log_audit("academic_session_deleted", {"session_id": session_id}, target_vendor_id=g.vendor_id)
+        log_audit("academic_session_deleted", {"session_id": session_id, **deleted}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True})
     except Exception as exc:
         conn.rollback()

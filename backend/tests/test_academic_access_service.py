@@ -14,6 +14,8 @@ from services.academic_access_service import (
     branch_admin_can_access_student,
     class_in_branch_admin_scope,
     class_in_year_admin_scope,
+    copy_academic_session_configuration,
+    delete_planned_academic_session,
     delete_academic_calendar_event,
     delete_timetable_entry,
     ensure_academic_access_tables,
@@ -54,7 +56,9 @@ def access_db():
             class_year TEXT, division TEXT, branch TEXT, label TEXT,
             mapped_subjects TEXT DEFAULT '[]', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
-        CREATE TABLE attendance (id INTEGER PRIMARY KEY AUTOINCREMENT);
+        CREATE TABLE attendance (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL
+        );
         CREATE TABLE lectures (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER);
         INSERT INTO faces (id, vendor_id, name, designation) VALUES (1, 8, 'Ada Faculty', 'Faculty');
         INSERT INTO system_users (username, role, vendor_id, person_id) VALUES
@@ -513,3 +517,113 @@ def test_faculty_assignment_can_omit_semester_and_division(access_db):
         }]
         for item in faculty_classes
     )
+
+
+def test_copy_configuration_and_delete_planned_session(access_db):
+    source_session, program, _, source_class, _ = _structure(access_db)
+    target_session = create_academic_session(access_db, 8, {
+        "code": "2027-28", "name": "2027-28", "start_date": "2027-06-01",
+        "end_date": "2028-05-31", "status": "PLANNED",
+    }, "institution@example.edu")
+    access_db.execute(
+        """INSERT INTO academic_subjects
+           (vendor_id, academic_session_id, program_id, year_of_study, semester, name, created_by)
+           VALUES (8, ?, ?, 1, 1, 'Mathematics', 'branch@example.edu')""",
+        (source_session, program),
+    )
+    access_db.execute(
+        """INSERT INTO academic_admin_scopes
+           (vendor_id, username, academic_session_id, program_id, year_of_study, created_by)
+           VALUES (8, 'year1@example.edu', ?, NULL, 1, 'institution@example.edu')""",
+        (source_session,),
+    )
+    access_db.execute(
+        """INSERT INTO academic_branch_admin_scopes
+           (vendor_id, username, academic_session_id, program_id, created_by)
+           VALUES (8, 'branch@example.edu', ?, ?, 'institution@example.edu')""",
+        (source_session, program),
+    )
+    access_db.execute(
+        """INSERT INTO academic_faculty_scope_assignments
+           (vendor_id, faculty_username, academic_session_id, program_id,
+            year_of_study, semester, subject_name, assigned_by)
+           VALUES (8, 'faculty@example.edu', ?, ?, 1, 1, 'Mathematics', 'branch@example.edu')""",
+        (source_session, program),
+    )
+    access_db.execute(
+        """INSERT INTO faculty_academic_assignments
+           (vendor_id, faculty_username, class_id, subject_name, assigned_by)
+           VALUES (8, 'faculty@example.edu', ?, 'Mathematics', 'branch@example.edu')""",
+        (source_class,),
+    )
+    access_db.execute(
+        """INSERT INTO academic_timetable_entries
+           (vendor_id, class_id, faculty_username, subject_name, weekday,
+            period_number, start_time, end_time, room, created_by)
+           VALUES (8, ?, 'faculty@example.edu', 'Mathematics', 1, 1,
+                   '09:00', '10:00', 'A-101', 'branch@example.edu')""",
+        (source_class,),
+    )
+    access_db.execute(
+        """INSERT INTO academic_institution_holidays
+           (vendor_id, academic_session_id, name, holiday_date, created_by)
+           VALUES (8, ?, 'Founders Day', '2026-08-01', 'institution@example.edu')""",
+        (source_session,),
+    )
+    access_db.commit()
+
+    copied = copy_academic_session_configuration(
+        access_db, 8, source_session, target_session, "institution@example.edu",
+    )
+    access_db.commit()
+
+    assert copied == {
+        "classes": 2,
+        "subjects": 1,
+        "year_admin_scopes": 1,
+        "branch_admin_scopes": 1,
+        "faculty_scope_assignments": 1,
+        "faculty_class_assignments": 1,
+        "timetable_entries": 1,
+    }
+    target_classes = access_db.execute(
+        "SELECT id, status FROM classes WHERE vendor_id = 8 AND academic_session_id = ? ORDER BY id",
+        (target_session,),
+    ).fetchall()
+    assert len(target_classes) == 2
+    assert {row["status"] for row in target_classes} == {"ARCHIVED"}
+    assert access_db.execute(
+        "SELECT COUNT(*) FROM academic_institution_holidays WHERE academic_session_id = ?",
+        (target_session,),
+    ).fetchone()[0] == 0
+
+    deleted = delete_planned_academic_session(access_db, 8, target_session)
+    access_db.commit()
+    assert deleted == {"classes": 2}
+    assert access_db.execute(
+        "SELECT COUNT(*) FROM academic_sessions WHERE id = ?", (target_session,),
+    ).fetchone()[0] == 0
+    assert access_db.execute(
+        "SELECT COUNT(*) FROM academic_sessions WHERE id = ?", (source_session,),
+    ).fetchone()[0] == 1
+
+
+def test_session_delete_rejects_history_and_operational_data(access_db):
+    active_session, program, _, _, _ = _structure(access_db)
+    with pytest.raises(AcademicLifecycleError, match="Only planned sessions"):
+        delete_planned_academic_session(access_db, 8, active_session)
+
+    planned_session = create_academic_session(access_db, 8, {
+        "code": "2027-28", "name": "2027-28", "start_date": "2027-06-01",
+        "end_date": "2028-05-31", "status": "PLANNED",
+    }, "institution@example.edu")
+    access_db.execute(
+        """INSERT INTO student_enrollments
+           (vendor_id, person_id, academic_session_id, program_id, year_of_study,
+            division, effective_from, created_by)
+           VALUES (8, 1, ?, ?, 1, 'A', '2027-06-01', 'institution@example.edu')""",
+        (planned_session, program),
+    )
+    access_db.commit()
+    with pytest.raises(AcademicLifecycleError, match="contains students"):
+        delete_planned_academic_session(access_db, 8, planned_session)

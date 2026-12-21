@@ -27,7 +27,8 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
   const [editingMasterId, setEditingMasterId] = useState(null);
   const [academicConfig, setAcademicConfig] = useState({ sessions: [], programs: [] });
   const [branchScopes, setBranchScopes] = useState([]);
-  const [sessionForm, setSessionForm] = useState({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED' });
+  const [sessionForm, setSessionForm] = useState({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED', copy_from_session_id: '' });
+  const [sessionNotice, setSessionNotice] = useState('');
   const [editingSessionId, setEditingSessionId] = useState(null);
   const [programForm, setProgramForm] = useState({ code: '', name: '', duration_years: 3, structure: 'SEMESTER', semesters_per_year: 2 });
   const [editingProgramId, setEditingProgramId] = useState(null);
@@ -76,7 +77,13 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
     if (!terminology.academic || user?.role === 'faculty') return;
     try {
       const res = await axios.get(`${API_URL}/academic/config`, authConfig);
-      setAcademicConfig({ sessions: res.data?.sessions || [], programs: res.data?.programs || [] });
+      const sessions = res.data?.sessions || [];
+      setAcademicConfig({ sessions, programs: res.data?.programs || [] });
+      const recommendedSource = sessions.find(session => session.status === 'ACTIVE')
+        || sessions.find(session => session.status === 'CLOSED');
+      setSessionForm(current => editingSessionId || current.copy_from_session_id || !recommendedSource
+        ? current
+        : { ...current, copy_from_session_id: String(recommendedSource.id) });
     } catch (e) {
       console.error('Error fetching academic configuration', e);
     }
@@ -135,14 +142,24 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
 
   const createSession = async (e) => {
     e.preventDefault();
+    setSessionNotice('');
     try {
+      let response;
       if (editingSessionId) {
-        await axios.patch(`${API_URL}/academic/sessions/${editingSessionId}`, sessionForm, authConfig);
+        response = await axios.patch(`${API_URL}/academic/sessions/${editingSessionId}`, sessionForm, authConfig);
       } else {
-        await axios.post(`${API_URL}/academic/sessions`, sessionForm, authConfig);
+        response = await axios.post(`${API_URL}/academic/sessions`, sessionForm, authConfig);
       }
       setEditingSessionId(null);
-      setSessionForm({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED' });
+      const reusableSource = academicConfig.sessions.find(session => session.status === 'ACTIVE')
+        || academicConfig.sessions.find(session => session.status === 'CLOSED');
+      setSessionForm({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED', copy_from_session_id: reusableSource ? String(reusableSource.id) : '' });
+      if (!editingSessionId) {
+        const copied = response?.data?.copied;
+        setSessionNotice(copied
+          ? `Session created. Copied ${copied.classes} classes, ${copied.subjects} subjects, ${copied.faculty_scope_assignments + copied.faculty_class_assignments} faculty assignments and ${copied.timetable_entries} timetable periods.`
+          : 'Session created without copying previous configuration.');
+      }
       await Promise.all([fetchAcademicConfig(), fetchItems()]);
       notifyConfigurationChanged();
     } catch (e) {
@@ -170,17 +187,20 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
       start_date: toDateInputValue(s.start_date),
       end_date: toDateInputValue(s.end_date),
       status: s.status || 'PLANNED',
+      copy_from_session_id: '',
     });
   };
 
   const cancelEditSession = () => {
     setEditingSessionId(null);
-    setSessionForm({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED' });
+    const reusableSource = academicConfig.sessions.find(session => session.status === 'ACTIVE')
+      || academicConfig.sessions.find(session => session.status === 'CLOSED');
+    setSessionForm({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED', copy_from_session_id: reusableSource ? String(reusableSource.id) : '' });
   };
 
   const deleteSession = async (sessionId) => {
     if (!(await confirmDialog(
-      'Delete this academic session? Sessions already linked to classes or enrollments cannot be deleted.',
+      'Delete this planned academic session and its copied configuration? Sessions containing students, lectures, attendance or promotion queues remain protected.',
       { title: 'Delete academic session?', confirmLabel: 'Delete' },
     ))) return;
     try {
@@ -402,13 +422,15 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
                     <label className="text-xs font-medium text-slate-600">Display Name *<input required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" placeholder="e.g. Academic Year 2026-27" value={sessionForm.name} onChange={e => setSessionForm(p => ({ ...p, name: e.target.value }))} /></label>
                     <label className="text-xs font-medium text-slate-600">Start Date *<input required type="date" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={sessionForm.start_date} onChange={e => setSessionForm(p => ({ ...p, start_date: e.target.value }))} /></label>
                     <label className="text-xs font-medium text-slate-600">End Date *<input required type="date" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={sessionForm.end_date} onChange={e => setSessionForm(p => ({ ...p, end_date: e.target.value }))} /></label>
-                    <label className="col-span-2 text-xs font-medium text-slate-600">Status<SearchableSelect className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={sessionForm.status} onChange={e => setSessionForm(p => ({ ...p, status: e.target.value }))}><option value="PLANNED">Planned</option><option value="ACTIVE">Active now</option><option value="CLOSED">Closed</option></SearchableSelect></label>
+                    <label className="col-span-2 text-xs font-medium text-slate-600">Status<SearchableSelect disabled={Boolean(sessionForm.copy_from_session_id)} className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800 disabled:bg-slate-100 disabled:text-slate-500" value={sessionForm.status} onChange={e => setSessionForm(p => ({ ...p, status: e.target.value }))}><option value="PLANNED">Planned / future</option><option value="ACTIVE">Active now</option><option value="CLOSED">Closed</option></SearchableSelect>{sessionForm.copy_from_session_id && <span className="mt-1 block text-[11px] font-normal leading-4 text-slate-500">A copied session stays Planned until you review and activate it.</span>}</label>
+                    {!editingSessionId && <label className="col-span-2 text-xs font-medium text-slate-600">Copy configuration from previous session<SearchableSelect disabled={!academicConfig.sessions.some(session => ['ACTIVE', 'CLOSED'].includes(session.status))} className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800 disabled:bg-slate-100 disabled:text-slate-400" value={sessionForm.copy_from_session_id} onChange={e => setSessionForm(p => ({ ...p, copy_from_session_id: e.target.value, status: e.target.value ? 'PLANNED' : p.status }))}><option value="">{academicConfig.sessions.some(session => ['ACTIVE', 'CLOSED'].includes(session.status)) ? 'Do not copy configuration' : 'No previous active or closed session available'}</option>{academicConfig.sessions.filter(session => ['ACTIVE', 'CLOSED'].includes(session.status)).map(session => <option key={session.id} value={session.id}>{session.code} · {session.status}</option>)}</SearchableSelect><span className="mt-1 block text-[11px] font-normal leading-4 text-slate-500">Copies branches, years, semesters, divisions, subjects, administrator scopes, faculty assignments and timetable periods. Students, attendance, holidays, exams and promotion queues are never copied.</span></label>}
                   </div>
+                  {sessionNotice && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{sessionNotice}</div>}
                   <div className="flex items-center gap-2">
                     <button className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold">{editingSessionId ? 'Save session' : 'Add session'}</button>
                     {editingSessionId && <button type="button" onClick={cancelEditSession} className="px-3 py-2 border border-slate-200 text-slate-600 rounded-lg text-sm font-medium hover:bg-slate-50">Cancel</button>}
                   </div>
-                  <div className="flex flex-wrap gap-2">{academicConfig.sessions.map(s => <div key={s.id} className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs border ${s.status === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-50 text-slate-600'}`}><span>{s.code} · {s.status}</span>{s.status === 'PLANNED' && <button type="button" onClick={() => activateSession(s.id)} className="font-semibold text-indigo-700 hover:underline">Activate</button>}<button type="button" onClick={() => startEditSession(s)} title="Edit session" className="text-slate-500 hover:text-indigo-600"><Pencil size={12} /></button><button type="button" onClick={() => deleteSession(s.id)} title="Delete session" className="text-slate-400 hover:text-red-600"><Trash2 size={12} /></button></div>)}</div>
+                  <div className="flex flex-wrap gap-2">{academicConfig.sessions.map(s => <div key={s.id} className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs border ${s.status === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-50 text-slate-600'}`}><span>{s.code} · {s.status}</span>{s.status === 'PLANNED' && <button type="button" onClick={() => activateSession(s.id)} className="font-semibold text-indigo-700 hover:underline">Activate</button>}<button type="button" onClick={() => startEditSession(s)} title="Edit session" className="text-slate-500 hover:text-indigo-600"><Pencil size={12} /></button>{s.status === 'PLANNED' && <button type="button" onClick={() => deleteSession(s.id)} title="Delete planned session" className="inline-flex items-center gap-1 font-semibold text-red-600 hover:text-red-700"><Trash2 size={12} />Delete</button>}</div>)}</div>
                 </form>
                 <form onSubmit={createProgram} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
                   <div className="flex items-start gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-violet-100 text-xs font-bold text-violet-700">2</span><div><h3 className="font-semibold text-slate-800">Programs and enrolment structure</h3><p className="text-xs text-slate-500">Define each branch/program, its duration and whether student enrolment follows semesters or annual years.</p></div></div>

@@ -133,6 +133,237 @@ def ensure_academic_access_tables(conn):
     conn.commit()
 
 
+def copy_academic_session_configuration(conn, vendor_id, source_session_id, target_session_id, actor, ensure=True):
+    """Carry reusable academic configuration into a new planned session.
+
+    Historical/operational data such as students, lectures, attendance, holidays,
+    calendar dates and promotion queues is intentionally excluded.
+    """
+    if ensure:
+        ensure_academic_access_tables(conn)
+    try:
+        source_session_id = int(source_session_id)
+        target_session_id = int(target_session_id)
+    except (TypeError, ValueError) as exc:
+        raise AcademicLifecycleError("Select a valid previous academic session") from exc
+    if source_session_id == target_session_id:
+        raise AcademicLifecycleError("The new session cannot copy configuration from itself")
+
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, code, status FROM academic_sessions WHERE vendor_id = ? AND id IN (?, ?)",
+        (vendor_id, source_session_id, target_session_id),
+    )
+    sessions = {}
+    for row in cursor.fetchall() or []:
+        item = _dict(row, ["id", "code", "status"])
+        sessions[int(item["id"])] = item
+    source = sessions.get(source_session_id)
+    target = sessions.get(target_session_id)
+    if not source:
+        raise AcademicLifecycleError("Previous academic session was not found", "SESSION_NOT_FOUND", 404)
+    if not target:
+        raise AcademicLifecycleError("New academic session was not found", "SESSION_NOT_FOUND", 404)
+    if str(target["status"]).upper() != "PLANNED":
+        raise AcademicLifecycleError("Configuration can only be copied into a planned session", "SESSION_NOT_PLANNED", 409)
+
+    cursor.execute(
+        """SELECT id, class_year, division, branch, label, mapped_subjects,
+                  program_id, year_of_study, semester
+           FROM classes WHERE vendor_id = ? AND academic_session_id = ?
+           ORDER BY id""",
+        (vendor_id, source_session_id),
+    )
+    class_columns = ["id", "class_year", "division", "branch", "label", "mapped_subjects", "program_id", "year_of_study", "semester"]
+    class_mapping = {}
+    for row in cursor.fetchall() or []:
+        item = _dict(row, class_columns)
+        label = str(item.get("label") or "")
+        if source.get("code") and target.get("code"):
+            label = label.replace(str(source["code"]), str(target["code"]))
+        cursor.execute(
+            """INSERT INTO classes
+               (vendor_id, class_year, division, branch, label, mapped_subjects,
+                academic_session_id, program_id, year_of_study, semester, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ARCHIVED')""",
+            (
+                vendor_id, item.get("class_year"), item.get("division"), item.get("branch"),
+                label, item.get("mapped_subjects") or "[]", target_session_id,
+                item.get("program_id"), item.get("year_of_study"), item.get("semester"),
+            ),
+        )
+        class_mapping[int(item["id"])] = int(cursor.lastrowid)
+
+    cursor.execute(
+        """SELECT program_id, year_of_study, semester, name, is_active
+           FROM academic_subjects
+           WHERE vendor_id = ? AND academic_session_id = ? ORDER BY id""",
+        (vendor_id, source_session_id),
+    )
+    subjects = cursor.fetchall() or []
+    for row in subjects:
+        cursor.execute(
+            """INSERT INTO academic_subjects
+               (vendor_id, academic_session_id, program_id, year_of_study, semester,
+                name, is_active, created_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (vendor_id, target_session_id, row[0], row[1], row[2], row[3], row[4], actor),
+        )
+
+    cursor.execute(
+        """SELECT username, program_id, year_of_study, is_active
+           FROM academic_admin_scopes WHERE vendor_id = ? AND academic_session_id = ?""",
+        (vendor_id, source_session_id),
+    )
+    year_scopes = cursor.fetchall() or []
+    for row in year_scopes:
+        cursor.execute(
+            """INSERT INTO academic_admin_scopes
+               (vendor_id, username, academic_session_id, program_id, year_of_study, is_active, created_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (vendor_id, row[0], target_session_id, row[1], row[2], row[3], actor),
+        )
+
+    cursor.execute(
+        """SELECT username, program_id, is_active FROM academic_branch_admin_scopes
+           WHERE vendor_id = ? AND academic_session_id = ?""",
+        (vendor_id, source_session_id),
+    )
+    branch_scopes = cursor.fetchall() or []
+    for row in branch_scopes:
+        cursor.execute(
+            """INSERT INTO academic_branch_admin_scopes
+               (vendor_id, username, academic_session_id, program_id, is_active, created_by)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (vendor_id, row[0], target_session_id, row[1], row[2], actor),
+        )
+
+    cursor.execute(
+        """SELECT faculty_username, program_id, year_of_study, semester, subject_name
+           FROM academic_faculty_scope_assignments
+           WHERE vendor_id = ? AND academic_session_id = ?""",
+        (vendor_id, source_session_id),
+    )
+    faculty_scopes = cursor.fetchall() or []
+    for row in faculty_scopes:
+        cursor.execute(
+            """INSERT INTO academic_faculty_scope_assignments
+               (vendor_id, faculty_username, academic_session_id, program_id,
+                year_of_study, semester, subject_name, assigned_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (vendor_id, row[0], target_session_id, row[1], row[2], row[3], row[4], actor),
+        )
+
+    copied_class_assignments = 0
+    copied_timetable = 0
+    for source_class_id, target_class_id in class_mapping.items():
+        cursor.execute(
+            """SELECT faculty_username, subject_name FROM faculty_academic_assignments
+               WHERE vendor_id = ? AND class_id = ?""",
+            (vendor_id, source_class_id),
+        )
+        for row in cursor.fetchall() or []:
+            cursor.execute(
+                """INSERT INTO faculty_academic_assignments
+                   (vendor_id, faculty_username, class_id, subject_name, assigned_by)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (vendor_id, row[0], target_class_id, row[1], actor),
+            )
+            copied_class_assignments += 1
+        cursor.execute(
+            """SELECT faculty_username, subject_name, weekday, period_number,
+                      start_time, end_time, room
+               FROM academic_timetable_entries WHERE vendor_id = ? AND class_id = ?""",
+            (vendor_id, source_class_id),
+        )
+        for row in cursor.fetchall() or []:
+            cursor.execute(
+                """INSERT INTO academic_timetable_entries
+                   (vendor_id, class_id, faculty_username, subject_name, weekday,
+                    period_number, start_time, end_time, room, created_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (vendor_id, target_class_id, row[0], row[1], row[2], row[3], row[4], row[5], row[6], actor),
+            )
+            copied_timetable += 1
+
+    return {
+        "classes": len(class_mapping), "subjects": len(subjects),
+        "year_admin_scopes": len(year_scopes), "branch_admin_scopes": len(branch_scopes),
+        "faculty_scope_assignments": len(faculty_scopes),
+        "faculty_class_assignments": copied_class_assignments, "timetable_entries": copied_timetable,
+    }
+
+
+def delete_planned_academic_session(conn, vendor_id, session_id):
+    """Delete a never-activated session and its reusable configuration only."""
+    ensure_academic_access_tables(conn)
+    try:
+        session_id = int(session_id)
+    except (TypeError, ValueError) as exc:
+        raise AcademicLifecycleError("Invalid academic session") from exc
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT status FROM academic_sessions WHERE id = ? AND vendor_id = ?",
+        (session_id, vendor_id),
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise AcademicLifecycleError("Academic session not found", "SESSION_NOT_FOUND", 404)
+    if str(row[0]).upper() != "PLANNED":
+        raise AcademicLifecycleError(
+            "Only planned sessions that have never been activated can be deleted",
+            "SESSION_HISTORY_LOCKED", 409,
+        )
+
+    operational_checks = (
+        (
+            """SELECT COUNT(*) FROM student_enrollments
+               WHERE vendor_id = ? AND academic_session_id = ?""",
+            "students",
+            (vendor_id, session_id),
+        ),
+        (
+            """SELECT COUNT(*) FROM lectures l
+               WHERE l.vendor_id = ? AND (
+                 l.academic_session_id = ? OR EXISTS (
+                   SELECT 1 FROM classes c WHERE c.id = l.class_id
+                     AND c.vendor_id = l.vendor_id AND c.academic_session_id = ?
+                 )
+               )""",
+            "lectures",
+            (vendor_id, session_id, session_id),
+        ),
+        (
+            """SELECT COUNT(*) FROM attendance a
+               WHERE a.vendor_id = ? AND a.academic_session_id = ?""",
+            "attendance records",
+            (vendor_id, session_id),
+        ),
+    )
+    for query, label, params in operational_checks:
+        cursor.execute(query, params)
+        if int(cursor.fetchone()[0] or 0):
+            raise AcademicLifecycleError(
+                f"This planned session contains {label} and cannot be deleted",
+                "SESSION_IN_USE", 409,
+            )
+
+    cursor.execute("SELECT id FROM classes WHERE vendor_id = ? AND academic_session_id = ?", (vendor_id, session_id))
+    class_ids = [int(row[0]) for row in cursor.fetchall() or []]
+    for class_id in class_ids:
+        cursor.execute("DELETE FROM academic_calendar_events WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
+        cursor.execute("DELETE FROM academic_timetable_entries WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
+        cursor.execute("DELETE FROM faculty_academic_assignments WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
+    cursor.execute("DELETE FROM classes WHERE vendor_id = ? AND academic_session_id = ?", (vendor_id, session_id))
+    cursor.execute("DELETE FROM academic_faculty_scope_assignments WHERE vendor_id = ? AND academic_session_id = ?", (vendor_id, session_id))
+    cursor.execute("DELETE FROM academic_subjects WHERE vendor_id = ? AND academic_session_id = ?", (vendor_id, session_id))
+    cursor.execute("DELETE FROM academic_branch_admin_scopes WHERE vendor_id = ? AND academic_session_id = ?", (vendor_id, session_id))
+    cursor.execute("DELETE FROM academic_admin_scopes WHERE vendor_id = ? AND academic_session_id = ?", (vendor_id, session_id))
+    cursor.execute("DELETE FROM academic_institution_holidays WHERE vendor_id = ? AND academic_session_id = ?", (vendor_id, session_id))
+    cursor.execute("DELETE FROM academic_sessions WHERE id = ? AND vendor_id = ?", (session_id, vendor_id))
+    return {"classes": len(class_ids)}
+
+
 def _ensure_faculty_scope_classes(conn, vendor_id, username=None):
     """Create a usable no-division cohort when a faculty scope has none.
 
