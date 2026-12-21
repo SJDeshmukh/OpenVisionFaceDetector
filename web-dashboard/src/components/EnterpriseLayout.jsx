@@ -120,26 +120,29 @@ const overlayVariants = {
   exit:    { opacity: 0, transition: { duration: 0.18 } },
 };
 
-const octagonalMark = {
-  clipPath: 'polygon(30% 0, 70% 0, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0 70%, 0 30%)',
-};
-
 const ProductMark = ({ attendX = false, className = 'h-9 w-9' }) => {
   const id = useId().replace(/:/g, '');
   const maskId = `attendx-mask-${id}`;
   const gradientId = `attendx-gradient-${id}`;
+  const filterId = `attendx-contrast-${id}`;
   return (
-    <div className={`${className} shrink-0 bg-black p-[1.5px]`} style={octagonalMark} aria-hidden="true">
-      <div className="flex h-full w-full items-center justify-center bg-white" style={octagonalMark}>
+    <div className={`${className} flex shrink-0 items-center justify-center rounded-[10px] border border-violet-200 bg-white shadow-sm`} aria-hidden="true">
         {attendX ? (
-          <svg viewBox="0 0 484 536" className="h-[82%] w-[82%]" focusable="false">
+          <svg viewBox="0 0 484 536" className="h-[86%] w-[86%]" focusable="false">
             <defs>
               <linearGradient id={gradientId} x1="0" y1="0" x2="0.8" y2="1">
-                <stop offset="0" stopColor="#6d28d9" />
-                <stop offset="1" stopColor="#db2777" />
+                <stop offset="0" stopColor="#5b21b6" />
+                <stop offset="0.55" stopColor="#9333ea" />
+                <stop offset="1" stopColor="#e11d78" />
               </linearGradient>
-              <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width="484" height="536" style={{ maskType: 'luminance' }}>
-                <image href="/attendx-logo.png" x="0" y="0" width="484" height="536" />
+              <filter id={filterId} x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
+                <feColorMatrix type="luminanceToAlpha" />
+                <feComponentTransfer>
+                  <feFuncA type="linear" slope="5" intercept="-0.08" />
+                </feComponentTransfer>
+              </filter>
+              <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width="484" height="536" style={{ maskType: 'alpha' }}>
+                <image href="/attendx-logo.png" x="0" y="0" width="484" height="536" filter={`url(#${filterId})`} />
               </mask>
             </defs>
             <rect width="484" height="536" fill={`url(#${gradientId})`} mask={`url(#${maskId})`} />
@@ -147,7 +150,6 @@ const ProductMark = ({ attendX = false, className = 'h-9 w-9' }) => {
         ) : (
           <BrandLogo className="h-[82%] w-[82%]" alt="" />
         )}
-      </div>
     </div>
   );
 };
