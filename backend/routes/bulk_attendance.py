@@ -521,14 +521,33 @@ def list_lectures():
         q += " AND l.branch = ?";      params.append(branch)
     if g.user_role == "faculty":
         q += """ AND EXISTS (
-            SELECT 1 FROM faculty_academic_assignments a
-            JOIN classes cl ON cl.id = a.class_id AND cl.vendor_id = a.vendor_id
-            WHERE a.vendor_id = l.vendor_id AND LOWER(a.faculty_username) = LOWER(?)
-              AND LOWER(TRIM(COALESCE(cl.class_year, ''))) = LOWER(TRIM(COALESCE(l.class_year, '')))
-              AND LOWER(TRIM(COALESCE(cl.division, ''))) = LOWER(TRIM(COALESCE(l.division, '')))
-              AND LOWER(TRIM(COALESCE(cl.branch, ''))) = LOWER(TRIM(COALESCE(l.branch, '')))
-              AND LOWER(TRIM(a.subject_name)) = LOWER(TRIM(l.subject)))"""
-        params.append(g.username)
+            SELECT 1 FROM classes cl
+            WHERE cl.vendor_id = l.vendor_id
+              AND (
+                cl.id = l.class_id OR (
+                  LOWER(TRIM(COALESCE(cl.class_year, ''))) = LOWER(TRIM(COALESCE(l.class_year, '')))
+                  AND LOWER(TRIM(COALESCE(cl.division, ''))) = LOWER(TRIM(COALESCE(l.division, '')))
+                  AND LOWER(TRIM(COALESCE(cl.branch, ''))) = LOWER(TRIM(COALESCE(l.branch, '')))
+                )
+              )
+              AND (
+                EXISTS (
+                  SELECT 1 FROM faculty_academic_assignments a
+                  WHERE a.vendor_id = cl.vendor_id AND a.class_id = cl.id
+                    AND LOWER(a.faculty_username) = LOWER(?)
+                    AND LOWER(TRIM(a.subject_name)) = LOWER(TRIM(l.subject))
+                ) OR EXISTS (
+                  SELECT 1 FROM academic_faculty_scope_assignments a
+                  WHERE a.vendor_id = cl.vendor_id
+                    AND a.academic_session_id = cl.academic_session_id
+                    AND a.program_id = cl.program_id
+                    AND a.year_of_study = cl.year_of_study
+                    AND (a.semester IS NULL OR a.semester = cl.semester)
+                    AND LOWER(a.faculty_username) = LOWER(?)
+                    AND LOWER(TRIM(a.subject_name)) = LOWER(TRIM(l.subject))
+                )
+              ))"""
+        params.extend((g.username, g.username))
     q += " ORDER BY l.lecture_date DESC, l.start_time DESC, l.id DESC"
 
     c.execute(q, params)

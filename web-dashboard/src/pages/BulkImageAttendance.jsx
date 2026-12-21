@@ -16,6 +16,8 @@ const BulkImageAttendance = () => {
   const assignmentSourcesRef = useRef({});
   assignmentSourcesRef.current = assignmentSources;
   const [loading, setLoading] = useState(false);
+  const [isEndingSession, setIsEndingSession] = useState(false);
+  const batchEpochRef = useRef(0);
   const [marking, setMarking] = useState({});
   const [isMarkingAll, setIsMarkingAll] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -25,6 +27,7 @@ const BulkImageAttendance = () => {
     return saved ? JSON.parse(saved) : { class_year: '', division: '', branch: '' };
   });
   const [selectedSubject, setSelectedSubject] = useState('');
+  const [sessionError, setSessionError] = useState('');
   const [todaySchedule, setTodaySchedule] = useState([]);
   const [selectedScheduleKey, setSelectedScheduleKey] = useState('');
 
@@ -305,7 +308,15 @@ const BulkImageAttendance = () => {
       // If we already have a session active for this subject/class, keep it
       if (selectedLectureId) {
         const lec = lectures.find(l => String(l.id) === String(selectedLectureId));
-        if (lec && lec.subject === selectedSubject) return;
+        const sameLectureScope = lec
+          && lec.subject === selectedSubject
+          && String(lec.class_year || '') === String(selectedClass.class_year || '')
+          && String(lec.division || '') === String(selectedClass.division || '')
+          && String(lec.branch || '') === String(selectedClass.branch || '');
+        if (sameLectureScope) {
+          setSessionError('');
+          return;
+        }
       }
 
       const today = new Date().toLocaleDateString('en-CA');
@@ -325,6 +336,7 @@ const BulkImageAttendance = () => {
       if (match) {
         setSelectedLectureId(String(match.id));
         localStorage.setItem('active_lecture_id', String(match.id));
+        setSessionError('');
       } else {
         const mapped = classes.find(c => c.class_year === selectedClass.class_year && c.division === selectedClass.division && c.branch === selectedClass.branch)?.mapped_subjects || [];
         const matchRow = mapped.find(m => m.subject === selectedSubject);
@@ -346,8 +358,10 @@ const BulkImageAttendance = () => {
           const newId = String(res.data?.lecture_id || '');
           setSelectedLectureId(newId);
           localStorage.setItem('active_lecture_id', newId);
+          setSessionError('');
         } catch (e) {
           console.error("Failed to implicitly create lecture", e);
+          setSessionError(e.response?.data?.error || 'Could not prepare the selected lecture for attendance.');
         }
       }
     };
@@ -426,9 +440,12 @@ const BulkImageAttendance = () => {
     return id;
   };
 
-  const fetchBatchStatus = async (id) => {
+  const fetchBatchStatus = async (id, expectedEpoch = batchEpochRef.current) => {
     const params = new URLSearchParams({ batch_id: id, exclude_images: '1' });
     const res = await axios.get(`${API_URL}/class-batch/status?${params.toString()}`);
+    if (expectedEpoch !== batchEpochRef.current) {
+      return { isPending: false, items: [], doneCount: 0, stale: true };
+    }
     const rawItems = res.data?.items || [];
 
     // Compute everything BEFORE setting any React state
@@ -538,6 +555,7 @@ const BulkImageAttendance = () => {
       return;
     }
 
+    const operationEpoch = batchEpochRef.current;
     setLoading(true);
     try {
       // Client-side AI path disabled for now; always use server path
@@ -607,8 +625,8 @@ const BulkImageAttendance = () => {
       }
 
       // Proactively refresh state once for immediate UI update; periodic poll continues
-      if (id) {
-        await fetchBatchStatus(id);
+      if (id && operationEpoch === batchEpochRef.current) {
+        await fetchBatchStatus(id, operationEpoch);
       }
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Detection failed');
@@ -692,6 +710,50 @@ const BulkImageAttendance = () => {
 
   const saveMappings = async () => {
     await commitBatchAssignments({ silent: false });
+  };
+
+  const endImageSession = async () => {
+    const id = batchLsKey ? localStorage.getItem(batchLsKey) : batchId;
+    if (!(await confirmDialog(
+      'This clears the current uploaded images and detection results. Your selected class, subject and lecture will remain ready for the next upload.',
+      { title: 'End image session?', confirmLabel: 'End session', tone: 'danger' },
+    ))) return;
+
+    setIsEndingSession(true);
+    try {
+      if (id) {
+        try {
+          await axios.post(`${API_URL}/class-batch/clear`, { batch_id: id });
+        } catch (error) {
+          // A missing batch is already ended. Other failures must be visible so
+          // the browser does not falsely claim that server data was cleared.
+          if (error?.response?.status !== 404) {
+            alert(error.response?.data?.error || 'Could not end this session. Please try again.');
+            return;
+          }
+        }
+      }
+
+      // Invalidate any status request that was already in flight before the
+      // server cleared the batch, then reset only image-session state.
+      batchEpochRef.current += 1;
+      if (batchLsKey) localStorage.removeItem(batchLsKey);
+      overridesRef.current.clear();
+      setBatchId('');
+      setBatchItems([]);
+      setFaces([]);
+      setAssign({});
+      setAssignmentSources({});
+      setPendingFiles([]);
+      setFrameViews({});
+      setFaceViews({});
+      setRegenerating({});
+      setMarking({});
+      setShowWebcam(false);
+      setZoomLevel(1);
+    } finally {
+      setIsEndingSession(false);
+    }
   };
 
 
@@ -863,6 +925,8 @@ const BulkImageAttendance = () => {
 
   // True while any batch item is still being processed — blocks new uploads
   const isProcessing = batchItems.some(i => i.status === 'processing' || i.status === 'pending');
+  const canUpload = Boolean(scopeSelected && selectedLectureId && !isProcessing && !loading && !isEndingSession);
+  const hasActiveImageSession = Boolean(batchId || batchItems.length > 0 || pendingFiles.length > 0);
 
   return (
     <div className="space-y-6">
@@ -881,6 +945,7 @@ const BulkImageAttendance = () => {
               setSelectedClass(newClass);
               localStorage.setItem('lastClassFilter', JSON.stringify(newClass));
               setSelectedSubject(''); // reset subject on class change
+              setSessionError('');
               setSelectedScheduleKey('');
               setSelectedLectureId('');
             }}
@@ -903,6 +968,7 @@ const BulkImageAttendance = () => {
                 const scheduled = todaySchedule.find(item => `${item.source}:${item.id}` === key);
                 setSelectedScheduleKey(key);
                 setSelectedSubject(scheduled?.subject_name || '');
+                setSessionError('');
                 setSelectedLectureId('');
                 localStorage.removeItem('active_lecture_id');
               }}
@@ -928,7 +994,7 @@ const BulkImageAttendance = () => {
             return (
               <select
                 value={selectedSubject}
-                onChange={e => setSelectedSubject(e.target.value)}
+                onChange={e => { setSelectedSubject(e.target.value); setSessionError(''); }}
                 disabled={todaySchedule.length > 0}
                 className="p-2 border border-slate-200 rounded-lg bg-white"
               >
@@ -952,24 +1018,37 @@ const BulkImageAttendance = () => {
             <span className="text-sm font-semibold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-200 ml-auto">
               {presentCount} / {lectureRoster.length || availablePeople.length} present (Roster Synced)
             </span>
+          ) : selectedSubject && !sessionError ? (
+            <span className="inline-flex items-center gap-2 text-sm font-medium text-blue-700 bg-blue-50 px-3 py-1.5 rounded-full border border-blue-200 ml-auto">
+              <Loader2 size={14} className="animate-spin" /> Preparing attendance session…
+            </span>
           ) : (
             <span className="text-sm font-medium text-orange-600 bg-orange-50 px-3 py-1.5 rounded-full border border-orange-200 ml-auto">Select Subject to sync Roster</span>
           )}
         </div>
       </div>
 
+      {sessionError && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          {sessionError}
+        </div>
+      )}
+
 
 
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
         <div className="flex flex-wrap items-center gap-3">
-          <label className={`inline-flex items-center gap-2 px-4 py-2 ${(!scopeSelected || !selectedLectureId || isProcessing) ? 'bg-slate-200 text-slate-500 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer'} rounded-lg transition-colors`}>
+          <label
+            title={!scopeSelected ? 'Select a class first' : !selectedLectureId ? 'Waiting for the attendance session and roster' : isProcessing ? 'Wait for the current images to finish processing' : 'Upload attendance images'}
+            className={`inline-flex items-center gap-2 px-4 py-2 ${!canUpload ? 'bg-slate-200 text-slate-500 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer'} rounded-lg transition-colors`}
+          >
             <><Upload size={18} /><span>Upload Images</span></>
             <input
               type="file"
               accept="image/*"
               multiple
               className="hidden"
-              disabled={loading || !scopeSelected || !selectedLectureId || isProcessing}
+              disabled={!canUpload}
               onChange={(e) => {
                 if (e.target.files?.length > 0) addFilesToPending(e.target.files);
                 e.target.value = '';
@@ -1005,9 +1084,9 @@ const BulkImageAttendance = () => {
             )}
           </div>
           <button
-            onClick={() => { if (scopeSelected) setShowWebcam(true); }}
-            disabled={!scopeSelected}
-            className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 inline-flex items-center gap-2"
+            onClick={() => { if (canUpload) setShowWebcam(true); }}
+            disabled={!canUpload}
+            className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50 inline-flex items-center gap-2"
             title="Live Capture"
           >
             <Camera size={16} /> Live
@@ -1032,37 +1111,12 @@ const BulkImageAttendance = () => {
             )}
           </button>
           <button
-            onClick={async () => {
-              const id = batchLsKey ? localStorage.getItem(batchLsKey) : batchId;
-              if (!(await confirmDialog(
-                'This will end the current session and clear its captured data.',
-                { title: 'Start a fresh session?', confirmLabel: 'End session', tone: 'danger' },
-              ))) return;
-              try {
-                if (id) await axios.post(`${API_URL}/class-batch/clear`, { batch_id: id });
-              } catch (_) {}
-              // Clear persisted keys
-              if (batchLsKey) localStorage.removeItem(batchLsKey);
-              localStorage.removeItem('active_lecture_id');
-              localStorage.removeItem('lastClassFilter');
-              // Reset all local state
-              setBatchId('');
-              setSelectedLectureId('');
-              setBatchItems([]);
-              setFaces([]);
-              setAssign({});
-              setAssignmentSources({});
-              setPendingFiles([]);
-              setFrameViews({});
-              setFaceViews({});
-              setRegenerating({});
-              const emptyClass = { class_year: '', division: '', branch: '' };
-              setSelectedClass(emptyClass);
-              setSelectedSubject('');
-            }}
-            className="px-3 py-2 rounded-lg bg-red-50 text-red-600 border border-red-200 hover:bg-red-100"
+            onClick={endImageSession}
+            disabled={!hasActiveImageSession || isEndingSession || loading || isMarkingAll}
+            className="px-3 py-2 rounded-lg bg-red-50 text-red-600 border border-red-200 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50 inline-flex items-center gap-2"
           >
-            End Session
+            {isEndingSession && <Loader2 size={15} className="animate-spin" />}
+            {isEndingSession ? 'Ending…' : 'End Session'}
           </button>
           {/* Client-Side AI option disabled for now */}
         </div>
