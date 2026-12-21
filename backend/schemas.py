@@ -1,6 +1,25 @@
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, root_validator, validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
+
+MAX_ATTENDANCE_RANGE_DAYS = 31
+
+
+def _validate_attendance_date_range(values):
+    start_value = values.get('start_date')
+    end_value = values.get('end_date')
+    if not start_value or not end_value:
+        return values
+
+    start_date = datetime.strptime(start_value, '%Y-%m-%d').date()
+    end_date = datetime.strptime(end_value, '%Y-%m-%d').date()
+    if end_date < start_date:
+        raise ValueError('end_date cannot be before start_date')
+    if (end_date - start_date).days + 1 > MAX_ATTENDANCE_RANGE_DAYS:
+        raise ValueError(
+            f'attendance date range cannot exceed {MAX_ATTENDANCE_RANGE_DAYS} days'
+        )
+    return values
 
 class AttendanceFilterSchema(BaseModel):
     start_date: Optional[str] = None
@@ -24,6 +43,10 @@ class AttendanceFilterSchema(BaseModel):
             return datetime.strptime(normalized, '%Y-%m-%d').date().isoformat()
         except (TypeError, ValueError):
             raise ValueError('attendance dates must use YYYY-MM-DD')
+
+    @root_validator(skip_on_failure=True)
+    def validate_attendance_date_range(cls, values):
+        return _validate_attendance_date_range(values)
 
     @validator('person_type')
     def validate_person_type(cls, value):
@@ -171,6 +194,20 @@ class PayrollReportRequest(BaseModel):
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     person_type: Optional[str] = None
+
+    @validator('start_date', 'end_date')
+    def validate_report_date(cls, value):
+        if value in (None, ''):
+            return None
+        normalized = str(value).strip()
+        try:
+            return datetime.strptime(normalized, '%Y-%m-%d').date().isoformat()
+        except (TypeError, ValueError):
+            raise ValueError('report dates must use YYYY-MM-DD')
+
+    @root_validator(skip_on_failure=True)
+    def validate_report_date_range(cls, values):
+        return _validate_attendance_date_range(values)
 
     @validator('person_type')
     def validate_person_type(cls, value):

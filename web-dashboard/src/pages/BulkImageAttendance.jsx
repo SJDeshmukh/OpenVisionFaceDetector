@@ -288,7 +288,6 @@ const BulkImageAttendance = () => {
           setSelectedSubject(allowed.length === 0 && assignedSubjects.length === 1
             ? assignedSubjects[0].subject
             : '');
-          setSelectedLectureId('');
         }
       })
       .catch(() => {
@@ -366,7 +365,7 @@ const BulkImageAttendance = () => {
       }
     };
     manageLectureAssoc();
-  }, [selectedClass, selectedSubject, selectedSchedule, lectures]); // Add lectures to deps so we can find a match when list loads
+  }, [selectedClass, selectedSubject, selectedSchedule, lectures]); // Re-evaluate when the server lecture list is refreshed.
 
   // Fetch roster whenever selected lecture changes
   useEffect(() => {
@@ -751,6 +750,11 @@ const BulkImageAttendance = () => {
       setMarking({});
       setShowWebcam(false);
       setZoomLevel(1);
+
+      // Refreshing lectures also re-runs the implicit lecture association. This
+      // repairs an already-missing lecture ID immediately, without requiring a
+      // browser refresh, while retaining the selected academic filters.
+      if (!selectedLectureId) await fetchLectures();
     } finally {
       setIsEndingSession(false);
     }
@@ -925,7 +929,7 @@ const BulkImageAttendance = () => {
 
   // True while any batch item is still being processed — blocks new uploads
   const isProcessing = batchItems.some(i => i.status === 'processing' || i.status === 'pending');
-  const canUpload = Boolean(scopeSelected && selectedLectureId && !isProcessing && !loading && !isEndingSession);
+  const canUpload = Boolean(scopeSelected && selectedSubject && selectedLectureId && !isProcessing && !loading && !isEndingSession);
   const hasActiveImageSession = Boolean(batchId || batchItems.length > 0 || pendingFiles.length > 0);
 
   return (

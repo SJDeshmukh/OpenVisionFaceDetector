@@ -34,6 +34,16 @@ const previousDateString = (dateString) => {
   return previous.toISOString().slice(0, 10);
 };
 
+const MAX_ATTENDANCE_RANGE_DAYS = 31;
+
+const shiftDateString = (dateString, days) => {
+  const [year, month, day] = String(dateString).split('-').map(Number);
+  if (![year, month, day].every(Number.isFinite)) return '';
+  const shifted = new Date(Date.UTC(year, month - 1, day));
+  shifted.setUTCDate(shifted.getUTCDate() + days);
+  return shifted.toISOString().slice(0, 10);
+};
+
 const currentShiftOperationalDate = (schedules = [], now = new Date()) => {
   let shiftTimezoneDate = '';
   for (const schedule of schedules) {
@@ -73,6 +83,7 @@ const Attendance = () => {
   const [expandedRow, setExpandedRow] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [paginationWarning, setPaginationWarning] = useState(null);
+  const [dateRangeNotice, setDateRangeNotice] = useState('');
   const lastRequestIdRef = useRef(0);
   const parseDate = (timestamp) => {
     if (!timestamp) return new Date();
@@ -291,6 +302,38 @@ const Attendance = () => {
 
   const handleSearch = () => {
     fetchLogs(false, true);
+  };
+
+  const updateStartDate = (startDate) => {
+    if (!startDate) {
+      setDateRangeNotice('');
+      setFilters({ ...filters, startDate });
+      return;
+    }
+    const maximumEndDate = shiftDateString(startDate, MAX_ATTENDANCE_RANGE_DAYS - 1);
+    let endDate = filters.endDate;
+    if (!endDate || endDate < startDate) endDate = startDate;
+    if (endDate > maximumEndDate) endDate = maximumEndDate;
+    setDateRangeNotice(endDate !== filters.endDate
+      ? `Date ranges are limited to ${MAX_ATTENDANCE_RANGE_DAYS} days. The end date was adjusted automatically.`
+      : '');
+    setFilters({ ...filters, startDate, endDate });
+  };
+
+  const updateEndDate = (endDate) => {
+    if (!endDate) {
+      setDateRangeNotice('');
+      setFilters({ ...filters, endDate });
+      return;
+    }
+    let startDate = filters.startDate;
+    const minimumStartDate = shiftDateString(endDate, -(MAX_ATTENDANCE_RANGE_DAYS - 1));
+    if (!startDate || startDate > endDate) startDate = endDate;
+    if (startDate < minimumStartDate) startDate = minimumStartDate;
+    setDateRangeNotice(startDate !== filters.startDate
+      ? `Date ranges are limited to ${MAX_ATTENDANCE_RANGE_DAYS} days. The start date was adjusted automatically.`
+      : '');
+    setFilters({ ...filters, startDate, endDate });
   };
 
   const handleExport = () => {
@@ -632,6 +675,12 @@ const Attendance = () => {
         </div>
       )}
 
+      {dateRangeNotice && (
+        <div className="bg-blue-50 border border-blue-200 text-blue-800 px-4 py-3 rounded-lg" role="status">
+          {dateRangeNotice}
+        </div>
+      )}
+
       {checkoutMessage && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-emerald-800" role="status">
           {checkoutMessage}
@@ -643,8 +692,10 @@ const Attendance = () => {
         <div className="w-full md:w-auto">
           <input
             type="date"
+            aria-label="Attendance start date"
+            title={`Start date (maximum range: ${MAX_ATTENDANCE_RANGE_DAYS} days)`}
             value={filters.startDate}
-            onChange={(e) => setFilters({ ...filters, startDate: e.target.value })}
+            onChange={(e) => updateStartDate(e.target.value)}
             className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-600 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20"
           />
         </div>
@@ -652,8 +703,12 @@ const Attendance = () => {
         <div className="w-full md:w-auto">
           <input
             type="date"
+            aria-label="Attendance end date"
+            title={`End date (maximum range: ${MAX_ATTENDANCE_RANGE_DAYS} days)`}
+            min={filters.startDate || undefined}
+            max={filters.startDate ? shiftDateString(filters.startDate, MAX_ATTENDANCE_RANGE_DAYS - 1) : undefined}
             value={filters.endDate}
-            onChange={(e) => setFilters({ ...filters, endDate: e.target.value })}
+            onChange={(e) => updateEndDate(e.target.value)}
             className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-600 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20"
           />
         </div>
