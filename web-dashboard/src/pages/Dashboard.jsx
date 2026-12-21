@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import {
   Users,
   UserCheck,
@@ -335,7 +336,7 @@ const Dashboard = () => {
               </p>
             </div>
           </div>
-          <button 
+          <button
             onClick={() => navigate('/leave-management?tab=tracking')}
             className="flex items-center gap-2 px-6 py-2.5 bg-amber-600 text-white rounded-lg font-bold hover:bg-amber-700 transition-all shadow-md shadow-amber-100 whitespace-nowrap"
           >
@@ -431,7 +432,7 @@ const Dashboard = () => {
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2 self-start sm:self-auto">
                     <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
                       <span>Dashboard view</span>
-                      <select
+                      <SearchableSelect
                         value={shiftSelection}
                         onChange={(event) => setShiftSelection(event.target.value)}
                         className="min-w-52 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
@@ -443,7 +444,7 @@ const Dashboard = () => {
                         {shiftSummary.map((shift) => (
                           <option key={shiftKey(shift)} value={shiftKey(shift)}>{shift.name}</option>
                         ))}
-                      </select>
+                      </SearchableSelect>
                     </label>
                     <span className="text-xs font-semibold text-slate-500 bg-slate-100 rounded-full px-3 py-1">
                       {shiftSummary.length} shifts

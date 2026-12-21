@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
@@ -158,14 +159,14 @@ const JobsDashboard = () => {
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-bold text-slate-800">Heatmap</h2>
           <div className="flex items-center gap-2">
-            <select className="border border-slate-200 rounded px-2 py-1 text-sm" value={metricType} onChange={e => setMetricType(e.target.value)}>
+            <SearchableSelect className="border border-slate-200 rounded px-2 py-1 text-sm" value={metricType} onChange={e => setMetricType(e.target.value)}>
               <option value="latency">Latency p95</option>
               <option value="failure">Failure Rate</option>
-            </select>
-            <select className="border border-slate-200 rounded px-2 py-1 text-sm" value={bucket} onChange={e => setBucket(e.target.value)}>
+            </SearchableSelect>
+            <SearchableSelect className="border border-slate-200 rounded px-2 py-1 text-sm" value={bucket} onChange={e => setBucket(e.target.value)}>
               <option value="minute">Minute</option>
               <option value="hour">Hour</option>
-            </select>
+            </SearchableSelect>
             <input type="number" className="border border-slate-200 rounded px-2 py-1 text-sm w-24" value={windowMinutes} onChange={e => setWindowMinutes(Number(e.target.value || 60))}/>
           </div>
         </div>
@@ -188,7 +189,7 @@ const JobsDashboard = () => {
                     <td className="px-3 py-2 text-xs font-mono">{q}</td>
                     {arr.map(point => {
                       const val = metricType === 'latency' ? point.p95 : point.fail_rate;
-                      const intensity = Math.min(1, metricType === 'latency' ? (val / 5.0) : val); 
+                      const intensity = Math.min(1, metricType === 'latency' ? (val / 5.0) : val);
                       const color = metricType === 'latency'
                         ? `rgba(99,102,241,${intensity})`
                         : `rgba(239,68,68,${intensity})`;

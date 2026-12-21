@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { Fragment, useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
@@ -430,7 +431,7 @@ const Attendance = () => {
     const key = log.person_id
       ? `id:${log.person_id}-${logDate}-${shiftName}`
       : `name:${log.vendor_id || 'unknown'}:${log.name}-${logDate}-${shiftName}`;
-      
+
     if (!acc[key]) {
       acc[key] = {
         key,
@@ -609,7 +610,7 @@ const Attendance = () => {
         </div>
         <div className="flex space-x-3">
           {schoolFlow && !isRegularUser && (
-            <select
+            <SearchableSelect
               value={personType}
               onChange={(event) => setPersonType(event.target.value)}
               className="px-3 py-2 bg-white border border-slate-200 rounded-lg text-slate-700 font-medium"
@@ -617,7 +618,7 @@ const Attendance = () => {
             >
               <option value="student">{terminology.person} Attendance</option>
               <option value="faculty">{terminology.staff} Attendance</option>
-            </select>
+            </SearchableSelect>
           )}
           <div className="relative">
             <button
@@ -716,7 +717,7 @@ const Attendance = () => {
         {!isRegularUser && (
           <>
             <div className="w-full md:w-52">
-              <select
+              <SearchableSelect
                 value={filters.deviceName || ''}
                 onChange={(e) => setFilters({ ...filters, deviceName: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-600 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20"
@@ -725,11 +726,11 @@ const Attendance = () => {
                 {deviceOptions.map(opt => (
                   <option key={opt} value={opt}>{opt}</option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
 
             <div className="w-full md:w-44">
-              <select
+              <SearchableSelect
                 value={filters.sourceType || ''}
                 onChange={(e) => setFilters({ ...filters, sourceType: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-600 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20"
@@ -737,12 +738,12 @@ const Attendance = () => {
                 <option value="">All Sources</option>
                 <option value="bulk">Institution Attendance</option>
                 <option value="hostel">Hostel Attendance</option>
-              </select>
+              </SearchableSelect>
             </div>
 
             {Object.entries(filterOptions.dynamic_filters || {}).map(([key, cfg]) => (
               <div key={key} className="w-full md:w-44">
-                <select
+                <SearchableSelect
                   value={filters[key] || ''}
                   onChange={(e) => setFilters({ ...filters, [key]: e.target.value })}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-600 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20"
@@ -751,7 +752,7 @@ const Attendance = () => {
                   {(cfg?.options || []).map(opt => (
                     <option key={opt} value={opt}>{cfg?.option_labels?.[opt] || opt}</option>
                   ))}
-                </select>
+                </SearchableSelect>
               </div>
             ))}
           </>

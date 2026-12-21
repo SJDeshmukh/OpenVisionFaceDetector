@@ -18,6 +18,7 @@ import BulkImageAttendance from './pages/BulkImageAttendance';
 import FacultyDashboard from './pages/FacultyDashboard';
 import FacultyStudents from './pages/FacultyStudents';
 import AcademicAttendance from './pages/AcademicAttendance';
+import AcademicReports from './pages/AcademicReports';
 import BranchStudents from './pages/BranchStudents';
 import Classes from './pages/Classes';
 import AcademicManagement from './pages/AcademicManagement';
@@ -251,6 +252,7 @@ function App() {
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'faculty', 'branch_admin']} />}>
                 <Route path="/academic-attendance" element={<FeatureRoute anyOf={['bulk_image_attendance', 'classes', 'lecture_wise_reports']}><AcademicAttendance /></FeatureRoute>} />
+                <Route path="/academic-reports" element={<FeatureRoute anyOf={['bulk_image_attendance', 'classes', 'lecture_wise_reports']}><AcademicReports /></FeatureRoute>} />
               </Route>
               {/* Admin/Rector/HOD/Faculty Routes */}
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'rector', 'hod', 'user', 'student', 'staff']} />}>

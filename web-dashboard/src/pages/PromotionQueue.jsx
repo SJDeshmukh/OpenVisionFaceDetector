@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { CheckCircle2, ChevronDown, ChevronUp, GraduationCap, Save, Send, XCircle } from 'lucide-react';
@@ -147,16 +148,16 @@ export default function PromotionQueue() {
       <div className="mb-4 flex items-center gap-2"><GraduationCap size={20} className="text-indigo-600"/><h2 className="font-bold text-slate-800">Prepare a promotion queue</h2></div>
       <div className="grid gap-3 md:grid-cols-[1fr_1fr_auto]">
         <label className="text-xs font-medium text-slate-600">Source class
-          <select required className={input} value={form.source_class_id} onChange={event => setForm({ source_class_id: event.target.value, target_session_id: '' })}>
+          <SearchableSelect required className={input} value={form.source_class_id} onChange={event => setForm({ source_class_id: event.target.value, target_session_id: '' })}>
             <option value="">Select year, branch and division</option>
             {options.classes.map(item => <option key={item.id} value={item.id} disabled={!item.active_student_count || item.has_open_queue}>{item.session_code} · {item.program_code} · Year {item.year_of_study} · {item.label || item.division} · {item.active_student_count || 0} students{item.has_open_queue ? ' · queue already open' : ''}</option>)}
-          </select>
+          </SearchableSelect>
         </label>
         <label className="text-xs font-medium text-slate-600">Target academic session
-          <select required disabled={!selectedClass} className={input} value={form.target_session_id} onChange={event => setForm(current => ({ ...current, target_session_id: event.target.value }))}>
+          <SearchableSelect required disabled={!selectedClass} className={input} value={form.target_session_id} onChange={event => setForm(current => ({ ...current, target_session_id: event.target.value }))}>
             <option value="">Select the next session</option>
             {targetSessions.map(session => <option key={session.id} value={session.id}>{session.code} · {session.status}</option>)}
-          </select>
+          </SearchableSelect>
         </label>
         <button disabled={busy || !selectedClass || !form.target_session_id || !selectedClass.active_student_count || selectedClass.has_open_queue} className="mt-5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Create draft queue</button>
       </div>
@@ -171,7 +172,7 @@ export default function PromotionQueue() {
         <div className="rounded-xl border bg-white p-4"><p className="text-xs font-medium text-slate-500">Waiting for approval</p><strong className="mt-1 block text-2xl text-blue-600">{queueCounts.SUBMITTED || 0}</strong></div>
         <div className="rounded-xl border bg-white p-4"><p className="text-xs font-medium text-slate-500">Applied</p><strong className="mt-1 block text-2xl text-emerald-600">{queueCounts.APPLIED || 0}</strong></div>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-bold text-slate-800">Promotion queues</h2><select aria-label="Filter promotion queues by status" className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="ALL">All statuses</option><option value="DRAFT">Draft</option><option value="SUBMITTED">Waiting for approval</option><option value="APPLIED">Applied</option><option value="CANCELLED">Cancelled / rejected</option></select></div>
+      <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-bold text-slate-800">Promotion queues</h2><SearchableSelect aria-label="Filter promotion queues by status" className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="ALL">All statuses</option><option value="DRAFT">Draft</option><option value="SUBMITTED">Waiting for approval</option><option value="APPLIED">Applied</option><option value="CANCELLED">Cancelled / rejected</option></SearchableSelect></div>
       {batches.length === 0 && <div className="rounded-xl border bg-white p-6 text-sm text-slate-500">No promotion queues have been created.</div>}
       {batches.length > 0 && visibleBatches.length === 0 && <div className="rounded-xl border bg-white p-6 text-sm text-slate-500">No queues match this status filter.</div>}
       {visibleBatches.map(batch => {

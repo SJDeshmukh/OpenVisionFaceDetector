@@ -1,16 +1,17 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
 import { getBusinessTerminology } from '../lib/businessTerminology';
 import { useSocket } from '../context/SocketContext';
-import { 
-  Video, 
-  User, 
-  Clock, 
-  MapPin, 
-  Activity, 
-  Wifi, 
+import {
+  Video,
+  User,
+  Clock,
+  MapPin,
+  Activity,
+  Wifi,
   WifiOff,
   Maximize2
 } from 'lucide-react';
@@ -224,8 +225,8 @@ useEffect(() => {
       }
     };
     socket.on('attendance_updated', handleAttendanceUpdated);
-    return () => { 
-      socket.off('attendance_updated', handleAttendanceUpdated); 
+    return () => {
+      socket.off('attendance_updated', handleAttendanceUpdated);
     };
   }, [user, socket, selectedDeviceId]);
 
@@ -237,7 +238,7 @@ useEffect(() => {
 
   return (
     <div className="h-[calc(100vh-9rem)] flex flex-col lg:flex-row gap-6 overflow-hidden">
-      
+
       {/* Left Column: Live Feed */}
       <div className="flex-1 flex flex-col gap-6 min-h-0">
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex-1 flex flex-col min-h-0">
@@ -250,7 +251,7 @@ useEffect(() => {
               <p className="text-slate-500 text-sm">Real-time surveillance stream</p>
             </div>
             <div className="flex items-center gap-3">
-              <select
+              <SearchableSelect
                 value={selectedDeviceId}
                 onChange={(e) => setSelectedDeviceId(e.target.value)}
                 className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-sm text-slate-700"
@@ -260,7 +261,7 @@ useEffect(() => {
                 ) : devices.map(d => (
                   <option key={d.device_id} value={d.device_id}>{d.device_name || d.device_id}</option>
                 ))}
-              </select>
+              </SearchableSelect>
               <button
                 onClick={() => (isPublishing ? stopPublishing() : startPublishing())}
                 className={`px-3 py-1.5 rounded-lg text-sm font-medium border ${isPublishing ? 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}
@@ -283,13 +284,13 @@ useEffect(() => {
                  <p>Waiting for camera connection...</p>
                </div>
              )}
-             
+
              {/* Overlay Info */}
              <div className="absolute top-4 left-4 bg-black/50 backdrop-blur-md text-white px-3 py-1.5 rounded-lg text-sm font-mono flex items-center gap-2">
                <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse"></div>
                LIVE
              </div>
-             
+
              <div className="absolute top-4 right-4 bg-black/50 backdrop-blur-md text-white px-3 py-1.5 rounded-lg text-sm font-mono">
                {currentTime.toLocaleTimeString()}
              </div>
@@ -319,8 +320,8 @@ useEffect(() => {
                 <div key={idx} className="flex items-start gap-3 p-3 rounded-xl hover:bg-slate-50 transition-colors border border-transparent hover:border-slate-100 animate-in fade-in slide-in-from-right-4 duration-300 fill-mode-backwards" style={{animationDelay: `${idx * 50}ms`}}>
                   <div className="relative">
                     {log.captured_image ? (
-                      <img 
-                        src={log.captured_image.startsWith('data:') ? log.captured_image : `data:image/jpeg;base64,${log.captured_image}`} 
+                      <img
+                        src={log.captured_image.startsWith('data:') ? log.captured_image : `data:image/jpeg;base64,${log.captured_image}`}
                         className="w-12 h-12 rounded-full object-cover border-2 border-white shadow-sm"
                         alt={log.name}
                       />
@@ -333,14 +334,14 @@ useEffect(() => {
                       {log.status === 'CHECK_IN' ? <div className="w-2 h-2 bg-white rounded-full"></div> : <div className="w-2 h-2 bg-white/50 rounded-full"></div>}
                     </div>
                   </div>
-                  
+
                   <div className="flex-1 min-w-0">
                     <div className="flex justify-between items-start">
                       <h3 className="font-semibold text-slate-800 truncate">{log.name}</h3>
                       <span className="text-xs text-slate-400 font-mono">{new Date(log.timestamp.replace(' ', 'T')).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'})}</span>
                     </div>
                     <p className="text-xs text-slate-500 mb-1.5">{log.department || terminology.person}</p>
-                    
+
                     <div className="flex flex-wrap gap-2">
                       <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${getStatusColor(log.status, log.is_late)}`}>
                         {log.status === 'CHECK_IN' ? (log.is_late ? 'Late Entry' : 'On Time') : 'Check Out'}

@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { CalendarDays, GraduationCap, Plus, ShieldCheck, Trash2 } from 'lucide-react';
@@ -228,8 +229,8 @@ export default function InstitutionAccess({ section = 'overview' }) {
             const maximumYears = Math.max(1, ...config.programs.filter(p => p.is_active).map(p => Number(p.duration_years || 1)));
             const years = Array.from({ length: maximumYears }, (_, i) => i + 1);
             return <div key={index} className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-[1fr_120px_auto]">
-              <select required className={input} value={scope.academic_session_id} onChange={e => setScope(index, 'academic_session_id', e.target.value)}><option value="">Session</option>{config.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select>
-              <select required className={input} value={scope.year_of_study} onChange={e => setScope(index, 'year_of_study', e.target.value)}><option value="">Year</option>{years.map(y => <option key={y} value={y}>Year {y}</option>)}</select>
+              <SearchableSelect required className={input} value={scope.academic_session_id} onChange={e => setScope(index, 'academic_session_id', e.target.value)}><option value="">Session</option>{config.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</SearchableSelect>
+              <SearchableSelect required className={input} value={scope.year_of_study} onChange={e => setScope(index, 'year_of_study', e.target.value)}><option value="">Year</option>{years.map(y => <option key={y} value={y}>Year {y}</option>)}</SearchableSelect>
               {yearAdmin.scopes.length > 1 && <button type="button" aria-label="Remove scope" onClick={() => setYearAdmin(v => ({ ...v, scopes: v.scopes.filter((_, i) => i !== index) }))} className="mt-1 text-red-500"><Trash2 size={18}/></button>}
             </div>;
           })}
@@ -244,8 +245,8 @@ export default function InstitutionAccess({ section = 'overview' }) {
           {!editingBranchUsername && <label className="text-xs font-medium text-slate-600">Temporary password<input required minLength={8} maxLength={128} type="password" className={input} value={branchAdmin.password} onChange={e => setBranchAdmin(v => ({ ...v, password: e.target.value }))}/></label>}
         </div>
         <div className="mt-4 space-y-3">{branchAdmin.scopes.map((scope, index) => <div key={index} className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-[1fr_1fr_auto]">
-          <select required className={input} value={scope.academic_session_id} onChange={e => setBranchScope(index, 'academic_session_id', e.target.value)}><option value="">Session</option>{config.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select>
-          <select required className={input} value={scope.program_id} onChange={e => setBranchScope(index, 'program_id', e.target.value)}><option value="">Branch / program</option>{config.programs.filter(p => p.is_active).map(p => <option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</select>
+          <SearchableSelect required className={input} value={scope.academic_session_id} onChange={e => setBranchScope(index, 'academic_session_id', e.target.value)}><option value="">Session</option>{config.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</SearchableSelect>
+          <SearchableSelect required className={input} value={scope.program_id} onChange={e => setBranchScope(index, 'program_id', e.target.value)}><option value="">Branch / program</option>{config.programs.filter(p => p.is_active).map(p => <option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</SearchableSelect>
           {branchAdmin.scopes.length > 1 && <button type="button" onClick={() => setBranchAdmin(v => ({ ...v, scopes: v.scopes.filter((_, i) => i !== index) }))} className="mt-1 text-red-500"><Trash2 size={18}/></button>}
         </div>)}</div>
         <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => setBranchAdmin(v => ({ ...v, scopes: [...v.scopes, { ...emptyBranchScope }] }))} className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm"><Plus size={15}/>Add branch</button><button disabled={busy} className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white">{editingBranchUsername ? 'Save scopes' : 'Create Branch Admin'}</button>{editingBranchUsername && <button type="button" onClick={() => { setEditingBranchUsername(''); setBranchAdmin({ username: '', password: '', scopes: [{ ...emptyBranchScope }] }); }} className="rounded-lg border px-4 py-2 text-sm">Cancel</button>}</div>
@@ -267,7 +268,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
       <div className="mb-4 flex items-center gap-2"><CalendarDays className="text-red-600" size={20}/><h2 className="font-bold text-slate-800">Add college-wide holiday</h2></div>
       <p className="mb-3 text-xs text-slate-500">A holiday configured here overrides every branch, year and division timetable and disables attendance for that date.</p>
       <div className="grid gap-3 md:grid-cols-2">
-        <select required className={input} value={holiday.academic_session_id} onChange={e => setHoliday(v => ({ ...v, academic_session_id: e.target.value }))}><option value="">Academic session</option>{config.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</select>
+        <SearchableSelect required className={input} value={holiday.academic_session_id} onChange={e => setHoliday(v => ({ ...v, academic_session_id: e.target.value }))}><option value="">Academic session</option>{config.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</SearchableSelect>
         <input required maxLength={150} className={input} placeholder="Holiday name" value={holiday.name} onChange={e => setHoliday(v => ({ ...v, name: e.target.value }))}/>
         <input required type="date" className={input} value={holiday.holiday_date} onChange={e => setHoliday(v => ({ ...v, holiday_date: e.target.value }))}/>
         <input maxLength={500} className={input} placeholder="Notes (optional)" value={holiday.notes} onChange={e => setHoliday(v => ({ ...v, notes: e.target.value }))}/>

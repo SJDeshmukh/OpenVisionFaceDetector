@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { Camera, CheckCircle2, Loader2, Search, ScanFace, UserRound } from 'lucide-react';
@@ -124,18 +125,18 @@ const FacultyStudents = () => {
     <div><h1 className="text-2xl font-bold text-slate-800">My Students</h1><p className="text-sm text-slate-500 mt-1">View and correct identities only within your assigned branch, year, semester and division.</p></div>
     <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-        {['branch', 'year', 'semester', 'division'].map(key => <select key={key} value={scopeFilters[key]} onChange={event => setScopeFilters(current => ({ ...current, [key]: event.target.value }))} className="rounded-lg border border-slate-300 bg-white px-3 py-2 capitalize">
+        {['branch', 'year', 'semester', 'division'].map(key => <SearchableSelect key={key} value={scopeFilters[key]} onChange={event => setScopeFilters(current => ({ ...current, [key]: event.target.value }))} className="rounded-lg border border-slate-300 bg-white px-3 py-2 capitalize">
           <option value="all">All {key}s</option>{optionValues(key).map(value => <option key={value} value={value}>{value === 'none' ? `No ${key}` : `${key === 'year' ? 'Year ' : key === 'semester' ? 'Semester ' : ''}${value}`}</option>)}
-        </select>)}
-        <select value={scopeFilters.subject} onChange={event => setScopeFilters(current => ({ ...current, subject: event.target.value }))} className="rounded-lg border border-slate-300 bg-white px-3 py-2"><option value="all">All subjects</option>{subjects.map(subject => <option key={subject}>{subject}</option>)}</select>
+        </SearchableSelect>)}
+        <SearchableSelect value={scopeFilters.subject} onChange={event => setScopeFilters(current => ({ ...current, subject: event.target.value }))} className="rounded-lg border border-slate-300 bg-white px-3 py-2"><option value="all">All subjects</option>{subjects.map(subject => <option key={subject}>{subject}</option>)}</SearchableSelect>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-      <select value={classId} onChange={event => setClassId(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2">
+      <SearchableSelect value={classId} onChange={event => setClassId(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2">
         {!classOptions.length && <option value="">No matching assigned class</option>}
         {classOptions.map(item => <option key={item.id} value={item.id}>{item.label || `${item.branch} · Year ${item.class_year}${item.division ? ` · ${item.division}` : ''}`}</option>)}
-      </select>
+      </SearchableSelect>
       <label className="relative"><Search size={17} className="absolute left-3 top-3 text-slate-400" /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search student or ID" className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-10 pr-3" /></label>
-      <select value={faceFilter} onChange={event => setFaceFilter(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2"><option value="all">All face statuses</option><option value="trained">Model trained</option><option value="missing">Needs training</option></select>
+      <SearchableSelect value={faceFilter} onChange={event => setFaceFilter(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2"><option value="all">All face statuses</option><option value="trained">Model trained</option><option value="missing">Needs training</option></SearchableSelect>
       </div>
     </section>
     {selectedClass && <div className="text-sm text-slate-500">Showing {selectedClass.label} · {selectedClass.mapped_subjects?.map(item => item.subject).join(', ')}</div>}

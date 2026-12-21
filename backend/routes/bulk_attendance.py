@@ -5,6 +5,8 @@ Bulk Attendance (Lecture-based) routes
 - Vendor creates lectures and marks students present/absent per lecture
 - Parents view their child's lecture attendance
 """
+import csv
+import io
 import json
 import sqlite3
 import logging
@@ -12,7 +14,7 @@ import traceback
 import uuid as _uuid
 import threading as _threading
 import time as _time
-from flask import Blueprint, request, jsonify, g, current_app
+from flask import Blueprint, request, jsonify, g, current_app, make_response
 from datetime import date, datetime, timedelta
 from services.auth_service import authenticate_vendor_access, require_auth, verify_token, extract_token
 from db_factory import get_db_connection, set_row_factory
@@ -29,6 +31,7 @@ from services.attendance_ingestion_service import (
     AttendanceEventIngestionService,
     LegacyAttendanceEvent,
 )
+from services.academic_report_service import academic_report_dates, lecture_matches_academic_class
 from domain.attendance import AttendanceEventSource
 from services.academic_access_service import (
     INSTITUTION_ADMIN_ROLES,
@@ -333,6 +336,143 @@ def _academic_class_allowed(conn, vendor_id, username, role, class_id):
         cursor.execute("SELECT 1 FROM classes WHERE id = ? AND vendor_id = ?", (class_id, vendor_id))
         return bool(cursor.fetchone())
     return False
+
+
+def _academic_report_payload(conn, vendor_id, username, role, start_day, end_day, filters):
+    """Build a tenant- and role-scoped academic report without trusting UI filters."""
+    classes = _academic_attendance_classes(conn, vendor_id, username, role)
+    allowed_classes = {int(item["id"]): item for item in classes if item.get("id") is not None}
+    requested_class = filters.get("class_id")
+    if requested_class is not None:
+        if requested_class not in allowed_classes:
+            raise PermissionError("This class is outside your assigned academic scope")
+        classes = [allowed_classes[requested_class]]
+
+    session = filters.get("session", "").casefold()
+    branch = filters.get("branch", "").casefold()
+    year = filters.get("year", "")
+    semester = filters.get("semester", "")
+    division = filters.get("division", "").casefold()
+    subject_filter = filters.get("subject", "").casefold()
+    faculty_filter = filters.get("faculty", "").casefold()
+    classes = [item for item in classes if (
+        (not session or str(item.get("session_code") or item.get("academic_session_id") or "").casefold() == session)
+        and (not branch or str(item.get("program_code") or item.get("branch") or "").casefold() == branch)
+        and (not year or str(item.get("year_of_study") or item.get("class_year") or "") == year)
+        and (not semester or str(item.get("semester") or "") == semester)
+        and (not division or str(item.get("division") or "").casefold() == division)
+    )]
+
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT l.id, l.class_id, l.subject, l.class_year, l.division, l.branch,
+                  l.lecture_date, l.start_time, l.teacher,
+                  COUNT(la.id) AS validated_count,
+                  SUM(CASE WHEN LOWER(COALESCE(la.status, '')) = 'present' THEN 1 ELSE 0 END) AS present_count,
+                  SUM(CASE WHEN LOWER(COALESCE(la.status, '')) = 'absent' THEN 1 ELSE 0 END) AS absent_count
+           FROM lectures l
+           LEFT JOIN lecture_attendance la
+             ON la.lecture_id = l.id AND la.vendor_id = l.vendor_id
+           WHERE l.vendor_id = ? AND l.lecture_date >= ? AND l.lecture_date <= ?
+           GROUP BY l.id, l.class_id, l.subject, l.class_year, l.division, l.branch,
+                    l.lecture_date, l.start_time, l.teacher
+           ORDER BY l.lecture_date DESC, l.start_time DESC, l.id DESC""",
+        (vendor_id, start_day.isoformat(), end_day.isoformat()),
+    )
+    columns = ["id", "class_id", "subject", "class_year", "division", "branch", "lecture_date",
+               "start_time", "teacher", "validated_count", "present_count", "absent_count"]
+    raw_lectures = []
+    for row in cursor.fetchall() or []:
+        raw_lectures.append(dict(row) if hasattr(row, "keys") else dict(zip(columns, row)))
+
+    faculty_ids = _get_faculty_identifiers(cursor, username, vendor_id) if role == "faculty" else []
+    roster_cache = {}
+    matched = []
+    for lecture in raw_lectures:
+        academic_class = next((item for item in classes if lecture_matches_academic_class(lecture, item)), None)
+        if not academic_class:
+            continue
+        subject = str(lecture.get("subject") or "").strip()
+        teacher = str(lecture.get("teacher") or "").strip()
+        if subject_filter and subject.casefold() != subject_filter:
+            continue
+        if faculty_filter and faculty_filter not in teacher.casefold():
+            continue
+        if role == "faculty":
+            if not _faculty_matches(teacher, faculty_ids):
+                continue
+            if not faculty_can_use_class_subject(
+                cursor, vendor_id, username, academic_class.get("class_year"),
+                academic_class.get("division"), academic_class.get("branch"), subject,
+            ):
+                continue
+        class_id = int(academic_class["id"])
+        if class_id not in roster_cache:
+            roster_cache[class_id] = _faculty_student_ids(cursor, vendor_id, [academic_class])
+        validated = int(lecture.get("validated_count") or 0)
+        expected = max(len(roster_cache[class_id]), validated)
+        present = int(lecture.get("present_count") or 0)
+        absent = int(lecture.get("absent_count") or 0)
+        lecture_day = str(lecture.get("lecture_date") or "")[:10]
+        matched.append({
+            "id": int(lecture["id"]), "date": lecture_day, "start_time": lecture.get("start_time") or "",
+            "session": academic_class.get("session_code") or "", "branch": academic_class.get("program_code") or academic_class.get("branch") or "",
+            "year": academic_class.get("year_of_study") or academic_class.get("class_year") or "",
+            "semester": academic_class.get("semester"), "division": academic_class.get("division") or "",
+            "class_id": class_id, "class_label": academic_class.get("label") or "",
+            "subject": subject, "faculty": teacher or "Unassigned", "students": expected,
+            "validated": validated, "present": present, "absent": absent,
+            "pending": max(0, expected - validated),
+            "percentage": round((present / validated) * 100, 1) if validated else 0,
+        })
+
+    def grouped(key):
+        values = {}
+        for item in matched:
+            label = str(item.get(key) or "Not configured")
+            bucket = values.setdefault(label, {"name": label, "lectures": 0, "students": 0, "present": 0, "absent": 0, "validated": 0, "pending": 0})
+            bucket["lectures"] += 1
+            for metric in ("students", "present", "absent", "validated", "pending"):
+                bucket[metric] += int(item.get(metric) or 0)
+        for bucket in values.values():
+            bucket["percentage"] = round((bucket["present"] / bucket["validated"]) * 100, 1) if bucket["validated"] else 0
+        return sorted(values.values(), key=lambda item: (-item["lectures"], item["name"].casefold()))
+
+    trend_values = {}
+    for offset in range((end_day - start_day).days + 1):
+        day_key = (start_day + timedelta(days=offset)).isoformat()
+        trend_values[day_key] = {"date": day_key, "lectures": 0, "students": 0, "present": 0, "absent": 0, "percentage": 0}
+    for item in matched:
+        bucket = trend_values[item["date"]]
+        bucket["lectures"] += 1
+        bucket["students"] += item["students"]
+        bucket["present"] += item["present"]
+        bucket["absent"] += item["absent"]
+    for bucket in trend_values.values():
+        bucket["percentage"] = round((bucket["present"] / (bucket["present"] + bucket["absent"])) * 100, 1) if bucket["present"] + bucket["absent"] else 0
+
+    student_ids = set()
+    for item in classes:
+        class_id = int(item["id"])
+        if class_id not in roster_cache:
+            roster_cache[class_id] = _faculty_student_ids(cursor, vendor_id, [item])
+        student_ids.update(roster_cache[class_id])
+    expected_total = sum(item["students"] for item in matched)
+    present_total = sum(item["present"] for item in matched)
+    absent_total = sum(item["absent"] for item in matched)
+    validated_total = sum(item["validated"] for item in matched)
+    summary = {
+        "students": len(student_ids), "lectures": len(matched), "expected_records": expected_total,
+        "present": present_total, "absent": absent_total,
+        "validated": validated_total, "pending": max(0, expected_total - validated_total),
+        "percentage": round((present_total / validated_total) * 100, 1) if validated_total else 0,
+    }
+    return {
+        "role": role, "start_date": start_day.isoformat(), "end_date": end_day.isoformat(),
+        "summary": summary, "trend": list(trend_values.values()),
+        "breakdowns": {"branch": grouped("branch"), "faculty": grouped("faculty"), "subject": grouped("subject"), "class": grouped("class_label")},
+        "lectures": matched,
+    }
 
 
 def _upsert_config(c, vendor_id, fields_json, now):
@@ -1239,6 +1379,101 @@ def academic_attendance_scopes():
         return jsonify({"classes": classes, "role": role})
     finally:
         conn.close()
+
+
+def _academic_report_request_filters():
+    values = {}
+    for key in ("session", "branch", "year", "semester", "division", "subject", "faculty"):
+        value = " ".join(str(request.args.get(key) or "").strip().split())
+        if len(value) > 120:
+            raise ValueError(f"{key.replace('_', ' ').title()} filter is too long")
+        values[key] = value
+    class_value = str(request.args.get("class_id") or "").strip()
+    if class_value:
+        try:
+            values["class_id"] = int(class_value)
+        except ValueError as exc:
+            raise ValueError("Select a valid class") from exc
+    else:
+        values["class_id"] = None
+    return values
+
+
+@bulk_attendance_bp.route("/bulk-attendance/academic/reports", methods=["GET"])
+@require_feature("bulk_image_attendance", "classes", "lecture_wise_reports")
+@require_auth()
+def academic_attendance_reports():
+    """Role-scoped academic attendance analytics for an inclusive 31-day window."""
+    role = str(g.user_role or "").lower()
+    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "faculty"}:
+        return jsonify({"error": "Academic report access is not available for this role"}), 403
+    try:
+        start_day, end_day = academic_report_dates(request.args.get("start_date"), request.args.get("end_date"))
+        filters = _academic_report_request_filters()
+        page = max(1, int(request.args.get("page", 1)))
+        page_size = min(100, max(10, int(request.args.get("page_size", 25))))
+    except (TypeError, ValueError) as exc:
+        return jsonify({"error": str(exc) or "Invalid academic report filters"}), 400
+
+    conn = _row(get_db_connection())
+    try:
+        ensure_academic_access_tables(conn)
+        payload = _academic_report_payload(conn, g.vendor_id, g.username, role, start_day, end_day, filters)
+        all_lectures = payload.pop("lectures")
+        total = len(all_lectures)
+        start = (page - 1) * page_size
+        payload["lectures"] = all_lectures[start:start + page_size]
+        payload["pagination"] = {
+            "page": page, "page_size": page_size, "total": total,
+            "pages": max(1, (total + page_size - 1) // page_size),
+        }
+        return jsonify(payload)
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    finally:
+        conn.close()
+
+
+@bulk_attendance_bp.route("/bulk-attendance/academic/reports/export.csv", methods=["GET"])
+@require_feature("bulk_image_attendance", "classes", "lecture_wise_reports")
+@require_auth()
+def export_academic_attendance_report():
+    """Download the complete filtered report while preserving the same server-side scope checks."""
+    role = str(g.user_role or "").lower()
+    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "faculty"}:
+        return jsonify({"error": "Academic report access is not available for this role"}), 403
+    try:
+        start_day, end_day = academic_report_dates(request.args.get("start_date"), request.args.get("end_date"))
+        filters = _academic_report_request_filters()
+    except (TypeError, ValueError) as exc:
+        return jsonify({"error": str(exc) or "Invalid academic report filters"}), 400
+
+    conn = _row(get_db_connection())
+    try:
+        ensure_academic_access_tables(conn)
+        payload = _academic_report_payload(conn, g.vendor_id, g.username, role, start_day, end_day, filters)
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    finally:
+        conn.close()
+
+    def csv_safe(value):
+        text = str(value if value is not None else "")
+        return f"'{text}" if text.startswith(("=", "+", "-", "@")) else text
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Date", "Time", "Session", "Branch", "Year", "Semester", "Division", "Class", "Subject", "Faculty", "Students", "Present", "Absent", "Validated", "Pending", "Attendance %"])
+    for item in payload["lectures"]:
+        writer.writerow([csv_safe(value) for value in [
+            item["date"], item["start_time"], item["session"], item["branch"], item["year"],
+            item["semester"] or "", item["division"], item["class_label"], item["subject"], item["faculty"],
+            item["students"], item["present"], item["absent"], item["validated"], item["pending"], item["percentage"],
+        ]])
+    response = make_response(output.getvalue())
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    response.headers["Content-Disposition"] = f'attachment; filename="academic-attendance-{start_day.isoformat()}-to-{end_day.isoformat()}.csv"'
+    return response
 
 
 @bulk_attendance_bp.route("/bulk-attendance/academic/records", methods=["GET"])

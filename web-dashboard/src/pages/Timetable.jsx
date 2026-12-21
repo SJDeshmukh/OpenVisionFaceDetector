@@ -1,15 +1,16 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useState, useEffect } from 'react';
 import axios from 'axios';
-import { 
-  Calendar, 
-  Clock, 
-  Plus, 
-  Save, 
-  UploadCloud, 
-  MoreVertical, 
-  Trash2, 
-  Edit2, 
-  Check, 
+import {
+  Calendar,
+  Clock,
+  Plus,
+  Save,
+  UploadCloud,
+  MoreVertical,
+  Trash2,
+  Edit2,
+  Check,
   X,
   Building2,
   Lock
@@ -37,7 +38,7 @@ const Timetable = () => {
   const [isDirty, setIsDirty] = useState(false);
   const [showActivityModal, setShowActivityModal] = useState(false);
   const [showCompanyModal, setShowCompanyModal] = useState(false);
-  
+
   // Form States
   const [editingActivity, setEditingActivity] = useState(null);
   const [activityForm, setActivityForm] = useState({
@@ -67,7 +68,7 @@ const Timetable = () => {
   };
 
   const [newCompanyName, setNewCompanyName] = useState('');
-  
+
   // Shift Management State
   const [shifts, setShifts] = useState([]);
   const [showShiftModal, setShowShiftModal] = useState(false);
@@ -220,7 +221,7 @@ const Timetable = () => {
       const validCompanies = (Array.isArray(res.data.companies) ? res.data.companies : [])
         .filter(c => c && typeof c === 'object' && c.id);
       setCompanies(validCompanies);
-      
+
       if (validCompanies.length > 0 && !selectedCompanyId) {
         setSelectedCompanyId(validCompanies[0].id);
       }
@@ -238,7 +239,7 @@ const Timetable = () => {
     try {
       const params = getVendorParams();
       const res = await axios.get(`${API_URL}/companies/${companyId}`, params ? { params } : undefined);
-      
+
       // Parse shifts
       let parsedShifts = [];
       try {
@@ -263,7 +264,7 @@ const Timetable = () => {
       } catch (e) {
         console.error("Failed to parse timetable JSON:", e);
       }
-      
+
       // Sanitize activities to prevent render crashes
       const safeDraft = (Array.isArray(draft) ? draft : [])
         .filter(item => item && typeof item === 'object')
@@ -304,11 +305,11 @@ const Timetable = () => {
     }
 
     // Check for duplicate name
-    const isDuplicate = shifts.some(s => 
-      s.name.toLowerCase() === shiftForm.name.trim().toLowerCase() && 
+    const isDuplicate = shifts.some(s =>
+      s.name.toLowerCase() === shiftForm.name.trim().toLowerCase() &&
       String(s.id) !== String(shiftForm.id)
     );
-    
+
     if (isDuplicate) {
       alert(`Shift name '${shiftForm.name}' is already active.`);
       return;
@@ -422,12 +423,12 @@ const Timetable = () => {
         draft_timetable: activities,
         modified_by: user.username
       }, params ? { params } : undefined);
-      
+
       // Then publish
       await axios.post(`${API_URL}/companies/${selectedCompanyId}/publish`, {
         published_by: user.username
       }, params ? { params } : undefined);
-      
+
       setIsDirty(false);
       alert("Timetable published successfully!");
     } catch (error) {
@@ -442,8 +443,8 @@ const Timetable = () => {
     }
 
     // Check for duplicate name
-    const isDuplicate = activities.some(a => 
-      a.name.toLowerCase() === activityForm.name.trim().toLowerCase() && 
+    const isDuplicate = activities.some(a =>
+      a.name.toLowerCase() === activityForm.name.trim().toLowerCase() &&
       String(a.id) !== String(activityForm.id)
     );
 
@@ -582,7 +583,7 @@ const Timetable = () => {
             {user?.role === 'super_admin' && (
               <>
                 <div className="relative">
-                  <select
+                  <SearchableSelect
                     value={selectedBusinessType}
                     onChange={(e) => setSelectedBusinessType(e.target.value)}
                     className="appearance-none bg-white border border-slate-200 rounded-lg pl-4 pr-10 py-2.5 text-slate-800 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 w-64 shadow-sm"
@@ -591,11 +592,11 @@ const Timetable = () => {
                     {businessTypes.map(b => (
                       <option key={b.value} value={b.value} className="bg-white text-slate-900">{b.label || b.value}</option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                   <Building2 className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" size={18} />
                 </div>
                 <div className="relative">
-                  <select
+                  <SearchableSelect
                     value={selectedVendorId || ''}
                     onChange={(e) => {
                       const next = Number(e.target.value);
@@ -611,14 +612,14 @@ const Timetable = () => {
                           {v.company_name || v.name || `Vendor ${v.id}`}
                         </option>
                       ))}
-                  </select>
+                  </SearchableSelect>
                   <Building2 className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" size={18} />
                 </div>
               </>
             )}
             <div className="relative">
-              <select 
-                value={selectedCompanyId || ''} 
+              <SearchableSelect
+                value={selectedCompanyId || ''}
                 onChange={(e) => setSelectedCompanyId(Number(e.target.value))}
                 className="appearance-none bg-white border border-slate-200 rounded-lg pl-4 pr-10 py-2.5 text-slate-800 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 w-64 shadow-sm"
               >
@@ -626,10 +627,10 @@ const Timetable = () => {
                 {companies.map(c => (
                   <option key={c.id} value={c.id} className="bg-white text-slate-900">{c.name}</option>
                 ))}
-              </select>
+              </SearchableSelect>
               <Building2 className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" size={18} />
             </div>
-            
+
             {canManageTimetable && (
               <>
                 <button
@@ -669,7 +670,7 @@ const Timetable = () => {
         </header>
 
         {/* Main Content */}
-        
+
         {/* Shifts Management */}
         <div className="mb-8 bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
           <div className="flex justify-between items-center mb-6">
@@ -687,7 +688,7 @@ const Timetable = () => {
               </button>
             )}
           </div>
-          
+
           {shifts.length === 0 ? (
             <div className="text-center py-6 text-slate-500 text-sm border border-dashed border-slate-200 rounded-lg">
                 No shifts defined. Add a shift to group activities.
@@ -770,11 +771,11 @@ const Timetable = () => {
               ) : (
                 <div className="space-y-3">
                   {activities.map((activity) => (
-                    <div 
-                      key={activity.id} 
+                    <div
+                      key={activity.id}
                       className={`group relative flex items-center p-4 rounded-xl border transition-all ${
-                        activity.enabled 
-                          ? 'bg-white border-slate-200 hover:border-blue-300 hover:shadow-md' 
+                        activity.enabled
+                          ? 'bg-white border-slate-200 hover:border-blue-300 hover:shadow-md'
                           : 'bg-slate-50 border-slate-100 opacity-60'
                       }`}
                     >
@@ -806,7 +807,7 @@ const Timetable = () => {
                             {activity.type}
                           </span>
                         </div>
-                        
+
                         <div className="flex flex-wrap gap-2 text-xs text-slate-600">
                           <div className="flex space-x-1">
                             {DAYS.map(day => (
@@ -826,7 +827,7 @@ const Timetable = () => {
 
                       {/* Actions */}
                       {canManageTimetable && <div className="flex items-center space-x-2 ml-4">
-                        <button 
+                        <button
                           onClick={() => openEditModal(activity)}
                           className="p-2 border border-slate-200 hover:bg-slate-100 rounded-lg text-slate-500 hover:text-blue-600 transition-colors"
                           title={`Edit ${activity.name}`}
@@ -834,7 +835,7 @@ const Timetable = () => {
                         >
                           <Edit2 size={18} />
                         </button>
-                        <button 
+                        <button
                           onClick={() => handleDeleteActivity(activity)}
                           className="p-2 border border-slate-200 hover:bg-red-50 rounded-lg text-slate-500 hover:text-red-600 transition-colors"
                           title={`Delete ${activity.name}`}
@@ -873,7 +874,7 @@ const Timetable = () => {
                 </div>
               </div>
             </div>
-            
+
             <div className="bg-blue-50 border border-blue-100 rounded-xl p-6">
               <h4 className="text-blue-700 font-semibold mb-2">Draft Mode</h4>
               <p className="text-sm text-blue-700 leading-relaxed">
@@ -963,21 +964,21 @@ const Timetable = () => {
                 <X size={20} />
               </button>
             </div>
-            
+
             <div className="p-6 overflow-y-auto space-y-6 custom-scrollbar">
               {/* Basic Info */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="col-span-2">
                   <label className="block text-sm font-medium text-slate-800 mb-1.5">Shift (Optional)</label>
-                  <select 
+                  <SearchableSelect
                     value={activityForm.shift_id}
                     onChange={(e) => {
                         const selectedShift = shifts.find(s => String(s.id) === String(e.target.value));
-                        
+
                         // Auto-fill activity details if shift is selected
                         if (selectedShift) {
                             setActivityForm({
-                                ...activityForm, 
+                                ...activityForm,
                                 shift_id: selectedShift.id,
                                 name: activityForm.name || selectedShift.name,
                                 start_time: selectedShift.start_time || activityForm.start_time,
@@ -993,13 +994,13 @@ const Timetable = () => {
                     {shifts.map(s => (
                         <option key={s.id} value={s.id}>{s.name} ({s.start_time} - {s.end_time})</option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
 
                 <div className="col-span-2">
                   <label className="block text-sm font-medium text-slate-800 mb-1.5">Activity Name</label>
-                  <input 
-                    type="text" 
+                  <input
+                    type="text"
                     value={activityForm.name}
                     onChange={(e) => setActivityForm({...activityForm, name: e.target.value})}
                     className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
@@ -1009,8 +1010,8 @@ const Timetable = () => {
 
                 <div>
                   <label className="block text-sm font-medium text-slate-800 mb-1.5">Start Time</label>
-                  <input 
-                    type="time" 
+                  <input
+                    type="time"
                     value={activityForm.start_time}
                     onChange={(e) => setActivityForm({...activityForm, start_time: e.target.value})}
                     className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
@@ -1019,8 +1020,8 @@ const Timetable = () => {
 
                 <div>
                   <label className="block text-sm font-medium text-slate-800 mb-1.5">End Time</label>
-                  <input 
-                    type="time" 
+                  <input
+                    type="time"
                     value={activityForm.end_time}
                     onChange={(e) => setActivityForm({...activityForm, end_time: e.target.value})}
                     className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
@@ -1029,7 +1030,7 @@ const Timetable = () => {
 
                 <div>
                   <label className="block text-sm font-medium text-slate-800 mb-1.5">Type</label>
-                  <select 
+                  <SearchableSelect
                     value={activityForm.type}
                     onChange={(e) => setActivityForm({...activityForm, type: e.target.value})}
                     className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
@@ -1037,12 +1038,12 @@ const Timetable = () => {
                     {getActivityTypeOptions().map(t => (
                       <option key={t} value={t} className="bg-white">{t}</option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
 
                 <div>
                   <label className="block text-sm font-medium text-slate-800 mb-1.5">Greeting</label>
-                  <select 
+                  <SearchableSelect
                     value={activityForm.rules.greeting}
                     onChange={(e) => setActivityForm({...activityForm, rules: {...activityForm.rules, greeting: e.target.value}})}
                     className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
@@ -1050,7 +1051,7 @@ const Timetable = () => {
                     <option value="normal" className="bg-white">Normal</option>
                     <option value="silent" className="bg-white">Silent</option>
                     <option value="custom" className="bg-white">Custom</option>
-                  </select>
+                  </SearchableSelect>
                 </div>
               </div>
 
@@ -1077,7 +1078,7 @@ const Timetable = () => {
               {/* Rules Section */}
                 <div className="bg-slate-50 rounded-xl p-4 space-y-4 border border-slate-200">
                   <h4 className="text-sm font-bold text-slate-500 uppercase tracking-wider">Rules Configuration</h4>
-                  
+
                   {/* Payable Toggle */}
                   <div className="flex items-center justify-between pb-4 border-b border-slate-200">
                     <div>
@@ -1085,8 +1086,8 @@ const Timetable = () => {
                       <p className="text-xs text-slate-600">Count time in this block as working hours</p>
                     </div>
                     <div className="relative inline-block w-12 mr-2 align-middle select-none transition duration-200 ease-in">
-                      <input 
-                        type="checkbox" 
+                      <input
+                        type="checkbox"
                         checked={activityForm.is_payable}
                         onChange={(e) => setActivityForm({...activityForm, is_payable: e.target.checked})}
                         className="toggle-checkbox absolute block w-6 h-6 rounded-full bg-white border-4 border-slate-300 appearance-none cursor-pointer checked:right-0 checked:border-green-500"
@@ -1101,8 +1102,8 @@ const Timetable = () => {
                     <p className="text-xs text-slate-600">Track entries/exits during this block</p>
                   </div>
                   <div className="relative inline-block w-12 mr-2 align-middle select-none transition duration-200 ease-in">
-                    <input 
-                      type="checkbox" 
+                    <input
+                      type="checkbox"
                       checked={activityForm.rules.attendance_enabled}
                       onChange={(e) => setActivityForm({...activityForm, rules: {...activityForm.rules, attendance_enabled: e.target.checked}})}
                       className="toggle-checkbox absolute block w-6 h-6 rounded-full bg-white border-4 border-slate-300 appearance-none cursor-pointer checked:right-0 checked:border-blue-500"
@@ -1132,13 +1133,13 @@ const Timetable = () => {
             </div>
 
             <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex justify-end space-x-3">
-              <button 
+              <button
                 onClick={() => setShowActivityModal(false)}
                 className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-800 hover:bg-slate-200 rounded-lg transition-colors"
               >
                 Cancel
               </button>
-              <button 
+              <button
                 onClick={handleSaveActivity}
                 disabled={!activityForm.name}
                 className="px-6 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-lg shadow-blue-600/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
@@ -1162,12 +1163,12 @@ const Timetable = () => {
                 <X size={20} />
               </button>
             </div>
-            
+
             <div className="p-6 space-y-4">
                <div>
                   <label className="block text-sm font-medium text-slate-800 mb-1.5">Shift Name</label>
-                  <input 
-                    type="text" 
+                  <input
+                    type="text"
                     value={shiftForm.name}
                     onChange={(e) => setShiftForm({...shiftForm, name: e.target.value})}
                     className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
@@ -1177,8 +1178,8 @@ const Timetable = () => {
                <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-slate-800 mb-1.5">Start Time</label>
-                    <input 
-                      type="time" 
+                    <input
+                      type="time"
                       value={shiftForm.start_time}
                       onChange={(e) => setShiftForm({...shiftForm, start_time: e.target.value})}
                       className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
@@ -1186,8 +1187,8 @@ const Timetable = () => {
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-slate-800 mb-1.5">End Time</label>
-                    <input 
-                      type="time" 
+                    <input
+                      type="time"
                       value={shiftForm.end_time}
                       onChange={(e) => setShiftForm({...shiftForm, end_time: e.target.value})}
                       className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
@@ -1215,7 +1216,7 @@ const Timetable = () => {
                  </div>
                )}
                <div className="flex items-center space-x-2">
-                 <input 
+                 <input
                     type="checkbox"
                     checked={shiftForm.active}
                     onChange={(e) => setShiftForm({...shiftForm, active: e.target.checked})}
@@ -1225,7 +1226,7 @@ const Timetable = () => {
                </div>
                <div>
                   <label className="block text-sm font-medium text-slate-800 mb-1.5">Description (Optional)</label>
-                  <textarea 
+                  <textarea
                     value={shiftForm.description}
                     onChange={(e) => setShiftForm({...shiftForm, description: e.target.value})}
                     className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
@@ -1235,13 +1236,13 @@ const Timetable = () => {
             </div>
 
             <div className="p-4 border-t border-slate-100 flex justify-end space-x-3 bg-slate-50">
-              <button 
+              <button
                 onClick={() => setShowShiftModal(false)}
                 className="px-4 py-2 text-slate-600 font-medium hover:bg-slate-200 rounded-lg transition-colors"
               >
                 Cancel
               </button>
-              <button 
+              <button
                 onClick={handleSaveShift}
                 className="px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg shadow-sm shadow-blue-200 transition-all transform active:scale-95"
               >
@@ -1257,8 +1258,8 @@ const Timetable = () => {
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-[60]">
           <div className="bg-white border border-slate-200 rounded-xl shadow-xl w-full max-w-sm p-6">
             <h3 className="text-lg font-bold text-slate-900 mb-4">Add New Company</h3>
-            <input 
-              type="text" 
+            <input
+              type="text"
               value={newCompanyName}
               onChange={(e) => setNewCompanyName(e.target.value)}
               className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 mb-6"
@@ -1266,13 +1267,13 @@ const Timetable = () => {
               autoFocus
             />
             <div className="flex justify-end space-x-3">
-              <button 
+              <button
                 onClick={() => setShowCompanyModal(false)}
                 className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-800"
               >
                 Cancel
               </button>
-              <button 
+              <button
                 onClick={handleCreateCompany}
                 className="px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
               >

@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { Plus, Check, X, Shield, User, Users, Lock, DollarSign, Calendar, Pencil, ToggleLeft, ToggleRight, Search, Filter, ArrowLeft, ArrowRight, Eye, Settings, Trash2, Database, Download, RefreshCw, Layers, Upload, Activity, Battery, WifiOff, UploadCloud, Box, Mail, Send, Clock, AlertCircle, MapPin, MessageSquare, Camera, CloudSun } from 'lucide-react';
@@ -83,12 +84,12 @@ const ReportScheduleEditor = ({ schedule, setSchedule, vendorEmail, smtpConfigur
             <input type="email" value={schedule.recipient_email || ''} placeholder={vendorEmail || 'reports@example.com'} onChange={e => setSchedule(prev => ({ ...prev, recipient_email: e.target.value }))} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
           </label>
           <label className="block text-sm font-medium text-slate-700">Timezone
-            <select value={schedule.timezone} onChange={e => setSchedule(prev => ({ ...prev, timezone: e.target.value }))} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100">
+            <SearchableSelect value={schedule.timezone} onChange={e => setSchedule(prev => ({ ...prev, timezone: e.target.value }))} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100">
               <option value="Asia/Kolkata">Asia/Kolkata (IST)</option>
               <option value="UTC">UTC</option>
               <option value="Asia/Dubai">Asia/Dubai</option>
               <option value="Asia/Singapore">Asia/Singapore</option>
-            </select>
+            </SearchableSelect>
           </label>
         </div>
 
@@ -389,7 +390,7 @@ const SuperAdminDashboard = () => {
   // Features Config
   const [availableFeatures, setAvailableFeatures] = useState([
     'reports', 'report_detailed', 'report_payroll', 'automated_email_reports', 'email_notifications', 'employee_reports', 'xchat_ai', 'mobile_app', 'payroll', 'shifts',
-    'live_attendance', 'cameras', 'add_shift', 'payable_hours', 'enable_attendance', 
+    'live_attendance', 'cameras', 'add_shift', 'payable_hours', 'enable_attendance',
     'night_shift_logic', 'geofencing', 'whatsapp_alerts', 'hostel_attendance_alerts', 'hostel_allocation', 'api_access', 'white_labeling',
     'late_mark', 'bulk_image_attendance', 'classes', 'academic_management', 'leave_management', 'parent_login',
     'lecture_wise_reports', 'parent_alerts', 'checkin_checkout'
@@ -817,7 +818,7 @@ const SuperAdminDashboard = () => {
       });
       const templates = res.data.templates || {};
       setRegistrationTemplates(templates);
-      
+
       if (Object.keys(templates).length > 0) {
         localStorage.setItem('admin_registration_templates', JSON.stringify(templates));
       }
@@ -860,8 +861,8 @@ const SuperAdminDashboard = () => {
     try {
       await axios.post(`${API_URL}/leave/admin/departments?vendor_id=${vendorId}`, {
         name: newDept.trim()
-      }, { 
-        headers: { Authorization: `Bearer ${user?.token}` } 
+      }, {
+        headers: { Authorization: `Bearer ${user?.token}` }
       });
       setNewDept('');
       await fetchVendorDepts(vendorId);
@@ -1010,8 +1011,8 @@ const SuperAdminDashboard = () => {
 
   const updateDeviceGeofence = async (vendorId, deviceId, params, resetAnchor = false) => {
     try {
-      const payload = (typeof params === 'object' && params !== null) 
-        ? params 
+      const payload = (typeof params === 'object' && params !== null)
+        ? params
         : { radius_meters: params, reset_anchor: resetAnchor };
       await axios.put(`${API_URL}/admin/vendors/${vendorId}/devices/${encodeURIComponent(deviceId)}/geofence`,
         payload,
@@ -1181,14 +1182,14 @@ const SuperAdminDashboard = () => {
   const handleAddBulkField = () => {
     const name = newBulkField.name.trim().replace(/\s+/g, '_').toLowerCase();
     if (!name) return;
-    
+
     // Parse options if it's a select type
-    const parsedOptions = newBulkField.type === 'select' 
+    const parsedOptions = newBulkField.type === 'select'
       ? (typeof newBulkField.options === 'string' ? newBulkField.options.split(',').map(o => o.trim()).filter(Boolean) : newBulkField.options)
       : [];
-      
+
     if (isEditingBulkField) {
-      setBulkAttendanceCustomFields(prev => prev.map(f => 
+      setBulkAttendanceCustomFields(prev => prev.map(f =>
         f.name === name ? { ...newBulkField, name, label: newBulkField.label || name, options: parsedOptions } : f
       ));
       setIsEditingBulkField(false);
@@ -1232,7 +1233,7 @@ const SuperAdminDashboard = () => {
 
   const handleCreateStaff = async (vendorId) => {
     try {
-      await axios.post(`${API_URL}/leave/admin/staff?vendor_id=${vendorId}`, 
+      await axios.post(`${API_URL}/leave/admin/staff?vendor_id=${vendorId}`,
         { ...newStaff },
         { headers: { Authorization: `Bearer ${user?.token}` } }
       );
@@ -1293,14 +1294,14 @@ const SuperAdminDashboard = () => {
     ))) return;
     try {
       const slotObj = (deviceSlots || []).find(s => s.slot_name === slotName);
-      
+
       // 1) Unassign device if this slot is currently occupied
       if (slotObj && slotObj.assigned_device_id) {
         await adminAssignDeviceSlot(vendorId, slotObj.assigned_device_id, '');
-        // fetchVendorDeviceSlots is already called by adminAssignDeviceSlot, 
+        // fetchVendorDeviceSlots is already called by adminAssignDeviceSlot,
         // but we'll still proceed to save the new remaining list
       }
-      
+
       const impacted = (vendorDevices || []).filter(d => (d.device_name || '').trim() === slotName);
       // Clean up legacy device_name logic just in case
       await Promise.all(
@@ -1309,7 +1310,7 @@ const SuperAdminDashboard = () => {
           return saveDeviceName(vendorId, d.device_id, '');
         })
       );
-      
+
       // 2) Now remove the slot from the list
       const remaining = (deviceSlots || [])
         .filter(x => x.slot_name !== slotName)
@@ -1356,7 +1357,7 @@ const SuperAdminDashboard = () => {
       setAvailableFeatures(features);
       setBundleConfig(bundles);
       setFeatureDependencies(dependencies);
-      
+
       // Persist to local storage as fallback
       if (features.length > 0) {
         localStorage.setItem('admin_available_features', JSON.stringify(features));
@@ -1880,15 +1881,15 @@ const SuperAdminDashboard = () => {
   const handlePortableImport = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    
+
     const formData = new FormData();
     formData.append('file', file);
-    
+
     try {
       const response = await axios.post(`${API_URL}/admin/vendors/portable-import`, formData, {
-        headers: { 
+        headers: {
           'Content-Type': 'multipart/form-data',
-          Authorization: `Bearer ${user?.token}` 
+          Authorization: `Bearer ${user?.token}`
         }
       });
       alert(`Success! Vendor imported with ID: ${response.data.vendor_id}. Total faces: ${response.data.faces_imported}`);
@@ -2440,7 +2441,7 @@ const SuperAdminDashboard = () => {
 
             <div className="flex items-center gap-2">
               <Filter size={18} className="text-slate-500" />
-              <select
+              <SearchableSelect
                 className="p-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none text-slate-600 bg-white"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
@@ -2448,9 +2449,9 @@ const SuperAdminDashboard = () => {
                 <option value="all">All Status</option>
                 <option value="active">Active</option>
                 <option value="suspended">Suspended</option>
-              </select>
+              </SearchableSelect>
 
-              <select
+              <SearchableSelect
                 className="p-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none text-slate-600 bg-white"
                 value={subscriptionFilter}
                 onChange={(e) => setSubscriptionFilter(e.target.value)}
@@ -2458,7 +2459,7 @@ const SuperAdminDashboard = () => {
                 <option value="all">All Subscriptions</option>
                 <option value="Active">Active</option>
                 <option value="Expired">Expired</option>
-              </select>
+              </SearchableSelect>
             </div>
 
             <div className="text-sm text-slate-500 ml-auto">
@@ -2952,7 +2953,7 @@ const SuperAdminDashboard = () => {
                                 ) : '-'}
                               </td>
                               <td className="p-2">
-                                <button 
+                                <button
                                   onClick={() => {
                                     setGeofenceModal({
                                       show: true,
@@ -3006,7 +3007,7 @@ const SuperAdminDashboard = () => {
                                   >
                                     Delete
                                   </button>
-                                  <select
+                                  <SearchableSelect
                                     value=""
                                     onChange={(e) => {
                                       const name = (e.target.value || '').trim();
@@ -3020,7 +3021,7 @@ const SuperAdminDashboard = () => {
                                     {(deviceSlots || []).map(s => (
                                       <option key={s.slot_name} value={s.slot_name}>{s.slot_name}</option>
                                     ))}
-                                  </select>
+                                  </SearchableSelect>
                                 </div>
                               </td>
                             </tr>
@@ -3402,10 +3403,10 @@ const SuperAdminDashboard = () => {
                         <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3">Parent/Guardian Face</h4>
                         <div className="flex gap-4 items-center">
                           <div className="w-24 h-24 rounded-xl overflow-hidden bg-slate-100 border border-slate-100 shadow-sm">
-                            <img 
-                              src={selectedEmployeeForDetail.parent_face.startsWith('data:') ? selectedEmployeeForDetail.parent_face : `data:image/jpeg;base64,${selectedEmployeeForDetail.parent_face}`} 
-                              alt="Parent" 
-                              className="w-full h-full object-cover" 
+                            <img
+                              src={selectedEmployeeForDetail.parent_face.startsWith('data:') ? selectedEmployeeForDetail.parent_face : `data:image/jpeg;base64,${selectedEmployeeForDetail.parent_face}`}
+                              alt="Parent"
+                              className="w-full h-full object-cover"
                             />
                           </div>
                           <div className="space-y-1">
@@ -3441,7 +3442,7 @@ const SuperAdminDashboard = () => {
                           value={reportDateRange.start}
                           onChange={(e) => {
                             setReportDateRange(prev => ({ ...prev, start: e.target.value }));
-                            // Trigger refetch if needed or let user click a button. 
+                            // Trigger refetch if needed or let user click a button.
                             // For better UX, we can add a "Update" button or use useEffect.
                             // Since fetch is manual, we'll add an update button.
                           }}
@@ -3749,8 +3750,8 @@ const SuperAdminDashboard = () => {
           {/* Broadcast Status Banner */}
           {broadcastStatus && (
             <div className={`p-4 rounded-xl border flex items-center gap-3 text-sm font-medium ${
-              broadcastStatus.type === 'success' 
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800' 
+              broadcastStatus.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                 : 'bg-rose-50 border-rose-200 text-rose-800'
             }`}>
               {broadcastStatus.type === 'success' ? <Check size={18} /> : <AlertCircle size={18} />}
@@ -4305,7 +4306,7 @@ const SuperAdminDashboard = () => {
                 </div>
                 <div className="mt-4">
                   <label className="block text-sm font-medium text-slate-700 mb-1">Business Vertical *</label>
-                  <select
+                  <SearchableSelect
                     className="w-full p-2 border rounded focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
                     value={newVendor.vertical}
                     onChange={e => {
@@ -4313,12 +4314,12 @@ const SuperAdminDashboard = () => {
                       const bt = businessTypes.find(x => x.value === v);
                       let bundleId = bt?.default_frontend_bundle_id || newVendor.frontend_bundle_id || 'default_attendance';
                       const presetFeatures = bundleConfig[bundleId] || [];
-                      
+
                       // Auto-populate registration fields if available for this vertical
-                      const presetReg = bt?.default_registration_config?.length 
-                        ? [...bt.default_registration_config] 
+                      const presetReg = bt?.default_registration_config?.length
+                        ? [...bt.default_registration_config]
                         : registrationConfig;
-                      
+
                       setRegistrationConfig(presetReg);
                       setNewVendor({
                         ...newVendor,
@@ -4332,18 +4333,18 @@ const SuperAdminDashboard = () => {
                     {businessTypes.map(bt => (
                       <option key={bt.value} value={bt.value}>{bt.label}</option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
                 <div className="mt-4">
                   <label className="block text-sm font-medium text-slate-700 mb-1">Attendance Calculation Method</label>
-                  <select
+                  <SearchableSelect
                     className="w-full p-2 border rounded focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
                     value={newVendor.attendance_type}
                     onChange={e => setNewVendor({ ...newVendor, attendance_type: e.target.value })}
                   >
                     <option value="total_time">Total Time (Sum of all Check-ins/Check-outs)</option>
                     <option value="first_last">First Check-in & Last Check-out (Full day span)</option>
-                  </select>
+                  </SearchableSelect>
                   <p className="text-xs text-slate-500 mt-1 italic">
                     * Total Time: Sums duration of valid sessions. First-Last: Calculates span from earliest check-in to latest check-out.
                   </p>
@@ -4474,14 +4475,14 @@ const SuperAdminDashboard = () => {
                       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                         <div>
                           <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Billing Mode</label>
-                          <select
+                          <SearchableSelect
                             value={newVendor.xchat_billing_mode || 'payg'}
                             onChange={e => setNewVendor({ ...newVendor, xchat_billing_mode: e.target.value })}
                             className="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm focus:border-violet-500 focus:ring-2 focus:ring-violet-200"
                           >
                             <option value="payg">Pay as you go</option>
                             <option value="fixed">Fixed token credits</option>
-                          </select>
+                          </SearchableSelect>
                         </div>
                         <div>
                           <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Token Limit</label>
@@ -4558,7 +4559,7 @@ const SuperAdminDashboard = () => {
                   )}
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">Registration Template</label>
-                    <select
+                    <SearchableSelect
                       className="w-full p-2 border rounded focus:ring-2 focus:ring-blue-500 outline-none bg-white"
                       value={newVendor.registration_template || ''}
                       onChange={e => {
@@ -4575,7 +4576,7 @@ const SuperAdminDashboard = () => {
                       {Object.keys(registrationTemplates).map(key => (
                         <option key={key} value={key}>{key}</option>
                       ))}
-                    </select>
+                    </SearchableSelect>
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">Data Retention (Days)</label>
@@ -4601,7 +4602,7 @@ const SuperAdminDashboard = () => {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">Frontend Bundle</label>
-                    <select
+                    <SearchableSelect
                       className="w-full p-2 border rounded focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
                       value={newVendor.frontend_bundle_id}
                       onChange={e => {
@@ -4618,11 +4619,11 @@ const SuperAdminDashboard = () => {
                           {bundleId.split('_').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')}
                         </option>
                       ))}
-                    </select>
+                    </SearchableSelect>
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">Backend Service</label>
-                    <select
+                    <SearchableSelect
                       className="w-full p-2 border rounded focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
                       value={newVendor.backend_service_id}
                       onChange={e => setNewVendor({ ...newVendor, backend_service_id: e.target.value })}
@@ -4630,7 +4631,7 @@ const SuperAdminDashboard = () => {
                       <option value="default_api">Default API Service</option>
                       <option value="high_performance_api">High Performance API</option>
                       <option value="dedicated_db_api">Dedicated DB API</option>
-                    </select>
+                    </SearchableSelect>
                   </div>
                 </div>
 
@@ -5144,7 +5145,7 @@ const SuperAdminDashboard = () => {
                   </div>
                   <div>
                     <label className="text-xs text-slate-500 mb-1 block">Type</label>
-                    <select
+                    <SearchableSelect
                       value={newBulkField.type}
                       onChange={e => setNewBulkField(p => ({ ...p, type: e.target.value }))}
                       className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none bg-white"
@@ -5153,7 +5154,7 @@ const SuperAdminDashboard = () => {
                       <option value="number">Number</option>
                       <option value="date">Date</option>
                       <option value="select">Select (dropdown)</option>
-                    </select>
+                    </SearchableSelect>
                   </div>
                   {newBulkField.type === 'select' && (
                     <div className="col-span-2">
@@ -5224,7 +5225,7 @@ const SuperAdminDashboard = () => {
                 </h2>
                 <p className="text-sm text-slate-500 mt-0.5">Setup departments and assigning staff for {editingVendor.company_name}</p>
               </div>
-              <button 
+              <button
                 onClick={() => {
                   setShowLeaveConfigModal(false);
                   setNewStaff({ name: '', role: 'rector', pin: '', department: '' });
@@ -5263,9 +5264,9 @@ const SuperAdminDashboard = () => {
                     <div key={`${stage.stage_key || 'stage'}-${index}`} className="grid grid-cols-1 md:grid-cols-[auto_1fr_150px_1fr_auto] gap-2 items-center rounded-xl border border-slate-200 bg-white p-3">
                       <span className="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center text-sm font-bold">{index + 1}</span>
                       <input value={stage.display_name || ''} onChange={e => setLeaveWorkflow(prev => ({ ...prev, stages: prev.stages.map((s, i) => i === index ? { ...s, display_name: e.target.value } : s) }))} className="rounded-lg border border-slate-200 px-2 py-2 text-sm" />
-                      <select value={stage.actor_type || 'staff'} onChange={e => setLeaveWorkflow(prev => ({ ...prev, stages: prev.stages.map((s, i) => i !== index ? s : e.target.value === 'parent' ? { ...s, actor_type: 'parent', role_key: 'parent', auth_method: 'face', department_scoped: false } : { ...s, actor_type: 'staff', role_key: s.role_key === 'parent' ? `approver_${index + 1}` : s.role_key, auth_method: 'staff_pin' }) }))} className="rounded-lg border border-slate-200 px-2 py-2 text-sm bg-white">
+                      <SearchableSelect value={stage.actor_type || 'staff'} onChange={e => setLeaveWorkflow(prev => ({ ...prev, stages: prev.stages.map((s, i) => i !== index ? s : e.target.value === 'parent' ? { ...s, actor_type: 'parent', role_key: 'parent', auth_method: 'face', department_scoped: false } : { ...s, actor_type: 'staff', role_key: s.role_key === 'parent' ? `approver_${index + 1}` : s.role_key, auth_method: 'staff_pin' }) }))} className="rounded-lg border border-slate-200 px-2 py-2 text-sm bg-white">
                         <option value="staff">Staff</option><option value="parent">Parent</option>
-                      </select>
+                      </SearchableSelect>
                       <div className="flex items-center gap-2">
                         <input disabled={stage.actor_type === 'parent'} value={stage.role_key || ''} onChange={e => setLeaveWorkflow(prev => ({ ...prev, stages: prev.stages.map((s, i) => i === index ? { ...s, role_key: e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '_') } : s) }))} placeholder="Role key" className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2 py-2 text-sm disabled:bg-slate-100" />
                         <label className="text-[10px] text-slate-500 flex items-center gap-1"><input type="checkbox" disabled={stage.actor_type === 'parent'} checked={!!stage.department_scoped} onChange={e => setLeaveWorkflow(prev => ({ ...prev, stages: prev.stages.map((s, i) => i === index ? { ...s, department_scoped: e.target.checked } : s) }))} /> Dept</label>
@@ -5294,7 +5295,7 @@ const SuperAdminDashboard = () => {
                     {leaveDepts.length} Departments
                   </span>
                 </div>
-                
+
                 <div className="flex gap-2 p-1 bg-slate-50 rounded-xl border border-slate-100 shadow-sm focus-within:ring-2 focus-within:ring-indigo-500/20 transition-all">
                   <input
                     type="text"
@@ -5303,7 +5304,7 @@ const SuperAdminDashboard = () => {
                     value={newDept}
                     onChange={(e) => setNewDept(e.target.value)}
                   />
-                  <button 
+                  <button
                     onClick={() => handleAddDept(editingVendor.id)}
                     className="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-bold hover:bg-indigo-700 transition-colors shadow-sm"
                   >
@@ -5320,7 +5321,7 @@ const SuperAdminDashboard = () => {
                     leaveDepts.map((dept, idx) => (
                       <div key={idx} className="flex items-center justify-between p-3 bg-white border border-slate-100 rounded-xl hover:shadow-md transition-shadow group">
                         <span className="font-medium text-slate-700">{dept}</span>
-                        <button 
+                        <button
                           onClick={() => handleDeleteDept(editingVendor.id, dept)}
                           className="p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-md transition-all opacity-0 group-hover:opacity-100"
                         >
@@ -5348,9 +5349,9 @@ const SuperAdminDashboard = () => {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1 ml-1">Staff Name</label>
-                      <input 
-                        type="text" 
-                        placeholder="Full Name" 
+                      <input
+                        type="text"
+                        placeholder="Full Name"
                         className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all shadow-sm"
                         value={newStaff.name}
                         onChange={e => setNewStaff({ ...newStaff, name: e.target.value })}
@@ -5358,9 +5359,9 @@ const SuperAdminDashboard = () => {
                     </div>
                     <div>
                       <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1 ml-1">Email (For Automated Leave Alerts)</label>
-                      <input 
-                        type="email" 
-                        placeholder="e.g. staff@institution.edu" 
+                      <input
+                        type="email"
+                        placeholder="e.g. staff@institution.edu"
                         className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all shadow-sm"
                         value={newStaff.email || ''}
                         onChange={e => setNewStaff({ ...newStaff, email: e.target.value })}
@@ -5370,7 +5371,7 @@ const SuperAdminDashboard = () => {
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
                       <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1 ml-1">Role</label>
-                      <select 
+                      <SearchableSelect
                         className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all shadow-sm"
                         value={newStaff.role}
                         onChange={e => setNewStaff({ ...newStaff, role: e.target.value })}
@@ -5378,14 +5379,14 @@ const SuperAdminDashboard = () => {
                         {(leaveWorkflow?.stages || [])
                           .filter((stage, index, stages) => stage.actor_type === 'staff' && stages.findIndex(item => item.actor_type === 'staff' && item.role_key === stage.role_key) === index)
                           .map(stage => <option key={stage.role_key} value={stage.role_key}>{stage.display_name}</option>)}
-                      </select>
+                      </SearchableSelect>
                     </div>
                     <div>
                       <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1 ml-1">PIN Code (4 digits)</label>
-                      <input 
-                        type="text" 
+                      <input
+                        type="text"
                         maxLength={4}
-                        placeholder="e.g. 1234" 
+                        placeholder="e.g. 1234"
                         className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-sm font-mono tracking-widest focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all shadow-sm"
                         value={newStaff.pin}
                         onChange={e => setNewStaff({ ...newStaff, pin: e.target.value.replace(/\D/g, '') })}
@@ -5393,7 +5394,7 @@ const SuperAdminDashboard = () => {
                     </div>
                     <div>
                       <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1 ml-1">Department (when scoped)</label>
-                      <select 
+                      <SearchableSelect
                         className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all shadow-sm disabled:opacity-50"
                         value={newStaff.department}
                         disabled={!leaveWorkflow?.stages?.some(stage => stage.actor_type === 'staff' && stage.role_key === newStaff.role && stage.department_scoped)}
@@ -5403,7 +5404,7 @@ const SuperAdminDashboard = () => {
                         {leaveDepts.map((d, i) => (
                           <option key={i} value={d}>{d}</option>
                         ))}
-                      </select>
+                      </SearchableSelect>
                     </div>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -5417,7 +5418,7 @@ const SuperAdminDashboard = () => {
                       features={effectiveFeatures}
                     />
                   </div>
-                  <button 
+                  <button
                     type="button"
                     onClick={() => handleCreateStaff(editingVendor.id)}
                     className="w-full bg-emerald-600 text-white py-3 rounded-xl text-sm font-bold hover:bg-emerald-700 transition-all shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2"
@@ -5512,7 +5513,7 @@ const SuperAdminDashboard = () => {
                                 </div>
                                 <div>
                                   <label className="mb-1 block text-[10px] font-bold uppercase text-slate-400">Role</label>
-                                  <select
+                                  <SearchableSelect
                                     value={staffEditor.role}
                                     onChange={e => {
                                       const role = e.target.value;
@@ -5524,7 +5525,7 @@ const SuperAdminDashboard = () => {
                                     {(leaveWorkflow?.stages || [])
                                       .filter((stage, index, stages) => stage.actor_type === 'staff' && stages.findIndex(item => item.actor_type === 'staff' && item.role_key === stage.role_key) === index)
                                       .map(stage => <option key={stage.role_key} value={stage.role_key}>{stage.display_name}</option>)}
-                                  </select>
+                                  </SearchableSelect>
                                 </div>
                                 <div>
                                   <label className="mb-1 block text-[10px] font-bold uppercase text-slate-400">PIN Code</label>
@@ -5539,7 +5540,7 @@ const SuperAdminDashboard = () => {
                                 </div>
                                 <div className="md:col-span-2">
                                   <label className="mb-1 block text-[10px] font-bold uppercase text-slate-400">Department (when scoped)</label>
-                                  <select
+                                  <SearchableSelect
                                     value={staffEditor.department}
                                     disabled={!leaveWorkflow?.stages?.some(stage => stage.actor_type === 'staff' && stage.role_key === staffEditor.role && stage.department_scoped)}
                                     onChange={e => setStaffEditor(prev => ({ ...prev, department: e.target.value }))}
@@ -5547,7 +5548,7 @@ const SuperAdminDashboard = () => {
                                   >
                                     <option value="">Select Department</option>
                                     {leaveDepts.map(dept => <option key={dept} value={dept}>{dept}</option>)}
-                                  </select>
+                                  </SearchableSelect>
                                 </div>
                               </div>
                               <p className="mb-3 text-xs text-slate-500">Only selected pages will appear for this PIN-based staff session.</p>
@@ -5586,7 +5587,7 @@ const SuperAdminDashboard = () => {
                   </h3>
                   <p className="text-xs text-slate-500 mt-1">Review student account credentials and password status</p>
                 </div>
-                <button 
+                <button
                   onClick={() => fetchLeaveStudents(editingVendor.id)}
                   className="p-2 bg-white border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 transition-all shadow-sm"
                   title="Refresh List"
@@ -5645,7 +5646,7 @@ const SuperAdminDashboard = () => {
 
             {/* Modal Footer */}
             <div className="p-6 border-t border-slate-100 bg-slate-50/50 flex justify-end">
-              <button 
+              <button
                 onClick={async () => {
                   setShowLeaveConfigModal(false);
                   setNewStaff({ name: '', role: 'rector', pin: '', department: '' });
@@ -5679,7 +5680,7 @@ const SuperAdminDashboard = () => {
                   </p>
                 </div>
               </div>
-              <button 
+              <button
                 onClick={() => setGeofenceModal(prev => ({ ...prev, show: false }))}
                 className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
               >
@@ -5693,7 +5694,7 @@ const SuperAdminDashboard = () => {
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Allowed Boundary Radius (meters)
                 </label>
-                <input 
+                <input
                   type="number"
                   placeholder="e.g. 100 (leave blank to disable)"
                   value={geofenceModal.radius}
@@ -5709,7 +5710,7 @@ const SuperAdminDashboard = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Anchor Latitude</label>
-                  <input 
+                  <input
                     type="text"
                     placeholder="e.g. 18.5204"
                     value={geofenceModal.lat}
@@ -5719,7 +5720,7 @@ const SuperAdminDashboard = () => {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Anchor Longitude</label>
-                  <input 
+                  <input
                     type="text"
                     placeholder="e.g. 73.8567"
                     value={geofenceModal.lng}
@@ -5771,7 +5772,7 @@ const SuperAdminDashboard = () => {
                 <div className="flex justify-between">
                   <span className="font-medium text-slate-700">Saved Anchor:</span>
                   <span className="font-mono text-slate-600">
-                    {geofenceModal.device.geofence_lat != null 
+                    {geofenceModal.device.geofence_lat != null
                       ? `${Number(geofenceModal.device.geofence_lat).toFixed(5)}, ${Number(geofenceModal.device.geofence_lng).toFixed(5)}`
                       : 'Not set (will auto-capture)'}
                   </span>
@@ -5779,7 +5780,7 @@ const SuperAdminDashboard = () => {
                 <div className="flex justify-between">
                   <span className="font-medium text-slate-700">Last Reported GPS:</span>
                   <span className="font-mono text-slate-600">
-                    {geofenceModal.device.last_lat != null 
+                    {geofenceModal.device.last_lat != null
                       ? `${Number(geofenceModal.device.last_lat).toFixed(5)}, ${Number(geofenceModal.device.last_lng).toFixed(5)}`
                       : 'None received yet'}
                   </span>

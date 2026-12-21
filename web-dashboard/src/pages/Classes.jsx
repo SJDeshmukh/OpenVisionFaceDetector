@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
@@ -401,7 +402,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
                     <label className="text-xs font-medium text-slate-600">Display Name *<input required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" placeholder="e.g. Academic Year 2026-27" value={sessionForm.name} onChange={e => setSessionForm(p => ({ ...p, name: e.target.value }))} /></label>
                     <label className="text-xs font-medium text-slate-600">Start Date *<input required type="date" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={sessionForm.start_date} onChange={e => setSessionForm(p => ({ ...p, start_date: e.target.value }))} /></label>
                     <label className="text-xs font-medium text-slate-600">End Date *<input required type="date" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={sessionForm.end_date} onChange={e => setSessionForm(p => ({ ...p, end_date: e.target.value }))} /></label>
-                    <label className="col-span-2 text-xs font-medium text-slate-600">Status<select className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={sessionForm.status} onChange={e => setSessionForm(p => ({ ...p, status: e.target.value }))}><option value="PLANNED">Planned</option><option value="ACTIVE">Active now</option><option value="CLOSED">Closed</option></select></label>
+                    <label className="col-span-2 text-xs font-medium text-slate-600">Status<SearchableSelect className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={sessionForm.status} onChange={e => setSessionForm(p => ({ ...p, status: e.target.value }))}><option value="PLANNED">Planned</option><option value="ACTIVE">Active now</option><option value="CLOSED">Closed</option></SearchableSelect></label>
                   </div>
                   <div className="flex items-center gap-2">
                     <button className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold">{editingSessionId ? 'Save session' : 'Add session'}</button>
@@ -415,7 +416,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
                     <label className="text-xs font-medium text-slate-600">Program Code *<input required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" placeholder="e.g. BSC-CS" value={programForm.code} onChange={e => setProgramForm(p => ({ ...p, code: e.target.value }))} /></label>
                     <label className="text-xs font-medium text-slate-600">Program Name *<input required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" placeholder="e.g. B.Sc. Computer Science" value={programForm.name} onChange={e => setProgramForm(p => ({ ...p, name: e.target.value }))} /></label>
                     <label className="text-xs font-medium text-slate-600">Duration (Years) *<input required type="number" min="1" max="12" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={programForm.duration_years} onChange={e => setProgramForm(p => ({ ...p, duration_years: Number(e.target.value) }))} /></label>
-                    <label className="text-xs font-medium text-slate-600">Structure<select className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={programForm.structure} onChange={e => setProgramForm(p => ({ ...p, structure: e.target.value, semesters_per_year: e.target.value === 'ANNUAL' ? 1 : (p.semesters_per_year || 2) }))}><option value="SEMESTER">Semester</option><option value="ANNUAL">Annual</option></select></label>
+                    <label className="text-xs font-medium text-slate-600">Structure<SearchableSelect className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={programForm.structure} onChange={e => setProgramForm(p => ({ ...p, structure: e.target.value, semesters_per_year: e.target.value === 'ANNUAL' ? 1 : (p.semesters_per_year || 2) }))}><option value="SEMESTER">Semester</option><option value="ANNUAL">Annual</option></SearchableSelect></label>
                     {programForm.structure === 'SEMESTER' && <label className="col-span-2 text-xs font-medium text-slate-600">Semesters per year<input required type="number" min="1" max="4" className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={programForm.semesters_per_year} onChange={e => setProgramForm(p => ({ ...p, semesters_per_year: Number(e.target.value) }))} /></label>}
                   </div>
                   <div className="flex items-center gap-2">
@@ -437,32 +438,32 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
             {terminology.academic && hasAcademicConfiguration ? <>
               <label className="text-xs font-medium text-slate-600">
                 Active Session *
-                <select required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.academic_session_id} onChange={e => setForm({ ...form, academic_session_id: e.target.value })}>
+                <SearchableSelect required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.academic_session_id} onChange={e => setForm({ ...form, academic_session_id: e.target.value })}>
                   <option value="">Select session</option>
                   {academicConfig.sessions.filter(s => s.status === 'ACTIVE').map(s => <option key={s.id} value={s.id}>{s.code}</option>)}
-                </select>
+                </SearchableSelect>
               </label>
               <label className="text-xs font-medium text-slate-600">
                 {branchSetup ? 'Branch / Program' : 'Program'} *
-                <select required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.program_id} onChange={e => setForm({ ...form, program_id: e.target.value, year_of_study: '', semester: '' })}>
+                <SearchableSelect required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.program_id} onChange={e => setForm({ ...form, program_id: e.target.value, year_of_study: '', semester: '' })}>
                   <option value="">Select branch / program</option>
                   {selectablePrograms.map(p => <option key={p.id} value={p.id}>{p.code} · {p.name} · {p.duration_years} yrs</option>)}
-                </select>
+                </SearchableSelect>
               </label>
               <label className="text-xs font-medium text-slate-600">
                 Year *
-                <select required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.year_of_study} onChange={e => setForm({ ...form, year_of_study: e.target.value, semester: '' })}>
+                <SearchableSelect required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.year_of_study} onChange={e => setForm({ ...form, year_of_study: e.target.value, semester: '' })}>
                   <option value="">Select year</option>
                   {yearOptions.map(year => <option key={year} value={year}>Year {year}</option>)}
-                </select>
+                </SearchableSelect>
               </label>
               {selectedProgram?.structure === 'SEMESTER' && (
                 <label className="text-xs font-medium text-slate-600">
                   Semester (optional)
-                  <select disabled={!form.year_of_study} className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800 disabled:bg-slate-100 disabled:text-slate-400" value={form.semester} onChange={e => setForm({ ...form, semester: e.target.value })}>
+                  <SearchableSelect disabled={!form.year_of_study} className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800 disabled:bg-slate-100 disabled:text-slate-400" value={form.semester} onChange={e => setForm({ ...form, semester: e.target.value })}>
                     <option value="">{form.year_of_study ? `All semesters in Year ${form.year_of_study}` : 'Select year first'}</option>
                     {semesterOptions.map(semester => <option key={semester} value={semester}>Sem {semester}</option>)}
-                  </select>
+                  </SearchableSelect>
                   {form.year_of_study && <span className="mt-1 block text-[11px] font-normal text-slate-500">Configured by College Admin: {selectedProgram.semesters_per_year} semester{Number(selectedProgram.semesters_per_year) === 1 ? '' : 's'} per year.</span>}
                 </label>
               )}
@@ -497,7 +498,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
       {/* Subject Master Section */}
       {!embedded && !branchSetup && user?.role !== 'faculty' && terminology.academic && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-          <button 
+          <button
             onClick={() => setShowMasterPanel(!showMasterPanel)}
             className="w-full flex items-center justify-between p-4 hover:bg-slate-50 transition-colors"
           >
@@ -839,7 +840,7 @@ const ManageSubjectsModal = ({ cls, onClose, onUpdate, masterSubjects, facultyLo
           <div className="bg-indigo-50/50 border border-indigo-100 p-4 rounded-xl flex flex-wrap lg:flex-nowrap gap-4 items-end">
             <div className="flex-1 min-w-[200px]">
               <label className="text-xs font-bold text-slate-600 mb-1.5 block uppercase tracking-tight">Subject *</label>
-              <select
+              <SearchableSelect
                 value={newSubj.subject}
                 onChange={e => setNewSubj(p => ({ ...p, subject: e.target.value }))}
                 className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
@@ -855,7 +856,7 @@ const ManageSubjectsModal = ({ cls, onClose, onUpdate, masterSubjects, facultyLo
                     {otherSubjects.map(subject => <option key={`other-${subject}`} value={subject}>{subject}</option>)}
                   </optgroup>
                 )}
-              </select>
+              </SearchableSelect>
               {subjectNames.length === 0 && (
                 <p className="mt-1.5 text-xs text-amber-600">Add a subject in Subject Master, then reopen this window.</p>
               )}
@@ -870,9 +871,9 @@ const ManageSubjectsModal = ({ cls, onClose, onUpdate, masterSubjects, facultyLo
                 icon={Search}
               />
             </div>
-            <button 
-              onClick={handleAdd} 
-              disabled={!newSubj.subject.trim()} 
+            <button
+              onClick={handleAdd}
+              disabled={!newSubj.subject.trim()}
               className="h-[38px] px-6 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:bg-slate-300 inline-flex items-center gap-2 font-semibold text-sm transition-all shadow-sm hover:shadow-md"
             >
               <Plus size={18} /> Add
@@ -886,7 +887,7 @@ const ManageSubjectsModal = ({ cls, onClose, onUpdate, masterSubjects, facultyLo
                 <button onClick={() => setSubjects([])} className="text-xs text-red-500 hover:underline font-medium">Clear All</button>
               )}
             </div>
-            
+
             {subjects.length === 0 ? (
               <div className="py-12 border-2 border-dashed border-slate-200 rounded-2xl text-center bg-slate-50">
                 <BookOpen size={40} className="mx-auto text-slate-300 mb-3" />

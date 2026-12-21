@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
@@ -507,7 +508,7 @@ const Reports = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   <div>
                     <label className="block text-xs font-medium text-slate-600 mb-1">{schoolFlow ? terminology.person : 'Employee'}</label>
-                    <select
+                    <SearchableSelect
                       value={employeeReportFilters.person_id || ''}
                       onChange={(e) => updateEmployeeReportFilters({ ...employeeReportFilters, person_id: e.target.value })}
                       className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-violet-500 focus:ring-2 focus:ring-violet-200"
@@ -516,7 +517,7 @@ const Reports = () => {
                       {(employeeFilterOptions.people || []).map((person) => (
                         <option key={person.id} value={person.id}>{person.name}{person.display_id ? ` (#${person.display_id})` : ''}</option>
                       ))}
-                    </select>
+                    </SearchableSelect>
                   </div>
 
                   {/* Department */}
@@ -524,7 +525,7 @@ const Reports = () => {
                     <label className="block text-xs font-medium text-slate-600 mb-1">
                       {employeeFilterOptions.standard_filter_labels?.department || 'Department'}
                     </label>
-                    <select
+                    <SearchableSelect
                       value={employeeReportFilters.department}
                       onChange={(e) => {
                         const updated = { ...employeeReportFilters, department: e.target.value };
@@ -536,7 +537,7 @@ const Reports = () => {
                       {(employeeFilterOptions.departments || []).map((dept) => (
                         <option key={dept} value={dept}>{dept}</option>
                       ))}
-                    </select>
+                    </SearchableSelect>
                   </div>}
 
                   {/* Designation */}
@@ -544,7 +545,7 @@ const Reports = () => {
                     <label className="block text-xs font-medium text-slate-600 mb-1">
                       {employeeFilterOptions.standard_filter_labels?.designation || 'Designation'}
                     </label>
-                    <select
+                    <SearchableSelect
                       value={employeeReportFilters.designation}
                       onChange={(e) => {
                         const updated = { ...employeeReportFilters, designation: e.target.value };
@@ -556,7 +557,7 @@ const Reports = () => {
                       {(employeeFilterOptions.designations || []).map((desig) => (
                         <option key={desig} value={desig}>{desig}</option>
                       ))}
-                    </select>
+                    </SearchableSelect>
                   </div>}
 
                   {/* Shift */}
@@ -564,7 +565,7 @@ const Reports = () => {
                     <label className="block text-xs font-medium text-slate-600 mb-1">
                       {employeeFilterOptions.standard_filter_labels?.shift || 'Shift'}
                     </label>
-                    <select
+                    <SearchableSelect
                       value={employeeReportFilters.shift}
                       onChange={(e) => {
                         const updated = { ...employeeReportFilters, shift: e.target.value };
@@ -576,7 +577,7 @@ const Reports = () => {
                       {(employeeFilterOptions.shifts || []).map((s) => (
                         <option key={s} value={s}>{s}</option>
                       ))}
-                    </select>
+                    </SearchableSelect>
                   </div>}
 
                   {/* Phone */}
@@ -584,7 +585,7 @@ const Reports = () => {
                     <label className="block text-xs font-medium text-slate-600 mb-1">
                       {employeeFilterOptions.standard_filter_labels?.phone || 'Phone'}
                     </label>
-                    <select
+                    <SearchableSelect
                       value={employeeReportFilters.phone}
                       onChange={(e) => {
                         const updated = { ...employeeReportFilters, phone: e.target.value };
@@ -596,7 +597,7 @@ const Reports = () => {
                       {(employeeFilterOptions.phones || []).map((phone) => (
                         <option key={phone} value={phone}>{phone}</option>
                       ))}
-                    </select>
+                    </SearchableSelect>
                   </div>}
 
                   {/* Dynamic Registry Fields */}
@@ -605,7 +606,7 @@ const Reports = () => {
                       <label className="block text-xs font-medium text-slate-600 mb-1">
                         {config.label || key}
                       </label>
-                      <select
+                      <SearchableSelect
                         value={employeeReportFilters.dynamic?.[key] || ''}
                         onChange={(e) => {
                           const updated = {
@@ -620,7 +621,7 @@ const Reports = () => {
                         {(config.options || []).map((opt) => (
                           <option key={opt} value={opt}>{config.option_labels?.[opt] || opt}</option>
                         ))}
-                      </select>
+                      </SearchableSelect>
                     </div>
                   ))}
                 </div>
@@ -781,7 +782,7 @@ const Reports = () => {
             )
           )}
           {schoolFlow && (
-            <select
+            <SearchableSelect
               value={personType}
               onChange={(event) => setPersonType(event.target.value)}
               className="px-3 py-2 bg-white border border-slate-200 rounded-lg text-slate-700 font-medium"
@@ -789,7 +790,7 @@ const Reports = () => {
             >
               <option value="student">{terminology.person} Reports</option>
               <option value="faculty">{terminology.staff} Reports</option>
-            </select>
+            </SearchableSelect>
           )}
           <button
             onClick={() => fetchAnalytics()}
@@ -951,7 +952,7 @@ const Reports = () => {
 
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">{schoolFlow ? terminology.person : 'Employee'}</label>
-                <select
+                <SearchableSelect
                   value={filters.person_id || ''}
                   onChange={(e) => setFilters({ ...filters, person_id: e.target.value })}
                   className="w-full rounded-lg border-slate-200 text-sm focus:ring-blue-500 focus:border-blue-500"
@@ -960,13 +961,13 @@ const Reports = () => {
                   {(filterOptions.people || []).map((person) => (
                     <option key={person.id} value={person.id}>{person.name}{person.display_id ? ` (#${person.display_id})` : ''}</option>
                   ))}
-                </select>
+                </SearchableSelect>
               </div>
 
               {(filterOptions.visible_standard_filters?.department ?? false) && (
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">{filterOptions.standard_filter_labels?.department || 'Department'}</label>
-                  <select
+                  <SearchableSelect
                     value={filters.department}
                     onChange={(e) => setFilters({ ...filters, department: e.target.value })}
                     className="w-full rounded-lg border-slate-200 text-sm focus:ring-blue-500 focus:border-blue-500"
@@ -975,14 +976,14 @@ const Reports = () => {
                     {filterOptions.departments.map(dept => (
                       <option key={dept} value={dept}>{dept}</option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
               )}
 
               {(filterOptions.visible_standard_filters?.designation ?? false) && (
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">{filterOptions.standard_filter_labels?.designation || 'Designation'}</label>
-                  <select
+                  <SearchableSelect
                     value={filters.designation}
                     onChange={(e) => setFilters({ ...filters, designation: e.target.value })}
                     className="w-full rounded-lg border-slate-200 text-sm focus:ring-blue-500 focus:border-blue-500"
@@ -991,14 +992,14 @@ const Reports = () => {
                     {filterOptions.designations.map(desig => (
                       <option key={desig} value={desig}>{desig}</option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
               )}
 
               {(filterOptions.visible_standard_filters?.shift ?? false) && (
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">{filterOptions.standard_filter_labels?.shift || 'Shift'}</label>
-                  <select
+                  <SearchableSelect
                     value={filters.shift}
                     onChange={(e) => setFilters({ ...filters, shift: e.target.value })}
                     className="w-full rounded-lg border-slate-200 text-sm focus:ring-blue-500 focus:border-blue-500"
@@ -1007,14 +1008,14 @@ const Reports = () => {
                     {(filterOptions.shifts || []).map(s => (
                       <option key={s} value={s}>{s}</option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
               )}
 
               {(filterOptions.visible_standard_filters?.phone ?? false) && (
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">{filterOptions.standard_filter_labels?.phone || 'Phone'}</label>
-                  <select
+                  <SearchableSelect
                     value={filters.phone}
                     onChange={(e) => setFilters({ ...filters, phone: e.target.value })}
                     className="w-full rounded-lg border-slate-200 text-sm focus:ring-blue-500 focus:border-blue-500"
@@ -1023,7 +1024,7 @@ const Reports = () => {
                     {(filterOptions.phones || []).map(p => (
                       <option key={p} value={p}>{p}</option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
               )}
 
@@ -1031,7 +1032,7 @@ const Reports = () => {
               {Object.entries(filterOptions.dynamic_filters || {}).map(([key, config]) => (
                 <div key={key}>
                   <label className="block text-sm font-medium text-slate-700 mb-1">{config.label}</label>
-                  <select
+                  <SearchableSelect
                     value={filters.dynamic[key] || ''}
                     onChange={(e) => setFilters({
                       ...filters,
@@ -1043,13 +1044,13 @@ const Reports = () => {
                     {config.options && config.options.map(opt => (
                       <option key={opt} value={opt}>{config.option_labels?.[opt] || opt}</option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
               ))}
 
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Report Type</label>
-                <select
+                <SearchableSelect
                   value={filters.type}
                   onChange={(e) => setFilters({ ...filters, type: e.target.value })}
                   className="w-full rounded-lg border-slate-200 text-sm focus:ring-blue-500 focus:border-blue-500"
@@ -1060,7 +1061,7 @@ const Reports = () => {
                   {(user?.features?.includes('report_payroll')) && (
                     <option value="summary">Payroll Summary (One Row per Employee)</option>
                   )}
-                </select>
+                </SearchableSelect>
               </div>
 
               <button

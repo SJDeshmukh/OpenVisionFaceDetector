@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
@@ -295,15 +296,15 @@ const AcademicManagement = () => {
           <form onSubmit={submitProgram} className="p-6 grid sm:grid-cols-2 gap-3 border-b border-slate-100 bg-slate-50/60">
             <input required value={programForm.code} onChange={(e) => setProgramForm({ ...programForm, code: e.target.value.toUpperCase() })} placeholder="Course code, e.g. BSC-CS" className="px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white" />
             <input required value={programForm.name} onChange={(e) => setProgramForm({ ...programForm, name: e.target.value })} placeholder="Course name" className="px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white" />
-            <select required value={programForm.department_code} onChange={(e) => setProgramForm({ ...programForm, department_code: e.target.value })} className="px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white">
+            <SearchableSelect required value={programForm.department_code} onChange={(e) => setProgramForm({ ...programForm, department_code: e.target.value })} className="px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white">
               <option value="">Select HOD department</option>
               {departments.map((department) => <option key={department} value={department}>{department}</option>)}
-            </select>
+            </SearchableSelect>
             <input required min="1" max="12" type="number" value={programForm.duration_years} onChange={(e) => setProgramForm({ ...programForm, duration_years: e.target.value })} placeholder="Duration in years" className="px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white" />
-            <select value={programForm.structure} onChange={(e) => setProgramForm({ ...programForm, structure: e.target.value, semesters_per_year: e.target.value === 'ANNUAL' ? 1 : 2 })} className="px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white">
+            <SearchableSelect value={programForm.structure} onChange={(e) => setProgramForm({ ...programForm, structure: e.target.value, semesters_per_year: e.target.value === 'ANNUAL' ? 1 : 2 })} className="px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white">
               <option value="ANNUAL">Year based</option>
               <option value="SEMESTER">Semester based</option>
-            </select>
+            </SearchableSelect>
             {programForm.structure === 'SEMESTER' ? (
               <input required min="1" max="4" type="number" value={programForm.semesters_per_year} onChange={(e) => setProgramForm({ ...programForm, semesters_per_year: e.target.value })} placeholder="Semesters per year" className="px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white" />
             ) : <div className="px-3 py-2.5 rounded-xl bg-slate-100 text-sm text-slate-500">One academic level per year</div>}
@@ -359,14 +360,14 @@ const AcademicManagement = () => {
           <p className="text-sm text-slate-500 mt-1">Move residents to the next year while retaining their previous session, year, room-independent identity, and leave history.</p>
         </div>
         <div className="p-6 flex flex-col lg:flex-row gap-3">
-          <select value={sourceSessionId} onChange={(e) => { setSourceSessionId(e.target.value); setPromotionRows([]); }} className="flex-1 px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white">
+          <SearchableSelect value={sourceSessionId} onChange={(e) => { setSourceSessionId(e.target.value); setPromotionRows([]); }} className="flex-1 px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white">
             <option value="">Current/source session</option>
             {config.sessions.map((session) => <option key={session.id} value={session.id}>{session.name || session.code} ({session.status})</option>)}
-          </select>
-          <select value={targetSessionId} onChange={(e) => { setTargetSessionId(e.target.value); setPromotionRows([]); }} className="flex-1 px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white">
+          </SearchableSelect>
+          <SearchableSelect value={targetSessionId} onChange={(e) => { setTargetSessionId(e.target.value); setPromotionRows([]); }} className="flex-1 px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-white">
             <option value="">Next/target session</option>
             {config.sessions.map((session) => <option key={session.id} value={session.id}>{session.name || session.code} ({session.status})</option>)}
-          </select>
+          </SearchableSelect>
           <button type="button" onClick={previewPromotion} disabled={busy === 'preview'} className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-semibold text-sm hover:bg-indigo-700 disabled:opacity-50">Preview residents</button>
         </div>
 
@@ -384,11 +385,11 @@ const AcademicManagement = () => {
                       <td className="px-5 py-3 text-slate-600">{row.program_code}<div className="text-xs text-slate-400">{row.department_code || row.program_code}</div></td>
                       <td className="px-5 py-3 text-slate-600">Year {row.year_of_study} · {row.division}</td>
                       <td className="px-5 py-3">
-                        <select value={row.decision} onChange={(e) => updateDecision(row.person_id, e.target.value)} className="px-3 py-2 border border-slate-200 rounded-lg bg-white">
+                        <SearchableSelect value={row.decision} onChange={(e) => updateDecision(row.person_id, e.target.value)} className="px-3 py-2 border border-slate-200 rounded-lg bg-white">
                           {row.suggested_action === 'graduate' ? <option value="graduate">Graduate</option> : <option value="promote">Promote to Year {row.target_year_of_study}</option>}
                           <option value="repeat">Repeat current year</option>
                           <option value="leave">Left hostel/course</option>
-                        </select>
+                        </SearchableSelect>
                       </td>
                     </tr>
                   ))}

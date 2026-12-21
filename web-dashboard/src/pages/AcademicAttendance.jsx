@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { BookOpen, CalendarDays, CheckCircle2, GraduationCap, Loader2, Search, Users, XCircle } from 'lucide-react';
@@ -107,17 +108,17 @@ const AcademicAttendance = () => {
     <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
       <div className="flex items-center gap-2 font-semibold text-slate-800"><BookOpen size={18} className="text-violet-600" />Attendance scope</div>
       {!classes.length ? <p className="text-sm text-slate-500">No academic class is assigned to this login yet.</p> : <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3">
-        {['session', 'branch', 'year'].map(key => <select key={key} value={filters[key]} onChange={event => changeFilter(key, event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5 capitalize">
+        {['session', 'branch', 'year'].map(key => <SearchableSelect key={key} value={filters[key]} onChange={event => changeFilter(key, event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5 capitalize">
           <option value="">Select {key}</option>{options(key).map(value => <option key={value} value={value}>{key === 'year' ? `Year ${value}` : value}</option>)}
-        </select>)}
-        {options('semester').length > 0 && <select value={filters.semester} onChange={event => changeFilter('semester', event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All semesters</option>{options('semester').map(value => <option key={value} value={value}>Semester {value}</option>)}</select>}
-        {options('division').length > 0 && <select value={filters.division} onChange={event => changeFilter('division', event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">Select division</option>{options('division').map(value => <option key={value} value={value}>Division {value}</option>)}</select>}
-        {matchingClasses.length > 1 && <select value={classId} onChange={event => setClassId(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">Select class</option>{matchingClasses.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select>}
+        </SearchableSelect>)}
+        {options('semester').length > 0 && <SearchableSelect value={filters.semester} onChange={event => changeFilter('semester', event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All semesters</option>{options('semester').map(value => <option key={value} value={value}>Semester {value}</option>)}</SearchableSelect>}
+        {options('division').length > 0 && <SearchableSelect value={filters.division} onChange={event => changeFilter('division', event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">Select division</option>{options('division').map(value => <option key={value} value={value}>Division {value}</option>)}</SearchableSelect>}
+        {matchingClasses.length > 1 && <SearchableSelect value={classId} onChange={event => setClassId(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">Select class</option>{matchingClasses.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</SearchableSelect>}
         <input type="date" value={date} onChange={event => { setDate(event.target.value); setLectureId(''); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5" />
       </div>}
       {classId && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <select value={subject} onChange={event => { setSubject(event.target.value); setLectureId(''); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All configured subjects</option>{subjects.map(value => <option key={value}>{value}</option>)}</select>
-        {data?.lectures?.length > 1 && <select value={lectureId} onChange={event => { setLectureId(event.target.value); loadAttendance(event.target.value); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">Select lecture</option>{data.lectures.map(item => <option key={item.id} value={item.id}>{item.start_time || 'Time not set'} · {item.subject}</option>)}</select>}
+        <SearchableSelect value={subject} onChange={event => { setSubject(event.target.value); setLectureId(''); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All configured subjects</option>{subjects.map(value => <option key={value}>{value}</option>)}</SearchableSelect>
+        {data?.lectures?.length > 1 && <SearchableSelect value={lectureId} onChange={event => { setLectureId(event.target.value); loadAttendance(event.target.value); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">Select lecture</option>{data.lectures.map(item => <option key={item.id} value={item.id}>{item.start_time || 'Time not set'} · {item.subject}</option>)}</SearchableSelect>}
       </div>}
     </section>
     {loading ? <div className="py-16 flex justify-center text-slate-500"><Loader2 className="animate-spin mr-2" />Loading validated attendance…</div> : data && <>

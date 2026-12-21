@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
@@ -21,7 +22,7 @@ const Faces = () => {
   });
   const [classes, setClasses] = useState([]);
   const [selectedClass, setSelectedClass] = useState({ id: '', class_year: '', division: '', branch: '' });
-  
+
   const [batchId, setBatchId] = useState('');
   const [batchItems, setBatchItems] = useState([]);
   const [registrationMode, setRegistrationMode] = useState(false);
@@ -173,7 +174,7 @@ const Faces = () => {
   const onUploadImages = async (files) => {
     const arr = Array.from(files || []).filter(f => f.type.startsWith('image/'));
     if (arr.length === 0) return;
-    
+
     setUploading(true);
     try {
       let currentBatchId = batchId;
@@ -241,7 +242,7 @@ const Faces = () => {
       });
       alert('Successfully registered!');
       onClearBatch();
-      window.location.reload(); 
+      window.location.reload();
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Registration failed');
     } finally {
@@ -281,7 +282,7 @@ const Faces = () => {
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold text-slate-800">{terminology.people} Face Gallery</h1>
         {batchId && (
-          <button 
+          <button
             onClick={() => setRegistrationMode(!registrationMode)}
             className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${registrationMode ? 'bg-indigo-100 text-indigo-700' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
           >
@@ -293,7 +294,7 @@ const Faces = () => {
       {!registrationMode && (
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center gap-3">
-            {terminology.groupedPeople && <select
+            {terminology.groupedPeople && <SearchableSelect
               className="p-2 border rounded-lg bg-white min-w-[200px]"
               value={selectedClass.id || ''}
               onChange={(e) => {
@@ -307,7 +308,7 @@ const Faces = () => {
                   {c.label || `${c.class_year} ${c.branch} ${c.division}`}
                 </option>
               ))}
-            </select>}
+            </SearchableSelect>}
 
             <label className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 cursor-pointer disabled:opacity-50 transition-colors">
               {uploading ? <Loader2 className="animate-spin" size={18} /> : <Upload size={18} />}
@@ -337,43 +338,43 @@ const Faces = () => {
             </div>
             <div className="inline-flex items-center gap-2">
               <Filter size={16} className="text-slate-400" />
-              <select
+              <SearchableSelect
                 className="p-2 border rounded-lg bg-white text-sm"
                 value={filters.department}
                 onChange={e => setFilters(prev => ({ ...prev, department: e.target.value }))}
               >
                 <option value="">Dept</option>
                 {depts.map(d => <option key={d} value={d}>{d}</option>)}
-              </select>
-              <select
+              </SearchableSelect>
+              <SearchableSelect
                 className="p-2 border rounded-lg bg-white text-sm"
                 value={filters.designation}
                 onChange={e => setFilters(prev => ({ ...prev, designation: e.target.value }))}
               >
                 <option value="">Desig</option>
                 {desigs.map(d => <option key={d} value={d}>{d}</option>)}
-              </select>
-              <select
+              </SearchableSelect>
+              <SearchableSelect
                 className="p-2 border rounded-lg bg-white text-sm"
                 value={filters.shift}
                 onChange={e => setFilters(prev => ({ ...prev, shift: e.target.value }))}
               >
                 <option value="">Shift</option>
                 {shifts.map(s => <option key={s} value={s}>{s}</option>)}
-              </select>
+              </SearchableSelect>
             </div>
-            
+
             <div className="inline-flex items-center gap-2">
               <SlidersHorizontal size={16} className="text-slate-400" />
-              <select
+              <SearchableSelect
                 className="p-2 border rounded-lg bg-white text-sm w-[120px]"
                 value={filters.dynamicKey}
                 onChange={e => setFilters(prev => ({ ...prev, dynamicKey: e.target.value, dynamicValue: '' }))}
               >
                 <option value="">Custom Key</option>
                 {dynamicKeys.map(k => <option key={k} value={k}>{k}</option>)}
-              </select>
-              <select
+              </SearchableSelect>
+              <SearchableSelect
                 className="p-2 border rounded-lg bg-white text-sm w-[120px]"
                 value={filters.dynamicValue}
                 onChange={e => setFilters(prev => ({ ...prev, dynamicValue: e.target.value }))}
@@ -381,7 +382,7 @@ const Faces = () => {
               >
                 <option value="">Value</option>
                 {dynVals.map(v => <option key={v} value={v}>{v}</option>)}
-              </select>
+              </SearchableSelect>
             </div>
 
             <button
@@ -406,14 +407,14 @@ const Faces = () => {
               <p className="text-sm text-slate-500">Assign names and details to detected faces from your uploads.</p>
             </div>
             <div className="flex gap-3">
-              <button 
+              <button
                 onClick={onClearBatch}
                 className="px-4 py-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors flex items-center gap-2"
               >
                 <X size={18} />
                 <span>Discard Batch</span>
               </button>
-              <button 
+              <button
                 onClick={commitRegistration}
                 disabled={loading || Object.keys(assignments).length === 0}
                 className="px-6 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 shadow-sm transition-all font-medium"
@@ -446,7 +447,7 @@ const Faces = () => {
                     </span>
                   </div>
                 </div>
-                
+
                 <div className="p-4 flex-1">
                   {item.status === 'done' && item.faces?.length > 0 ? (
                     <div className="space-y-6">
@@ -457,7 +458,7 @@ const Faces = () => {
                         const landmarkCount = Array.isArray(f.landmarks_3d) ? f.landmarks_3d.length : 0;
                         const meshImage = landmarkCount >= 68 ? f.thumbs?.lmk : null;
                         const showingMesh = Boolean(showMeshFaces[assignmentKey] && meshImage);
-                        
+
                         return (
                           <div key={idx} className="bg-slate-50 p-5 rounded-2xl border border-slate-100 space-y-4">
                             <div className="flex flex-col lg:flex-row gap-6">
@@ -492,7 +493,7 @@ const Faces = () => {
                                     )}
                                   </div>
                                 </div>
-                                
+
                                 <ArrowRight className="text-slate-300" size={20} />
 
                                 {topSug ? (
@@ -502,13 +503,13 @@ const Faces = () => {
                                       <span className="bg-emerald-100 px-1 rounded text-[9px]">{(topSug.similarity * 100).toFixed(1)}%</span>
                                     </div>
                                     <div className="relative">
-                                      <img 
-                                        src={topSug.face_image || (persons.find(p => p.id === topSug.person_id)?.image)} 
-                                        className="w-24 h-24 rounded-lg object-cover border-2 border-emerald-100 bg-slate-50" 
+                                      <img
+                                        src={topSug.face_image || (persons.find(p => p.id === topSug.person_id)?.image)}
+                                        className="w-24 h-24 rounded-lg object-cover border-2 border-emerald-100 bg-slate-50"
                                         alt="match"
                                       />
                                       {(!currentAssign.name) && (
-                                        <button 
+                                        <button
                                           onClick={() => applySuggestion(assignmentKey, topSug)}
                                           className="absolute inset-0 bg-emerald-600/80 text-white flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity rounded-lg"
                                         >
@@ -533,7 +534,7 @@ const Faces = () => {
                               <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div className="space-y-1">
                                   <label className="text-[10px] font-bold text-slate-400 uppercase">Full Name</label>
-                                  <input 
+                                  <input
                                     placeholder="Eg: John Doe"
                                     className="w-full p-2.5 text-sm border rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none transition-all shadow-sm"
                                     value={currentAssign.name || ''}
@@ -545,7 +546,7 @@ const Faces = () => {
                                 </div>
                                 <div className="space-y-1">
                                   <label className="text-[10px] font-bold text-slate-400 uppercase">{terminology.person} ID Number</label>
-                                  <input 
+                                  <input
                                     placeholder="Eg: STU123"
                                     className="w-full p-2.5 text-sm border rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none transition-all shadow-sm"
                                     value={currentAssign.student_number || ''}
@@ -557,7 +558,7 @@ const Faces = () => {
                                 </div>
                                 <div className="space-y-1">
                                   <label className="text-[10px] font-bold text-slate-400 uppercase">Phone Number</label>
-                                  <input 
+                                  <input
                                     placeholder="Eg: +91 987..."
                                     className="w-full p-2.5 text-sm border rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none transition-all shadow-sm"
                                     value={currentAssign.phone || ''}
@@ -571,7 +572,7 @@ const Faces = () => {
                                   <label className="text-[10px] font-bold text-slate-400 uppercase">
                                     {terminology.group} assignment{schoolFlow ? ' *' : ''}
                                   </label>
-                                  <select
+                                  <SearchableSelect
                                     className="w-full p-2.5 text-sm border rounded-xl bg-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all shadow-sm"
                                     value={currentAssign.class_id || ''}
                                     onChange={(e) => {
@@ -594,18 +595,18 @@ const Faces = () => {
                                         {c.label || `${c.class_year} ${c.branch} ${c.division}`}
                                       </option>
                                     ))}
-                                  </select>
+                                  </SearchableSelect>
                                 </div>}
                               </div>
                             </div>
-                            
+
                             {/* suggestions grid if more than 1 */}
                             {(f.suggestions?.length > 1) && (
                               <div className="pt-3 border-t border-slate-100">
                                 <div className="text-[10px] font-bold text-slate-400 uppercase mb-2">Other potential matches</div>
                                 <div className="flex flex-wrap gap-2">
                                   {f.suggestions.slice(1).map((s, si) => (
-                                    <button 
+                                    <button
                                       key={si}
                                       onClick={() => applySuggestion(assignmentKey, s)}
                                       className="flex items-center gap-2 p-1.5 bg-white border border-slate-200 rounded-lg hover:border-indigo-300 transition-all group"
@@ -676,8 +677,8 @@ const Faces = () => {
                     </div>
                     <div className="text-[10px] text-slate-400 font-medium uppercase truncate">
                       {[
-                        p.custom?.class_year || p.custom?.Year, 
-                        p.custom?.branch || p.custom?.Department, 
+                        p.custom?.class_year || p.custom?.Year,
+                        p.custom?.branch || p.custom?.Department,
                         p.custom?.division || p.custom?.Division
                       ].filter(Boolean).join(' • ') || `No ${terminology.group} Assigned`}
                     </div>

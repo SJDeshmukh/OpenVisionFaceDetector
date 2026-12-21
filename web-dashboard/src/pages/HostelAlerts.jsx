@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import {
@@ -547,9 +548,9 @@ export default function HostelAlerts() {
           </div>
           <label className="block">
             <span className="text-sm font-semibold text-slate-700">Hostel timezone</span>
-            <select value={settings.timezone || 'Asia/Kolkata'} onChange={(event) => update('timezone', event.target.value)} className="mt-2 w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm outline-none transition focus:border-indigo-400 focus:bg-white focus:ring-4 focus:ring-indigo-50">
+            <SearchableSelect value={settings.timezone || 'Asia/Kolkata'} onChange={(event) => update('timezone', event.target.value)} className="mt-2 w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm outline-none transition focus:border-indigo-400 focus:bg-white focus:ring-4 focus:ring-indigo-50">
               <option value="Asia/Kolkata">Asia/Kolkata</option><option value="Asia/Dubai">Asia/Dubai</option><option value="Asia/Singapore">Asia/Singapore</option><option value="Europe/London">Europe/London</option><option value="America/New_York">America/New_York</option>
-            </select>
+            </SearchableSelect>
             <span className="mt-1.5 block text-[11px] text-slate-400">Used for cutoff and escalation timing.</span>
           </label>
         </div>
@@ -732,7 +733,7 @@ export default function HostelAlerts() {
             extraControls={(
               <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs">
                 <span>Send to</span>
-                <select
+                <SearchableSelect
                   value={settings.leave_approved_recipient || 'both'}
                   onChange={(event) => update('leave_approved_recipient', event.target.value)}
                   className="bg-transparent font-semibold text-indigo-700 outline-none cursor-pointer"
@@ -740,7 +741,7 @@ export default function HostelAlerts() {
                   <option value="both">Student &amp; Parent</option>
                   <option value="student">Student only</option>
                   <option value="parent">Parent only</option>
-                </select>
+                </SearchableSelect>
               </label>
             )}
           />

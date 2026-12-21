@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useEffect, useMemo, useState, useRef } from 'react';
 import Webcam from 'react-webcam';
 import axios from 'axios';
@@ -940,7 +941,7 @@ const BulkImageAttendance = () => {
 
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
         <div className="flex flex-wrap items-center gap-3">
-          <select
+          <SearchableSelect
             className="p-2 border rounded-lg bg-white appearance-none pr-8 relative"
             value={`${selectedClass.class_year}|${selectedClass.division}|${selectedClass.branch}`}
             onChange={(e) => {
@@ -960,10 +961,10 @@ const BulkImageAttendance = () => {
                 {c.label || `${c.class_year} ${c.branch} ${c.division}`}
               </option>
             ))}
-          </select>
+          </SearchableSelect>
 
           {todaySchedule.length > 0 && (
-            <select
+            <SearchableSelect
               className={`p-2 border rounded-lg ${blockedSchedule ? 'bg-amber-50 text-amber-800' : 'bg-white'}`}
               value={selectedScheduleKey}
               disabled={Boolean(blockedSchedule)}
@@ -979,7 +980,7 @@ const BulkImageAttendance = () => {
             >
               <option value="">{blockedSchedule ? `${blockedSchedule.title} — attendance disabled` : 'Select today’s scheduled period'}</option>
               {!blockedSchedule && attendanceSchedule.map(item => <option key={`${item.source}:${item.id}`} value={`${item.source}:${item.id}`}>Period {item.period_number} · {item.event_type_name} · {item.subject_name} · {item.start_time || 'time not set'}</option>)}
-            </select>
+            </SearchableSelect>
           )}
 
           {(() => {
@@ -987,16 +988,16 @@ const BulkImageAttendance = () => {
             const mapped = currentClass?.mapped_subjects || [];
 
             if (!currentClass) {
-              return <select disabled className="p-2 border rounded-lg bg-slate-50 text-slate-400"><option>Select class to unlock subject</option></select>;
+              return <SearchableSelect disabled className="p-2 border rounded-lg bg-slate-50 text-slate-400"><option>Select class to unlock subject</option></SearchableSelect>;
             }
             if (mapped.length === 0) {
-              return <select disabled className="p-2 border rounded-lg bg-red-50 text-red-500"><option>No subjects mapped</option></select>;
+              return <SearchableSelect disabled className="p-2 border rounded-lg bg-red-50 text-red-500"><option>No subjects mapped</option></SearchableSelect>;
             }
 
             const filteredMapped = user?.role === 'faculty' ? assignedSubjects : mapped;
 
             return (
-              <select
+              <SearchableSelect
                 value={selectedSubject}
                 onChange={e => { setSelectedSubject(e.target.value); setSessionError(''); }}
                 disabled={todaySchedule.length > 0}
@@ -1004,7 +1005,7 @@ const BulkImageAttendance = () => {
               >
                 <option value="">{todaySchedule.length > 0 ? 'Select scheduled period first' : 'Select Subject'}</option>
                 {filteredMapped.map(s => <option key={s.subject} value={s.subject}>{s.subject}</option>)}
-              </select>
+              </SearchableSelect>
             );
           })()}
 
@@ -1142,14 +1143,14 @@ const BulkImageAttendance = () => {
                   </div>
                   <label className="flex items-center gap-2 text-xs text-slate-600">
                     <span className="font-medium">Image view</span>
-                    <select
+                    <SearchableSelect
                       value={frameViews[item.id] || (item.status === 'done' ? 'annotated' : 'original')}
                       onChange={event => setFrameViews(current => ({ ...current, [item.id]: event.target.value }))}
                       className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
                     >
                       <option value="annotated" disabled={item.status !== 'done'}>Detection results</option>
                       <option value="original">Original upload</option>
-                    </select>
+                    </SearchableSelect>
                   </label>
                 </div>
                 <div className="relative bg-slate-100 h-64 sm:h-80 flex-shrink-0 flex items-center justify-center overflow-hidden">
@@ -1242,7 +1243,7 @@ const BulkImageAttendance = () => {
                             />
 
                             {(f.thumbs?.portrait || f.thumbs?.lmk) && (
-                              <select
+                              <SearchableSelect
                                 value={faceViews[f.globalIndex] || 'face'}
                                 onChange={event => setFaceViews(current => ({ ...current, [f.globalIndex]: event.target.value }))}
                                 className="absolute right-1 top-1 max-w-[78%] rounded border border-white/30 bg-slate-950/80 px-1.5 py-1 text-[9px] font-semibold text-white shadow backdrop-blur"
@@ -1251,7 +1252,7 @@ const BulkImageAttendance = () => {
                                 <option value="face">Face crop</option>
                                 {f.thumbs?.portrait && <option value="portrait">Context view</option>}
                                 {f.thumbs?.lmk && <option value="lmk">Landmark view</option>}
-                              </select>
+                              </SearchableSelect>
                             )}
 
                             {/* Quality / Sharpness Badge */}
@@ -1307,7 +1308,7 @@ const BulkImageAttendance = () => {
                               </span>
                             </div>
                           ) : null}
-                          <select
+                          <SearchableSelect
                             className="w-full p-1.5 border rounded-md bg-slate-50 text-xs mb-2"
                             value={assign[f.globalIndex] || ''}
                             onChange={(e) => {
@@ -1328,7 +1329,7 @@ const BulkImageAttendance = () => {
                             {availablePeople.map(p => (
                               <option key={p.id} value={p.id}>{p.name} (#{p.display_id})</option>
                             ))}
-                          </select>
+                          </SearchableSelect>
                           <div className="text-[10px] text-slate-500">
                             Best candidate: {Array.isArray(f.suggestions) && f.suggestions.length
                               ? (

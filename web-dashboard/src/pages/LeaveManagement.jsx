@@ -1,15 +1,16 @@
+import SearchableSelect from "../components/SearchableSelect";
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
-import { 
-  CheckCircle, 
-  XCircle, 
-  Clock, 
-  User, 
-  FileText, 
-  Calendar, 
+import {
+  CheckCircle,
+  XCircle,
+  Clock,
+  User,
+  FileText,
+  Calendar,
   MapPin,
   ShieldCheck,
   Search,
@@ -97,7 +98,7 @@ const LeaveManagement = () => {
   const isSuperAdmin = user?.role === 'super_admin';
   const canViewWorkflow = ['super_admin', 'vendor_admin', 'admin', 'owner', 'rector', 'hod', 'staff'].includes(user?.role) || !isRegularUser;
   const canConfigureWorkflow = isSuperAdmin;
-  
+
   const [editingLeave, setEditingLeave] = useState(null);
   const [editFormData, setEditFormData] = useState({
     leave_type: 'home',
@@ -231,7 +232,7 @@ const LeaveManagement = () => {
       setSubmittingCancel(false);
     }
   };
-  
+
   const currentRole = staffSession?.role || user?.role;
   const staffRequestConfig = staffSession?.access_token
     ? { headers: { 'X-Leave-Staff-Token': staffSession.access_token } }
@@ -569,7 +570,7 @@ const LeaveManagement = () => {
     return matchesSearch && matchesDate;
   });
 
-  const filteredParents = parents.filter(p => 
+  const filteredParents = parents.filter(p =>
     (p.username?.toLowerCase().includes(searchTerm.toLowerCase()) ||
      p.student_number?.toLowerCase().includes(searchTerm.toLowerCase())) &&
     (dateFilter === '' || (p.created_at && p.created_at.startsWith(dateFilter)))
@@ -797,11 +798,11 @@ const LeaveManagement = () => {
             onChange={(e) => setSearchTerm(e.target.value)}
           />
         </div>
-        
+
         {activeTab === 'history' && !isRegularUser && (
           <div className="flex items-center gap-2">
             <label className="text-sm font-medium text-slate-700">Status:</label>
-            <select
+            <SearchableSelect
               className="p-2 border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm bg-white"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
@@ -811,10 +812,10 @@ const LeaveManagement = () => {
               <option value="approved">Approved</option>
               <option value="completed">Completed / Returned</option>
               <option value="rejected">Rejected</option>
-            </select>
+            </SearchableSelect>
           </div>
         )}
-        
+
         {(activeTab === 'parents' || activeTab === 'history') && (
           <div className="flex items-center gap-2">
             <Calendar size={18} className="text-slate-400" />
@@ -825,7 +826,7 @@ const LeaveManagement = () => {
               onChange={(e) => setDateFilter(e.target.value)}
             />
             {dateFilter && (
-              <button 
+              <button
                 onClick={() => setDateFilter('')}
                 className="text-xs text-blue-600 font-bold hover:underline"
               >
@@ -893,7 +894,7 @@ const LeaveManagement = () => {
                     </div>
                     <div>
                       <label className="text-[10px] uppercase font-bold text-slate-400">Approver type</label>
-                      <select
+                      <SearchableSelect
                         value={stage.actor_type || 'staff'}
                         disabled={!isSuperAdmin}
                         onChange={(e) => updateWorkflowStage(index, e.target.value === 'parent'
@@ -903,7 +904,7 @@ const LeaveManagement = () => {
                       >
                         <option value="staff">Staff</option>
                         <option value="parent">Parent</option>
-                      </select>
+                      </SearchableSelect>
                     </div>
                     <div>
                       <label className="text-[10px] uppercase font-bold text-slate-400">Role key</label>
@@ -990,7 +991,7 @@ const LeaveManagement = () => {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">Leave Type</label>
-                    <select
+                    <SearchableSelect
                       className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-800"
                       value={formData.leave_type}
                       onChange={(e) => setFormData({...formData, leave_type: e.target.value})}
@@ -1013,7 +1014,7 @@ const LeaveManagement = () => {
                           <option value="other">Other</option>
                         </>
                       )}
-                    </select>
+                    </SearchableSelect>
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">Reason</label>
@@ -1151,7 +1152,7 @@ const LeaveManagement = () => {
                         )}
                       </div>
                     </div>
-                    
+
                     <div className="flex items-center gap-2 self-end md:self-center">
                       <button
                         onClick={() => handleAction(req.id, 'rejected')}
@@ -1215,12 +1216,12 @@ const LeaveManagement = () => {
                         </span>
                       )}
                     </div>
-                    
+
                     {/* Visual Tracker */}
                     <div className="flex items-center justify-between mt-6 relative px-4">
                       {/* Line */}
                       <div className="absolute top-1/2 left-10 right-10 h-0.5 bg-slate-100 -translate-y-1/2 z-0"></div>
-                      
+
                       {/* Logic for steps */}
                       {(req.approval_steps?.length ? req.approval_steps.map(step => ({
                         label: step.display_name,
@@ -1365,10 +1366,10 @@ const LeaveManagement = () => {
                           </div>
                         </td>
                         <td className="p-4">
-                          <span className={`px-2 py-1 rounded text-[10px] font-bold uppercase tracking-tight 
-                            ${item.tracking_color === 'red' ? 'bg-red-100 text-red-700' : 
-                              item.tracking_color === 'green' ? 'bg-green-100 text-green-700' : 
-                              item.tracking_color === 'orange' ? 'bg-orange-100 text-orange-700' : 
+                          <span className={`px-2 py-1 rounded text-[10px] font-bold uppercase tracking-tight
+                            ${item.tracking_color === 'red' ? 'bg-red-100 text-red-700' :
+                              item.tracking_color === 'green' ? 'bg-green-100 text-green-700' :
+                              item.tracking_color === 'orange' ? 'bg-orange-100 text-orange-700' :
                               'bg-blue-100 text-blue-700'}`}
                           >
                             {item.tracking_status}
@@ -1404,15 +1405,15 @@ const LeaveManagement = () => {
                   <div key={parent.id} className="bg-white rounded-xl border border-slate-200/90 shadow-2xs hover:shadow-xs p-4 flex flex-col justify-between transition-all">
                     <div className="flex items-start gap-3.5">
                       {/* Compact Professional ID-style photo */}
-                      <div 
+                      <div
                         className="w-20 h-24 rounded-lg overflow-hidden bg-slate-100 border border-slate-200 shrink-0 relative group cursor-pointer shadow-2xs"
                         onClick={() => parent.face_image && setPreviewImage(parent.face_image)}
                         title="Click to view full image"
                       >
                         {parent.face_image ? (
-                          <img 
-                            src={parent.face_image} 
-                            alt={parent.username} 
+                          <img
+                            src={parent.face_image}
+                            alt={parent.username}
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                           />
                         ) : (
@@ -1435,7 +1436,7 @@ const LeaveManagement = () => {
                             {parent.created_at?.split('T')[0]}
                           </span>
                         </div>
-                        
+
                         <div className="mt-2 p-2 bg-slate-50/80 rounded-lg border border-slate-100 text-xs">
                           <p className="text-[10px] uppercase font-bold text-slate-400">Linked Student</p>
                           <p className="font-semibold text-slate-800 truncate flex items-center gap-1 mt-0.5">
@@ -1454,7 +1455,7 @@ const LeaveManagement = () => {
 
                     {/* Action buttons */}
                     <div className="flex gap-2 mt-3 pt-3 border-t border-slate-100">
-                      <button 
+                      <button
                         type="button"
                         onClick={() => {
                           setSearchTerm(parent.student_name || parent.student_number || '');
@@ -1557,7 +1558,7 @@ const LeaveManagement = () => {
             <form onSubmit={handleUpdateLeave} className="space-y-4 mt-4">
               <div>
                 <label className="block text-xs font-bold text-slate-600 uppercase mb-1.5">Leave Type</label>
-                <select
+                <SearchableSelect
                   value={editFormData.leave_type}
                   onChange={(e) => setEditFormData({ ...editFormData, leave_type: e.target.value })}
                   className="w-full p-2.5 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-sm bg-white"
@@ -1580,7 +1581,7 @@ const LeaveManagement = () => {
                       <option value="unpaid">Leave Without Pay</option>
                     </>
                   )}
-                </select>
+                </SearchableSelect>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1665,11 +1666,11 @@ const LeaveManagement = () => {
 
       {/* Verified Photo Enlarged Preview Modal */}
       {previewImage && (
-        <div 
+        <div
           className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 z-[110] animate-fadeIn"
           onClick={() => setPreviewImage(null)}
         >
-          <div 
+          <div
             className="bg-white rounded-2xl max-w-sm w-full p-4 shadow-2xl border border-slate-200 flex flex-col items-center"
             onClick={(e) => e.stopPropagation()}
           >
@@ -1677,7 +1678,7 @@ const LeaveManagement = () => {
               <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5">
                 <ShieldCheck size={16} className="text-emerald-600" /> Verified Photo Capture
               </h4>
-              <button 
+              <button
                 onClick={() => setPreviewImage(null)}
                 className="p-1 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100"
               >
@@ -1685,10 +1686,10 @@ const LeaveManagement = () => {
               </button>
             </div>
             <div className="w-64 h-64 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 shadow-inner">
-              <img 
-                src={previewImage} 
-                alt="Face Preview" 
-                className="w-full h-full object-cover" 
+              <img
+                src={previewImage}
+                alt="Face Preview"
+                className="w-full h-full object-cover"
               />
             </div>
             <p className="text-[11px] text-slate-500 mt-2 font-medium">Captured & verified during approval process</p>

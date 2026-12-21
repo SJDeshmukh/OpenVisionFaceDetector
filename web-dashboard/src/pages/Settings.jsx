@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
@@ -790,11 +791,11 @@ const Settings = () => {
       )}
 
       {showAttendanceShiftRules && <Section
-        title="Attendance & Shift Rules" 
+        title="Attendance & Shift Rules"
         icon={CalendarClock}
         action={
-          <Link 
-            to="/timetable" 
+          <Link
+            to="/timetable"
             className="flex items-center space-x-1.5 px-3 py-1.5 bg-blue-50 text-blue-600 hover:bg-blue-100 rounded-lg text-sm font-semibold transition-colors border border-blue-100 shadow-sm"
           >
             <CalendarClock size={16} />
@@ -873,8 +874,8 @@ const Settings = () => {
                 <p className="text-sm font-semibold text-blue-900">Want to use multi-shift schedules?</p>
                 <p className="text-xs text-blue-700 mt-0.5">Create shifts and assign staff in the Timetable tab for automatic attendance rules.</p>
               </div>
-              <Link 
-                to="/timetable" 
+              <Link
+                to="/timetable"
                 className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors flex items-center space-x-1"
               >
                 <span>Set Up Shifts</span>
@@ -1036,14 +1037,14 @@ const Settings = () => {
 
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Role</label>
-                <select
+                <SearchableSelect
                   value={userForm.role}
                   onChange={(e) => setUserForm({ ...userForm, role: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                 >
                   <option value="user">User</option>
                   <option value="admin">Admin</option>
-                </select>
+                </SearchableSelect>
               </div>
             </div>
 

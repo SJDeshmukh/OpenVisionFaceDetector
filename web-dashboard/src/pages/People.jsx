@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import axios from 'axios';
@@ -41,8 +42,8 @@ const Toast = ({ message, type, onClose }) => (
     animate={{ opacity: 1, y: 0, scale: 1 }}
     exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.2 } }}
     className={`fixed bottom-6 right-6 z-[9999] flex items-center gap-3 px-5 py-3 rounded-xl shadow-2xl border ${
-      type === 'success' 
-        ? 'bg-emerald-50 border-emerald-100 text-emerald-800' 
+      type === 'success'
+        ? 'bg-emerald-50 border-emerald-100 text-emerald-800'
         : 'bg-rose-50 border-rose-100 text-rose-800'
     }`}
   >
@@ -227,14 +228,14 @@ const People = () => {
   const [facultyUploadProgress, setFacultyUploadProgress] = useState(null);
   const [facultyUploadResult, setFacultyUploadResult] = useState(null);
   const [facultyUploadError, setFacultyUploadError] = useState(null);
-  
+
   const [bulkImportPhase, setBulkImportPhase] = useState('cards'); // 'cards' | 'upload'
   const [selectedBulkClass, setSelectedBulkClass] = useState(null);
 
   const [activeTab, setActiveTab] = useState('people'); // 'people' | 'faculty'
   const [facultyLogins, setFacultyLogins] = useState([]);
   const [facultyLoading, setFacultyLoading] = useState(false);
-  
+
   // Faculty Edit State
   const [isFacultyEditModalOpen, setIsFacultyEditModalOpen] = useState(false);
   const [selectedFaculty, setSelectedFaculty] = useState(null);
@@ -268,7 +269,7 @@ const People = () => {
   const [parentFilter, setParentFilter] = useState('all'); // 'all' | 'linked' | 'missing'
   const [activeMenuPersonId, setActiveMenuPersonId] = useState(null);
   const [menuOpenUpward, setMenuOpenUpward] = useState(false);
-  
+
   // Multi-select & Bulk Status States
   const [selectedPersonIds, setSelectedPersonIds] = useState([]);
   const [isBulkStatusModalOpen, setIsBulkStatusModalOpen] = useState(false);
@@ -424,7 +425,7 @@ const People = () => {
       );
       addToast('Student status updated successfully', 'success');
       setIsStatusModalOpen(false);
-      
+
       updateUsersAndCache(prev => prev.map(u => {
         if (u.id === statusModalTarget.id) {
           return {
@@ -463,17 +464,17 @@ const People = () => {
       if (!v) continue;
       const val = String(v).trim();
       const normKey = String(k).toLowerCase().replace(/[^a-z0-9]/g, '_');
-      
+
       if (!parentPhone && (normKey.includes('parent') || normKey.includes('guardian') || normKey.includes('father') || normKey.includes('mother') || normKey.includes('emergency')) &&
           (normKey.includes('phone') || normKey.includes('mobile') || normKey.includes('number') || normKey.includes('contact') || normKey.includes('no') || normKey.includes('whatsapp') || normKey.includes('cell'))) {
         if (/\d{7,}/.test(val)) parentPhone = val;
       }
-      
+
       if (!parentName && (normKey.includes('parent') || normKey.includes('guardian') || normKey.includes('father') || normKey.includes('mother')) &&
           (normKey.includes('name') || normKey === 'parent' || normKey === 'guardian' || normKey === 'parents')) {
         if (!/^[\d\s+-]+$/.test(val)) parentName = val;
       }
-      
+
       if (!parentEmail && (normKey.includes('parent') || normKey.includes('guardian')) && normKey.includes('email')) {
         if (val.includes('@')) parentEmail = val;
       }
@@ -765,7 +766,7 @@ const People = () => {
   // Fetch all dynamic config (registration fields, departments, classes, bulk fields)
   const fetchConfig = () => {
     if (!user?.vendor_id) return;
-    
+
     axios.get(`${API_URL}/admin/vendors/${user.vendor_id}/registration-config`)
       .then(res => setVendorConfig(res.data.config || []))
       .catch(() => setVendorConfig([]));
@@ -856,8 +857,8 @@ const People = () => {
        const div = user.custom_data.division || user.custom_data.Section;
        const branch = user.custom_data.branch || user.custom_data.Department;
 
-       const matchedClass = vendorClasses.find(c => 
-         String(c.class_year) === String(year) && 
+       const matchedClass = vendorClasses.find(c =>
+         String(c.class_year) === String(year) &&
          String(c.division) === String(div) &&
          (!branch || String(c.branch) === String(branch))
        );
@@ -1002,7 +1003,7 @@ const People = () => {
     try {
         const url = isFacultyTab ? `${API_URL}/sync/delete-all?target=faculty` : `${API_URL}/sync/delete-all`;
         const resp = await axios.delete(url);
-        
+
         if (resp.data && resp.data.status === 'success') {
           addToast(isFacultyTab ? `All ${staffPluralLabel.toLowerCase()} accounts cleared` : `All ${peopleLabel.toLowerCase()} cleared`, 'success');
           if (isFacultyTab) {
@@ -1453,7 +1454,7 @@ const People = () => {
   // Determine columns based on Vendor Config (SuperAdmin defined)
   const registrationColumns = useMemo(() => {
     let baseColumns = [];
-    
+
     // 1. Prioritize Vendor Registration Config (Mobile Registration Fields)
     if (vendorConfig && Array.isArray(vendorConfig) && vendorConfig.length > 0) {
         baseColumns = vendorConfig.filter(field => field && field.enabled !== false).map(field => ({
@@ -1469,13 +1470,13 @@ const People = () => {
         if (['mobile_number', 'contact_number'].includes(fieldName.toLowerCase())) {
             fieldName = 'phone';
         }
-        baseColumns.push({ 
-          field: fieldName, 
-          key: fieldName, 
+        baseColumns.push({
+          field: fieldName,
+          key: fieldName,
           label: localizeBusinessLabel(f.label, terminology),
-          required: f.required, 
-          type: f.type, 
-          options: f.options 
+          required: f.required,
+          type: f.type,
+          options: f.options
         });
       });
     }
@@ -1620,14 +1621,14 @@ const People = () => {
     return (registrationColumns || []).filter((col) => {
       // Skip the Name column because it's already rendered in the first 'Student' column
       if (isNameField(col)) return false;
-      
+
       return true;
     });
   }, [registrationColumns]);
 
   const getCellValue = (person, field) => {
     let rawValue = null;
-    
+
     // Normalize field mapping: if the field is a variant of mobile number, use 'phone'
     let effectiveField = field;
     if (['mobile_number', 'mobile number', 'phone_number', 'contact', 'phone'].includes(String(field).toLowerCase())) {
@@ -1641,7 +1642,7 @@ const People = () => {
     } else if (person && person[effectiveField] !== undefined && person[effectiveField] !== null) {
       rawValue = person[effectiveField];
     }
-    
+
     // Fallback for student ID fields
     if ((rawValue === null || rawValue === '') && ['student_id', 'student id'].includes(String(effectiveField).toLowerCase())) {
       rawValue = person?.custom_data?.student_id || person?.student_id || person?.display_id;
@@ -1654,7 +1655,7 @@ const People = () => {
           .filter(Boolean).join(' - ');
       }
     }
-    
+
     if (rawValue !== null && rawValue !== undefined) {
       const v = rawValue;
       const s = typeof v === 'string' ? v.trim() : v;
@@ -1681,7 +1682,7 @@ const People = () => {
   const uniqueGroups = useMemo(() => {
     const set = new Set();
     users.forEach(u => {
-      const grp = u.hostel_room || u.custom_data?.room_number || u.custom_data?.room || 
+      const grp = u.hostel_room || u.custom_data?.room_number || u.custom_data?.room ||
         (u.custom_data?.class_year ? `${u.custom_data.class_year}${u.custom_data.division ? ` - ${u.custom_data.division}` : ''}` : null) ||
         u.class_name;
       if (grp && typeof grp === 'string' && grp.trim()) set.add(grp.trim());
@@ -1714,7 +1715,7 @@ const People = () => {
 
   const filteredUsers = useMemo(() => {
     let result = users;
-    
+
     // Filter by selected class if in class view
     if (selectedClassForView) {
       if (selectedClassForView.id === 'unassigned') {
@@ -1749,7 +1750,7 @@ const People = () => {
     // Filter by Group / Room / Class
     if (selectedGroupFilter !== 'all') {
       result = result.filter(u => {
-        const grp = (u.hostel_room || u.custom_data?.room_number || u.custom_data?.room || 
+        const grp = (u.hostel_room || u.custom_data?.room_number || u.custom_data?.room ||
           (u.custom_data?.class_year ? `${u.custom_data.class_year}${u.custom_data.division ? ` - ${u.custom_data.division}` : ''}` : null) ||
           u.class_name || '').trim().toLowerCase();
         return grp === selectedGroupFilter.trim().toLowerCase();
@@ -1810,14 +1811,14 @@ const People = () => {
     if (!searchTerm) return result;
     const lowerSearch = searchTerm.toLowerCase();
     return result.filter(u => {
-      if ((u.name || '').toLowerCase().includes(lowerSearch) || 
+      if ((u.name || '').toLowerCase().includes(lowerSearch) ||
           (String(u.id || '')).includes(lowerSearch) ||
           (String(u.display_id || '')).includes(lowerSearch) ||
           (u.phone || '').toLowerCase().includes(lowerSearch) ||
           (u.department || '').toLowerCase().includes(lowerSearch)) {
         return true;
       }
-      
+
       // Expand search across all dynamically registered fields
       for (const col of registrationColumns) {
         if (col.field) {
@@ -1827,11 +1828,11 @@ const People = () => {
           } else if (u[col.field] !== undefined && u[col.field] !== null && typeof u[col.field] !== 'object') {
             rawValue = u[col.field];
           }
-          
+
           if ((rawValue === null || rawValue === '') && ['student_id'].includes(col.field)) {
             rawValue = u?.custom_data?.student_id;
           }
-          
+
           if (rawValue !== null && rawValue !== undefined && String(rawValue).toLowerCase().includes(lowerSearch)) {
             return true;
           }
@@ -1954,7 +1955,7 @@ const People = () => {
           <h1 className="text-2xl font-bold text-slate-800">{user?.role === 'faculty' ? `My ${peopleLabel}` : `${peopleLabel} Management`}</h1>
           <p className="text-slate-500">{user?.role === 'faculty' ? `${peopleLabel} enrolled in your assigned ${groupsLabel.toLowerCase()}.` : `Manage ${peopleLabel.toLowerCase()} and their facial data.`}</p>
         </div>
-        
+
         {user?.role !== 'faculty' && (
           <div className="flex items-center gap-2">
             {activeTab === 'people' && (
@@ -2035,14 +2036,14 @@ const People = () => {
               <p className="text-sm text-slate-500 mt-1 italic">Logins created via Excel upload. Default password is <span className="text-amber-600 font-bold">1234</span> until changed.</p>
             </div>
             <div className="flex gap-2">
-              <button 
+              <button
                 onClick={handleClearAll}
                 className="flex items-center gap-2 px-4 py-2 bg-white border border-rose-200 text-rose-600 font-bold rounded-lg hover:bg-rose-50 transition-all shadow-sm"
               >
                 <Trash2 size={16} />
                 Clear All {staffPluralLabel}
               </button>
-              <button 
+              <button
                 onClick={fetchFacultyLogins}
                 disabled={facultyLoading}
                 className="flex items-center gap-2 px-4 py-2 bg-white border border-slate-200 text-slate-600 font-bold rounded-lg hover:bg-slate-50 transition-all shadow-sm disabled:opacity-50"
@@ -2135,7 +2136,7 @@ const People = () => {
                   <p className="text-sm text-slate-500">View and manage {peopleLabel.toLowerCase()} by their assigned {groupsLabel.toLowerCase()}.</p>
                 </div>
               </div>
-              
+
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                 {vendorClasses.map((cls) => {
                   const studentsInClass = users.filter(u => {
@@ -2158,21 +2159,21 @@ const People = () => {
                       <div className="absolute top-0 right-0 p-2 opacity-10 group-hover:opacity-20 transition-opacity">
                         <BookOpen size={64} className="-rotate-12 translate-x-4 translate-y-2" />
                       </div>
-                      
+
                       <div className="flex items-center gap-2 mb-3">
                         <div className="w-10 h-10 bg-blue-50 rounded-lg flex items-center justify-center text-blue-600 group-hover:bg-blue-600 group-hover:text-white transition-all">
                           <BookOpen size={20} />
                         </div>
                         <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full">{cls.division}</span>
                       </div>
-                      
+
                       <div className="relative z-10">
                         <h3 className="font-bold text-slate-800 text-lg leading-tight group-hover:text-blue-700 transition-colors">
                           {cls.class_year}
                         </h3>
                         <p className="text-sm text-slate-500 font-medium mt-1">{cls.branch}</p>
                       </div>
-                      
+
                       <div className="mt-4 pt-4 border-t border-slate-100 flex items-center justify-between text-xs font-bold text-slate-400">
                         <span>{studentsInClass} {peopleLabel.toUpperCase()}</span>
                         <span className="text-blue-500 group-hover:translate-x-1 transition-transform">VIEW ALL →</span>
@@ -2180,7 +2181,7 @@ const People = () => {
                     </button>
                   );
                 })}
-                
+
                 {/* Direct Access for unassigned students */}
                 <button
                    onClick={() => setSelectedClassForView({ id: 'unassigned', class_year: 'Unassigned', branch: `No ${groupLabel}` })}
@@ -2216,7 +2217,7 @@ const People = () => {
                       <p className="text-slate-500 font-medium mt-1">Manage {peopleLabel.toLowerCase()} and registration records for this {groupLabel.toLowerCase()}</p>
                     </div>
                   </div>
-                  <button 
+                  <button
                     onClick={handleClearAll}
                     className="flex items-center gap-2 px-5 py-2.5 bg-white border border-rose-200 text-rose-600 font-bold rounded-xl hover:bg-rose-50 transition-all shadow-sm group"
                   >
@@ -2284,7 +2285,7 @@ const People = () => {
                 {/* Department / Branch Filter */}
                 {uniqueDepartments.length > 0 && (
                   <div className="flex items-center">
-                    <select
+                    <SearchableSelect
                       value={selectedDeptFilter}
                       onChange={(e) => setSelectedDeptFilter(e.target.value)}
                       className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all cursor-pointer"
@@ -2293,14 +2294,14 @@ const People = () => {
                       {uniqueDepartments.map(dept => (
                         <option key={dept} value={dept}>{dept}</option>
                       ))}
-                    </select>
+                    </SearchableSelect>
                   </div>
                 )}
 
                 {/* Group / Room / Class Filter */}
                 {uniqueGroups.length > 0 && (
                   <div className="flex items-center">
-                    <select
+                    <SearchableSelect
                       value={selectedGroupFilter}
                       onChange={(e) => setSelectedGroupFilter(e.target.value)}
                       className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all cursor-pointer"
@@ -2309,13 +2310,13 @@ const People = () => {
                       {uniqueGroups.map(grp => (
                         <option key={grp} value={grp}>{grp}</option>
                       ))}
-                    </select>
+                    </SearchableSelect>
                   </div>
                 )}
 
                 {/* Face Registration Status Filter */}
                 <div className="flex items-center">
-                  <select
+                  <SearchableSelect
                     value={faceFilter}
                     onChange={(e) => setFaceFilter(e.target.value)}
                     className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all cursor-pointer"
@@ -2323,13 +2324,13 @@ const People = () => {
                     <option value="all">All Photos (Face Status)</option>
                     <option value="registered">With Photo (Registered)</option>
                     <option value="missing">Missing Photo</option>
-                  </select>
+                  </SearchableSelect>
                 </div>
 
                 {/* Batch / Year of Passing Filter */}
                 {(isHostel || schoolFlow) && uniqueBatches.length > 0 && (
                   <div className="flex items-center">
-                    <select
+                    <SearchableSelect
                       value={selectedBatchFilter}
                       onChange={(e) => setSelectedBatchFilter(e.target.value)}
                       className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all cursor-pointer"
@@ -2338,14 +2339,14 @@ const People = () => {
                       {uniqueBatches.map(b => (
                         <option key={b} value={b}>{b}</option>
                       ))}
-                    </select>
+                    </SearchableSelect>
                   </div>
                 )}
 
                 {/* Parent Status Filter (for student / hostel records) */}
                 {schoolFlow && (
                   <div className="flex items-center">
-                    <select
+                    <SearchableSelect
                       value={parentFilter}
                       onChange={(e) => setParentFilter(e.target.value)}
                       className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all cursor-pointer"
@@ -2353,7 +2354,7 @@ const People = () => {
                       <option value="all">All Parent Links</option>
                       <option value="linked">Parent Linked</option>
                       <option value="missing">Missing Parent Info</option>
-                    </select>
+                    </SearchableSelect>
                   </div>
                 )}
 
@@ -2501,7 +2502,7 @@ const People = () => {
                                     >
                                       <Edit2 size={16} />
                                     </button>
-                                    
+
                                     {/* Resident Lifecycle Action Menu */}
                                     <div className="relative">
                                       <button
@@ -2761,24 +2762,32 @@ const People = () => {
                           {registrationFieldTypeLabel(inputType)}
                         </span>
                       </label>
-                      {['select', 'dropdown', 'multiselect'].includes(inputType) ? (
+                      {inputType === 'multiselect' ? (
                         <select
-                          multiple={inputType === 'multiselect'}
-                          value={inputType === 'multiselect'
-                            ? (Array.isArray(formData[fieldKey]) ? formData[fieldKey] : [])
-                            : (formData[fieldKey] || '')}
+                          multiple
+                          value={Array.isArray(formData[fieldKey]) ? formData[fieldKey] : []}
                           onChange={(e) => setFormData({
                             ...formData,
-                            [fieldKey]: inputType === 'multiselect'
-                              ? Array.from(e.target.selectedOptions, option => option.value)
-                              : e.target.value
+                            [fieldKey]: Array.from(e.target.selectedOptions, option => option.value)
                           })}
                           className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                           required={col.required}
                         >
-                          {inputType !== 'multiselect' && <option value="">-- Select {col.label} --</option>}
                           {options.map(option => <option key={String(option)} value={option}>{option}</option>)}
                         </select>
+                      ) : ['select', 'dropdown'].includes(inputType) ? (
+                        <SearchableSelect
+                          value={formData[fieldKey] || ''}
+                          onChange={(e) => setFormData({
+                            ...formData,
+                            [fieldKey]: e.target.value
+                          })}
+                          className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                          required={col.required}
+                        >
+                          <option value="">-- Select {col.label} --</option>
+                          {options.map(option => <option key={String(option)} value={option}>{option}</option>)}
+                        </SearchableSelect>
                       ) : (
                         <input
                           type={inputType}
@@ -2792,7 +2801,7 @@ const People = () => {
                     </div>
                   );
                 })}
-                
+
                 {/* Canonical Branch Selection for Hostel Residents */}
                 {isHostel && (
                   <div className="space-y-2">
@@ -2800,7 +2809,7 @@ const People = () => {
                       {branchField?.label || 'Branch'} <span className="text-red-500 ml-1">*</span>
                     </label>
                     <div className="relative">
-                      <select
+                      <SearchableSelect
                         value={formData.branch || ''}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -2818,7 +2827,7 @@ const People = () => {
                         {hostelBranchOptions.map(br => (
                           <option key={br} value={br}>{br}</option>
                         ))}
-                      </select>
+                      </SearchableSelect>
                     </div>
                   </div>
                 )}
@@ -2831,7 +2840,7 @@ const People = () => {
                       {(requiresClassroomAllocation || classField.required) && <span className="text-red-500 ml-1">*</span>}
                     </label>
                     <div className="relative">
-                      <select
+                      <SearchableSelect
                         value={formData.class_id != null ? String(formData.class_id) : ''}
                         onChange={(e) => {
                           const cid = e.target.value;
@@ -2839,8 +2848,8 @@ const People = () => {
                           const classKey = normalizedFieldKey(classField);
                           if (sel) {
                             const classDisplayValue = sel.label || [sel.class_year, sel.branch, sel.division].filter(Boolean).join(' ');
-                            setFormData(prev => ({ 
-                              ...prev, 
+                            setFormData(prev => ({
+                              ...prev,
                               ...(classKey && classKey !== 'class_id' ? { [classKey]: classDisplayValue } : {}),
                               class_id: String(cid),
                               class_year: sel.class_year,
@@ -2866,7 +2875,7 @@ const People = () => {
                             {c.label || `${c.class_year} - ${c.branch} (${c.division})`}
                           </option>
                         ))}
-                      </select>
+                      </SearchableSelect>
                     </div>
                   </div>
                 )}
@@ -3088,7 +3097,7 @@ const People = () => {
               <h2 className="text-xl font-bold text-slate-800">
                 {bulkImportProgress === 'mapping' ? 'Map Spreadsheet Headers & Types' : `Bulk Import ${peopleLabel}`}
               </h2>
-              <button 
+              <button
                 onClick={() => {
                   setIsBulkImportModalOpen(false);
                   setBulkImportError(null);
@@ -3096,20 +3105,20 @@ const People = () => {
                   setBulkMappingRequest(null);
                   setBulkImportPhase(requiresClassroomAllocation ? 'cards' : 'upload');
                   setSelectedBulkClass(null);
-                }} 
+                }}
                 className="p-2 hover:bg-slate-200 rounded-lg transition-colors"
               >
                 <X size={20} className="text-slate-500" />
               </button>
             </div>
-            
+
             <div className={`p-8 text-center ${bulkImportPhase === 'cards' || bulkImportProgress === 'mapping' ? 'max-h-[75vh] overflow-y-auto' : ''}`}>
               {bulkImportPhase === 'cards' ? (
                 <>
                   <BookOpen size={48} className="mx-auto text-blue-500 mb-4 opacity-80" />
                   <h3 className="text-lg font-bold text-slate-800 mb-2">Select Target {groupLabel}</h3>
                   <p className="text-sm text-slate-500 mb-6">Which {groupLabel.toLowerCase()} are these {peopleLabel.toLowerCase()} from? Their records will be auto-assigned to this {groupLabel.toLowerCase()}.</p>
-                  
+
                   <div className="grid grid-cols-1 gap-3">
                     {vendorClasses.map((cls) => (
                       <button
@@ -3129,7 +3138,7 @@ const People = () => {
                         <span className="text-xs text-slate-500">{cls.subjects || 'Multiple Subjects'}</span>
                       </button>
                     ))}
-                    
+
                     {(!requiresClassroomAllocation || vendorClasses.length === 0 || academicImportEnabled) && <button
                       onClick={() => {
                         setSelectedBulkClass(null);
@@ -3149,30 +3158,30 @@ const People = () => {
                   >
                     <ChevronLeft size={14} /> Back to {groupLabel} Selection
                   </button>}
-                  
+
                   <div className="w-20 h-20 bg-blue-50 rounded-3xl flex items-center justify-center mx-auto mb-6 text-blue-600 ring-4 ring-blue-50/50">
                     <Upload size={32} />
                   </div>
                   <h3 className="text-lg font-semibold text-slate-800 mb-2">Upload {selectedBulkClass ? `${selectedBulkClass.class_year} - ${selectedBulkClass.branch}` : 'Registration'} File</h3>
                   <p className="text-slate-500 text-sm mb-6 leading-relaxed">
-                    {selectedBulkClass 
+                    {selectedBulkClass
                       ? `Select the Excel/CSV file for ${peopleLabel.toLowerCase()} of ${selectedBulkClass.class_year} ${selectedBulkClass.division}.`
                       : `Upload a CSV or Excel file containing your ${peopleLabel.toLowerCase()} data. Headers will be reviewed and mapped before importing.`
                     }
                   </p>
-                  
+
                   <div className="flex flex-col gap-3">
                     <label className="flex items-center justify-center gap-2 w-full py-3 px-4 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-all cursor-pointer font-medium shadow-lg shadow-blue-500/30">
-                      <input 
-                        type="file" 
-                        className="hidden" 
+                      <input
+                        type="file"
+                        className="hidden"
                         accept=".csv, .xls, .xlsx"
                         onChange={async (e) => {
                           const file = e.target.files[0];
                           if (!file) return;
                           await handleSpreadsheetFileSelected(file);
                           e.target.value = '';
-                        }} 
+                        }}
                       />
                       <Upload size={18} />
                       Select File
@@ -3270,7 +3279,7 @@ const People = () => {
                             <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                               System Role Mapping
                             </label>
-                            <select
+                            <SearchableSelect
                               value={field.role || 'custom'}
                               onChange={(e) => updateFieldRole(field.header, e.target.value)}
                               className="w-full text-xs bg-white border border-slate-200 rounded-lg p-1.5 font-normal text-slate-700 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -3292,7 +3301,7 @@ const People = () => {
                               <option value="parent_name">Parent / Guardian Name</option>
                               <option value="parent_phone">Parent / Guardian Phone</option>
                               <option value="custom">Custom Field</option>
-                            </select>
+                            </SearchableSelect>
                           </div>
 
                           <div className="flex items-center sm:justify-end gap-2 pt-2 sm:pt-4">
@@ -3318,7 +3327,7 @@ const People = () => {
                               </label>
                               <span className="text-[10px] text-slate-400">Detected from Excel + custom additions</span>
                             </div>
-                            
+
                             <div className="flex flex-wrap gap-1.5 mb-2 max-h-24 overflow-y-auto">
                               {(field.options || []).map((opt, optIdx) => (
                                 <span key={optIdx} className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 border border-blue-200/70 rounded-full text-xs font-medium">
@@ -3637,7 +3646,7 @@ const People = () => {
       {/* Staff edit modal. */}
       {isFacultyEditModalOpen && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-          <motion.div 
+          <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 20 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             className="bg-white rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden border border-slate-200"
@@ -3651,7 +3660,7 @@ const People = () => {
                 <X size={20} className="text-slate-500" />
               </button>
             </div>
-            
+
             <form onSubmit={saveFacultyChanges} className="p-6 space-y-4">
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
@@ -3779,7 +3788,7 @@ const People = () => {
                 <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wider">
                   Target Lifecycle Status
                 </label>
-                <select
+                <SearchableSelect
                   value={statusModalData.status}
                   onChange={(e) => setStatusModalData(prev => ({ ...prev, status: e.target.value }))}
                   className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium text-slate-800"
@@ -3789,7 +3798,7 @@ const People = () => {
                   <option value="left_college">Left College (Login & Attendance Disabled)</option>
                   <option value="left_hostel">Left Hostel (Hostel Attendance & Occupancy Disabled)</option>
                   <option value="suspended">Suspended (Temporary Access Blocked)</option>
-                </select>
+                </SearchableSelect>
               </div>
 
               <div className={`p-3.5 rounded-xl text-xs leading-relaxed border ${
@@ -4014,7 +4023,7 @@ const People = () => {
                 <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wider">
                   Target Lifecycle Status
                 </label>
-                <select
+                <SearchableSelect
                   value={bulkStatusData.status}
                   onChange={(e) => setBulkStatusData(prev => ({ ...prev, status: e.target.value }))}
                   className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium text-slate-800 cursor-pointer"
@@ -4024,7 +4033,7 @@ const People = () => {
                   <option value="left_college">Left College (Login & Attendance Disabled)</option>
                   {isHostel && <option value="left_hostel">Left Hostel (Hostel Attendance & Occupancy Disabled)</option>}
                   <option value="suspended">Suspended (Temporary Access Blocked)</option>
-                </select>
+                </SearchableSelect>
               </div>
 
               <div className={`p-3.5 rounded-xl text-xs leading-relaxed border ${
@@ -4298,7 +4307,7 @@ const People = () => {
                                   {p.id ? (
                                     <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-600">
                                       WhatsApp language
-                                      <select
+                                      <SearchableSelect
                                         value={p.preferred_language || 'en'}
                                         disabled={parentLanguageSaving === p.id}
                                         onChange={(event) => handleParentLanguageChange(p.id, event.target.value)}
@@ -4307,7 +4316,7 @@ const People = () => {
                                         <option value="en">English</option>
                                         <option value="hi">हिंदी</option>
                                         <option value="mr">मराठी</option>
-                                      </select>
+                                      </SearchableSelect>
                                     </label>
                                   ) : null}
                                   <span className={`px-2.5 py-1 font-bold rounded-lg text-[10px] uppercase tracking-wider ${
@@ -4374,11 +4383,11 @@ const People = () => {
       {/* Toast Notifications */}
       <AnimatePresence>
         {toasts.map(toast => (
-          <Toast 
-            key={toast.id} 
-            message={toast.message} 
-            type={toast.type} 
-            onClose={() => setToasts(prev => prev.filter(t => t.id !== toast.id))} 
+          <Toast
+            key={toast.id}
+            message={toast.message}
+            type={toast.type}
+            onClose={() => setToasts(prev => prev.filter(t => t.id !== toast.id))}
           />
         ))}
       </AnimatePresence>

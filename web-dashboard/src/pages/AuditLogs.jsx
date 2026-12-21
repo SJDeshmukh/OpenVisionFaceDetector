@@ -1,3 +1,4 @@
+import SearchableSelect from "../components/SearchableSelect";
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { Shield, Clock, Search, Filter, AlertCircle, CheckCircle } from 'lucide-react';
@@ -29,13 +30,13 @@ const AuditLogs = () => {
   };
 
   const filteredLogs = logs.filter(log => {
-    const matchesSearch = 
+    const matchesSearch =
       (log.actor_username?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
       (log.action?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
       (log.target_vendor_id?.toString() || '').includes(searchTerm);
-      
+
     const matchesAction = actionFilter === 'all' || log.action === actionFilter;
-    
+
     return matchesSearch && matchesAction;
   });
 
@@ -64,7 +65,7 @@ const AuditLogs = () => {
         </div>
         <div className="flex items-center gap-2">
             <Filter size={20} className="text-slate-400" />
-            <select
+            <SearchableSelect
                 className="border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 value={actionFilter}
                 onChange={(e) => setActionFilter(e.target.value)}
@@ -73,7 +74,7 @@ const AuditLogs = () => {
                 {uniqueActions.map(action => (
                     <option key={action} value={action}>{action}</option>
                 ))}
-            </select>
+            </SearchableSelect>
         </div>
       </div>
 

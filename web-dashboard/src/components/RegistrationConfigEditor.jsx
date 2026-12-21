@@ -1,3 +1,4 @@
+import SearchableSelect from "./SearchableSelect";
 import React, { useState } from 'react';
 import { Plus, Trash2, GripVertical } from 'lucide-react';
 
@@ -80,7 +81,7 @@ const RegistrationConfigEditor = ({ config, onChange }) => {
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-500 mb-1">Input Type</label>
-                  <select
+                  <SearchableSelect
                     value={field.type}
                     onChange={(e) => updateField(index, 'type', e.target.value)}
                     className="w-full p-1.5 text-sm border rounded focus:ring-1 focus:ring-indigo-500 outline-none bg-white"
@@ -90,7 +91,7 @@ const RegistrationConfigEditor = ({ config, onChange }) => {
                     <option value="date">Date Input</option>
                     <option value="select">Dropdown (Select)</option>
                     <option value="multiselect">Multi-Select</option>
-                  </select>
+                  </SearchableSelect>
                 </div>
                 <div className="flex items-center pt-5">
                   <label className="flex items-center gap-2 cursor-pointer">
