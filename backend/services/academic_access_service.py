@@ -149,6 +149,17 @@ def _program_in_branch_scope(conn, vendor_id, username, program_id):
     return bool(cursor.fetchone())
 
 
+def _session_program_in_branch_scope(conn, vendor_id, username, session_id, program_id):
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT 1 FROM academic_branch_admin_scopes
+           WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
+             AND academic_session_id = ? AND program_id = ? AND is_active = 1 LIMIT 1""",
+        (vendor_id, username, session_id, program_id),
+    )
+    return bool(cursor.fetchone())
+
+
 def _class_in_actor_scope(conn, vendor_id, username, role, class_id):
     if role in INSTITUTION_ADMIN_ROLES:
         cursor = conn.cursor()
@@ -455,30 +466,50 @@ def save_academic_subject(conn, vendor_id, actor, payload):
     ensure_academic_access_tables(conn)
     if not isinstance(payload, dict):
         raise AcademicLifecycleError("Subject payload must be an object")
-    try:
-        class_id = int(payload.get("class_id"))
-    except (TypeError, ValueError) as exc:
-        raise AcademicLifecycleError("A branch and year class is required") from exc
     name = " ".join(str(payload.get("name") or "").strip().split())
     if not name or len(name) > 150:
         raise AcademicLifecycleError("Subject name is required and must be 150 characters or fewer")
-    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
-        raise AcademicLifecycleError("This branch and year are outside your assigned branch", "FORBIDDEN", 403)
     cursor = conn.cursor()
-    cursor.execute(
-        "SELECT academic_session_id, program_id, year_of_study FROM classes WHERE id = ? AND vendor_id = ?",
-        (class_id, vendor_id),
-    )
-    class_row = cursor.fetchone()
-    if not class_row or any(value is None for value in class_row[:3]):
-        raise AcademicLifecycleError("The selected class is not linked to a branch and year")
+    if payload.get("class_id") not in (None, ""):
+        try:
+            class_id = int(payload.get("class_id"))
+        except (TypeError, ValueError) as exc:
+            raise AcademicLifecycleError("A valid branch and year class is required") from exc
+        if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
+            raise AcademicLifecycleError("This branch and year are outside your assigned branch", "FORBIDDEN", 403)
+        cursor.execute(
+            "SELECT academic_session_id, program_id, year_of_study FROM classes WHERE id = ? AND vendor_id = ?",
+            (class_id, vendor_id),
+        )
+        scope_row = cursor.fetchone()
+    else:
+        try:
+            session_id = int(payload.get("academic_session_id"))
+            program_id = int(payload.get("program_id"))
+            year_of_study = int(payload.get("year_of_study"))
+        except (TypeError, ValueError) as exc:
+            raise AcademicLifecycleError("Session, branch and year are required") from exc
+        if not _session_program_in_branch_scope(conn, vendor_id, actor, session_id, program_id):
+            raise AcademicLifecycleError("This session and branch are outside your assigned scope", "FORBIDDEN", 403)
+        cursor.execute(
+            "SELECT duration_years FROM academic_programs WHERE id = ? AND vendor_id = ? AND is_active = 1",
+            (program_id, vendor_id),
+        )
+        program = cursor.fetchone()
+        if not program:
+            raise AcademicLifecycleError("Branch/program not found", "PROGRAM_NOT_FOUND", 404)
+        if year_of_study < 1 or year_of_study > int(program[0]):
+            raise AcademicLifecycleError(f"Year of study must be between 1 and {int(program[0])}")
+        scope_row = (session_id, program_id, year_of_study)
+    if not scope_row or any(value is None for value in scope_row[:3]):
+        raise AcademicLifecycleError("The selected scope is not linked to a session, branch and year")
     cursor.execute(
         """INSERT INTO academic_subjects
            (vendor_id, academic_session_id, program_id, year_of_study, name, created_by)
            VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(vendor_id, academic_session_id, program_id, year_of_study, name)
            DO UPDATE SET is_active = 1, updated_at = CURRENT_TIMESTAMP""",
-        (vendor_id, int(class_row[0]), int(class_row[1]), int(class_row[2]), name, actor),
+        (vendor_id, int(scope_row[0]), int(scope_row[1]), int(scope_row[2]), name, actor),
     )
 
 
@@ -539,7 +570,7 @@ def list_academic_access(conn, vendor_id, username, role):
         cursor.execute(
             """SELECT s.id, s.username, s.academic_session_id, s.program_id,
                       s.is_active, ses.code AS session_code, p.code AS program_code,
-                      p.name AS program_name
+                      p.name AS program_name, p.duration_years, p.structure, p.semesters_per_year
                FROM academic_branch_admin_scopes s
                JOIN academic_sessions ses ON ses.id = s.academic_session_id AND ses.vendor_id = s.vendor_id
                JOIN academic_programs p ON p.id = s.program_id AND p.vendor_id = s.vendor_id
@@ -551,14 +582,14 @@ def list_academic_access(conn, vendor_id, username, role):
         cursor.execute(
             """SELECT s.id, s.username, s.academic_session_id, s.program_id,
                       s.is_active, ses.code AS session_code, p.code AS program_code,
-                      p.name AS program_name
+                      p.name AS program_name, p.duration_years, p.structure, p.semesters_per_year
                FROM academic_branch_admin_scopes s
                JOIN academic_sessions ses ON ses.id = s.academic_session_id AND ses.vendor_id = s.vendor_id
                JOIN academic_programs p ON p.id = s.program_id AND p.vendor_id = s.vendor_id
                WHERE s.vendor_id = ? ORDER BY s.username, ses.start_date DESC, p.code""",
             (vendor_id,),
         )
-    branch_scope_cols = ["id", "username", "academic_session_id", "program_id", "is_active", "session_code", "program_code", "program_name"]
+    branch_scope_cols = ["id", "username", "academic_session_id", "program_id", "is_active", "session_code", "program_code", "program_name", "duration_years", "structure", "semesters_per_year"]
     branch_scopes = [_dict(row, branch_scope_cols) for row in (cursor.fetchall() or [])]
 
     if role == "year_admin":
@@ -648,6 +679,12 @@ def list_academic_access(conn, vendor_id, username, role):
         timetable_cols = ["id", "class_id", "faculty_username", "subject_name", "weekday", "period_number", "start_time", "end_time", "room", "class_label"]
         timetable = [_dict(row, timetable_cols) for row in (cursor.fetchall() or [])]
     program_ids = {int(item["program_id"]) for item in classes if item.get("program_id") is not None}
+    if role == "branch_admin":
+        program_ids.update(
+            int(item["program_id"])
+            for item in branch_scopes
+            if item.get("program_id") is not None
+        )
     ensure_default_academic_event_types(conn, vendor_id, program_ids, username)
     event_types = []
     calendar_events = []
@@ -687,7 +724,24 @@ def list_academic_access(conn, vendor_id, username, role):
             if hasattr(value, "isoformat"):
                 item["event_date"] = value.isoformat()
     subjects = []
-    scope_pairs = sorted({(int(item["academic_session_id"]), int(item["program_id"]), int(item["year_of_study"])) for item in classes if item.get("academic_session_id") is not None and item.get("program_id") is not None and item.get("year_of_study") is not None})
+    scope_pairs = {
+        (int(item["academic_session_id"]), int(item["program_id"]), int(item["year_of_study"]))
+        for item in classes
+        if item.get("academic_session_id") is not None
+        and item.get("program_id") is not None
+        and item.get("year_of_study") is not None
+    }
+    if role == "branch_admin":
+        for item in branch_scopes:
+            if item.get("academic_session_id") is None or item.get("program_id") is None:
+                continue
+            for year_of_study in range(1, max(1, int(item.get("duration_years") or 1)) + 1):
+                scope_pairs.add((
+                    int(item["academic_session_id"]),
+                    int(item["program_id"]),
+                    year_of_study,
+                ))
+    scope_pairs = sorted(scope_pairs)
     for session_id, program_id, year_of_study in scope_pairs:
         cursor.execute(
             """INSERT INTO academic_subjects (vendor_id, academic_session_id, program_id, year_of_study, name, created_by)
@@ -706,7 +760,14 @@ def list_academic_access(conn, vendor_id, username, role):
         )
         subject_cols = ["id", "academic_session_id", "program_id", "year_of_study", "name", "program_code"]
         subjects.extend(_dict(row, subject_cols) for row in (cursor.fetchall() or []))
-    session_ids = sorted({int(item["academic_session_id"]) for item in classes if item.get("academic_session_id") is not None})
+    session_ids = {int(item["academic_session_id"]) for item in classes if item.get("academic_session_id") is not None}
+    if role == "branch_admin":
+        session_ids.update(
+            int(item["academic_session_id"])
+            for item in branch_scopes
+            if item.get("academic_session_id") is not None
+        )
+    session_ids = sorted(session_ids)
     institution_holidays = []
     if role in INSTITUTION_ADMIN_ROLES:
         cursor.execute(

@@ -321,3 +321,53 @@ def test_subject_is_specific_to_branch_and_year(access_db):
         assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
             "faculty_username": "faculty@example.edu", "class_id": year_two, "subject_name": "Programming I",
         })
+
+
+def test_subject_can_be_created_from_branch_scope_without_a_class(access_db):
+    session = create_academic_session(access_db, 8, {
+        "code": "2027-28", "name": "2027-28", "start_date": "2027-06-01",
+        "end_date": "2028-05-31", "status": "ACTIVE",
+    }, "institution@example.edu")
+    program = create_academic_program(access_db, 8, {
+        "code": "BE-IT", "name": "B.E. Information Technology", "duration_years": 4,
+        "structure": "SEMESTER", "semesters_per_year": 2,
+    }, "institution@example.edu")
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+
+    save_academic_subject(access_db, 8, "branch@example.edu", {
+        "academic_session_id": session, "program_id": program,
+        "year_of_study": 3, "name": "Operating Systems",
+    })
+    access_db.commit()
+
+    subject = access_db.execute(
+        """SELECT academic_session_id, program_id, year_of_study, name
+           FROM academic_subjects WHERE vendor_id = 8"""
+    ).fetchone()
+    assert tuple(subject) == (session, program, 3, "Operating Systems")
+    result = list_academic_access(access_db, 8, "branch@example.edu", "branch_admin")
+    assert result["classes"] == []
+    assert result["branch_scopes"][0]["duration_years"] == 4
+    assert result["subjects"][0]["name"] == "Operating Systems"
+
+
+def test_subject_scope_rejects_unassigned_branch_and_invalid_year(access_db):
+    session, program, other_program, _, _ = _structure(access_db)
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+
+    with pytest.raises(AcademicLifecycleError) as forbidden:
+        save_academic_subject(access_db, 8, "branch@example.edu", {
+            "academic_session_id": session, "program_id": other_program,
+            "year_of_study": 1, "name": "Statistics",
+        })
+    assert forbidden.value.status == 403
+
+    with pytest.raises(AcademicLifecycleError, match="between 1 and 4"):
+        save_academic_subject(access_db, 8, "branch@example.edu", {
+            "academic_session_id": session, "program_id": program,
+            "year_of_study": 5, "name": "Invalid Year Subject",
+        })

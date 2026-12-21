@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Users, ClipboardList, Video, FileText, Settings,
   Shield, Bell, LogOut, CalendarClock, DollarSign, Activity,
-  Menu, X, FileCheck, Zap, ChevronRight, Building2, GraduationCap, UserCog
+  Menu, X, FileCheck, Zap, ChevronRight, Building2, GraduationCap, UserCog, BookOpen
 } from 'lucide-react';
 import { Image as ImageIcon } from 'lucide-react';
 import BrandLogo from './BrandLogo';
@@ -63,7 +63,11 @@ const facultyNavItems = [
 ];
 
 const branchAdminNavItems = [
-  { name: 'Branch Workspace', path: '/branch-workspace', icon: UserCog },
+  { name: 'Faculty', path: '/branch-faculty', icon: Users },
+  { name: 'Subjects', path: '/branch-subjects', icon: BookOpen },
+  { name: 'Faculty Assignments', path: '/branch-assignments', icon: UserCog },
+  { name: 'Timetable', path: '/branch-timetable', icon: CalendarClock },
+  { name: 'Academic Calendar', path: '/branch-calendar', icon: CalendarClock },
   { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
   { name: 'Bulk Attendance', path: '/bulk-image-attendance', icon: ClipboardList },
 ];
@@ -72,6 +76,26 @@ const yearAdminNavItems = [
   { name: 'Year Overview', path: '/institution-access', icon: UserCog },
   { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
 ];
+
+const roleDisplayName = (user) => {
+  const role = String(user?.role || '').toLowerCase();
+  const labels = {
+    super_admin: 'Super Administrator',
+    vendor_admin: ['school', 'college'].includes(String(user?.vertical || '').toLowerCase()) ? 'College Administrator' : 'Administrator',
+    admin: 'Administrator',
+    owner: 'Owner',
+    year_admin: 'Year Administrator',
+    branch_admin: 'Branch Administrator',
+    faculty: 'Faculty',
+    staff: 'Staff',
+    rector: 'Rector',
+    hod: 'HOD',
+    parent: 'Parent',
+    student: 'Student',
+  };
+  if (labels[role]) return labels[role];
+  return usesStudentRecords(user?.vertical) ? 'Student' : 'Employee';
+};
 
 /* ── Variants ── */
 const navItemVariants = {
@@ -343,7 +367,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
                 <p className="text-[10px] truncate capitalize" style={{ color: 'var(--user-chip-text)' }}>
                   {staffSession
                     ? `${staffSession.role.toUpperCase()}${staffSession.department ? ` · ${staffSession.department}` : ''}`
-                    : (user?.role === 'admin' ? 'Administrator' : (usesStudentRecords(user?.vertical) ? 'Student' : 'Employee'))}
+                    : roleDisplayName(user)}
                 </p>
               </div>
             </div>
@@ -427,7 +451,7 @@ export const Topbar = ({ onToggleSidebar }) => {
               {staffSession ? staffSession.name : (user?.username || 'Guest')}
             </p>
             <p className="text-[10px] capitalize" style={{ color: 'var(--user-chip-text)' }}>
-              {staffSession ? staffSession.role : (user?.role === 'admin' ? 'Admin' : (usesStudentRecords(user?.vertical) ? 'Student' : 'Employee'))}
+              {staffSession ? staffSession.role : roleDisplayName(user)}
             </p>
           </div>
         </div>

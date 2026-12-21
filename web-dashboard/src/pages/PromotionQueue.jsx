@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { CheckCircle2, ChevronDown, ChevronUp, GraduationCap, Send, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronUp, GraduationCap, Save, Send, XCircle } from 'lucide-react';
 import { API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
 import { confirmDialog } from '../lib/dialogService';
@@ -14,6 +14,7 @@ export default function PromotionQueue() {
   const [batches, setBatches] = useState([]);
   const [form, setForm] = useState({ source_class_id: '', target_session_id: '' });
   const [expanded, setExpanded] = useState(null);
+  const [statusFilter, setStatusFilter] = useState('ALL');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
 
@@ -35,6 +36,18 @@ export default function PromotionQueue() {
     session => String(session.id) !== String(selectedClass?.academic_session_id) &&
       (!selectedClass?.session_start || new Date(session.start_date) > new Date(selectedClass.session_start)),
   );
+  const visibleBatches = statusFilter === 'ALL'
+    ? batches
+    : batches.filter(batch => batch.status === statusFilter);
+  const queueCounts = useMemo(() => batches.reduce((counts, batch) => ({
+    ...counts, [batch.status]: (counts[batch.status] || 0) + 1,
+  }), {}), [batches]);
+
+  useEffect(() => {
+    if (selectedClass && targetSessions.length === 1 && !form.target_session_id) {
+      setForm(current => ({ ...current, target_session_id: String(targetSessions[0].id) }));
+    }
+  }, [selectedClass, targetSessions, form.target_session_id]);
 
   const createQueue = async event => {
     event.preventDefault(); setBusy(true); setMessage('');
@@ -65,6 +78,17 @@ export default function PromotionQueue() {
         target_division: item.target_division || '', target_roll_number: item.target_roll_number || '',
       })),
     });
+  };
+
+  const save = async batch => {
+    setBusy(true); setMessage('');
+    try {
+      await saveDraft(batch);
+      setMessage('Draft saved. Student enrolments have not been changed.');
+      await load();
+      setExpanded(batch.id);
+    } catch (error) { setMessage(error.response?.data?.error || 'Unable to save the draft queue.'); }
+    finally { setBusy(false); }
   };
 
   const submit = async batch => {
@@ -125,7 +149,7 @@ export default function PromotionQueue() {
         <label className="text-xs font-medium text-slate-600">Source class
           <select required className={input} value={form.source_class_id} onChange={event => setForm({ source_class_id: event.target.value, target_session_id: '' })}>
             <option value="">Select year, branch and division</option>
-            {options.classes.map(item => <option key={item.id} value={item.id}>{item.session_code} · {item.program_code} · Year {item.year_of_study} · {item.label || item.division}</option>)}
+            {options.classes.map(item => <option key={item.id} value={item.id} disabled={!item.active_student_count || item.has_open_queue}>{item.session_code} · {item.program_code} · Year {item.year_of_study} · {item.label || item.division} · {item.active_student_count || 0} students{item.has_open_queue ? ' · queue already open' : ''}</option>)}
           </select>
         </label>
         <label className="text-xs font-medium text-slate-600">Target academic session
@@ -134,14 +158,23 @@ export default function PromotionQueue() {
             {targetSessions.map(session => <option key={session.id} value={session.id}>{session.code} · {session.status}</option>)}
           </select>
         </label>
-        <button disabled={busy || !selectedClass} className="mt-5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Load students</button>
+        <button disabled={busy || !selectedClass || !form.target_session_id || !selectedClass.active_student_count || selectedClass.has_open_queue} className="mt-5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Create draft queue</button>
       </div>
+      {options.classes.length === 0 && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">No eligible source classes are available. The College Admin must first configure an active session, branch, year/division and student enrolments.</p>}
+      {selectedClass && targetSessions.length === 0 && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">No later academic session is configured. Ask the College Admin to create the next session before preparing promotions.</p>}
+      <p className="mt-3 text-xs text-slate-500">Creating a draft does not promote anyone. Students remain in their current enrolments until the queue is submitted and approved by the College Admin.</p>
     </form>
 
     <section className="space-y-3">
-      <h2 className="font-bold text-slate-800">Promotion queues</h2>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div className="rounded-xl border bg-white p-4"><p className="text-xs font-medium text-slate-500">Draft queues</p><strong className="mt-1 block text-2xl text-amber-600">{queueCounts.DRAFT || 0}</strong></div>
+        <div className="rounded-xl border bg-white p-4"><p className="text-xs font-medium text-slate-500">Waiting for approval</p><strong className="mt-1 block text-2xl text-blue-600">{queueCounts.SUBMITTED || 0}</strong></div>
+        <div className="rounded-xl border bg-white p-4"><p className="text-xs font-medium text-slate-500">Applied</p><strong className="mt-1 block text-2xl text-emerald-600">{queueCounts.APPLIED || 0}</strong></div>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-bold text-slate-800">Promotion queues</h2><select aria-label="Filter promotion queues by status" className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="ALL">All statuses</option><option value="DRAFT">Draft</option><option value="SUBMITTED">Waiting for approval</option><option value="APPLIED">Applied</option><option value="CANCELLED">Cancelled / rejected</option></select></div>
       {batches.length === 0 && <div className="rounded-xl border bg-white p-6 text-sm text-slate-500">No promotion queues have been created.</div>}
-      {batches.map(batch => {
+      {batches.length > 0 && visibleBatches.length === 0 && <div className="rounded-xl border bg-white p-6 text-sm text-slate-500">No queues match this status filter.</div>}
+      {visibleBatches.map(batch => {
         const open = expanded === batch.id;
         const editable = batch.status === 'DRAFT';
         const selected = batch.items.filter(item => Boolean(item.selected)).length;
@@ -152,14 +185,14 @@ export default function PromotionQueue() {
           </button>
           {open && <div className="border-t p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><p className="text-sm text-slate-600"><strong>{selected}</strong> selected. Deselect students who must remain in the current year.</p>{editable && <div className="flex gap-2"><button type="button" onClick={() => setBatches(current => current.map(row => row.id === batch.id ? { ...row, items: row.items.map(item => ({ ...item, selected: 1 })) } : row))} className="text-xs font-semibold text-indigo-600">Select all</button><button type="button" onClick={() => setBatches(current => current.map(row => row.id === batch.id ? { ...row, items: row.items.map(item => ({ ...item, selected: 0 })) } : row))} className="text-xs font-semibold text-slate-500">Clear all</button></div>}</div>
-            <div className="max-h-[460px] divide-y overflow-auto rounded-lg border">{batch.items.map(item => <div key={item.id} className={`grid gap-3 p-3 md:grid-cols-[36px_1fr_150px_180px] ${item.selected ? '' : 'bg-slate-50 opacity-70'}`}>
+            <div className="max-h-[460px] divide-y overflow-auto rounded-lg border">{batch.items.map(item => <div key={item.id} className={`grid gap-3 p-3 md:grid-cols-[36px_1fr_130px_140px_180px] ${item.selected ? '' : 'bg-slate-50 opacity-70'}`}>
               <input aria-label={`Promote ${item.student_name}`} type="checkbox" disabled={!editable} checked={Boolean(item.selected)} onChange={event => updateItem(batch.id, item.id, { selected: event.target.checked ? 1 : 0 })}/>
               <div><strong className="text-sm text-slate-800">{item.student_name}</strong><p className="text-xs text-slate-500">Roll: {item.roll_number || '—'} · {item.action === 'GRADUATE' ? 'Complete program' : 'Promote to next year'}</p></div>
-              <input disabled={!editable} className="rounded border px-2 py-1 text-sm" placeholder="Target division" value={item.target_division || ''} onChange={event => updateItem(batch.id, item.id, { target_division: event.target.value })}/>
-              <input disabled={!editable} className="rounded border px-2 py-1 text-sm" placeholder="Reason / note" maxLength={255} value={item.reason || ''} onChange={event => updateItem(batch.id, item.id, { reason: event.target.value })}/>
+              {item.action === 'GRADUATE' ? <span className="self-center text-xs font-medium text-emerald-700 md:col-span-2">Program completion</span> : <><input aria-label={`Target division for ${item.student_name}`} disabled={!editable} maxLength={50} className="rounded border px-2 py-1 text-sm" placeholder="Target division" value={item.target_division || ''} onChange={event => updateItem(batch.id, item.id, { target_division: event.target.value })}/><input aria-label={`Target roll number for ${item.student_name}`} disabled={!editable} maxLength={80} className="rounded border px-2 py-1 text-sm" placeholder="Target roll no." value={item.target_roll_number || ''} onChange={event => updateItem(batch.id, item.id, { target_roll_number: event.target.value })}/></>}
+              <input aria-label={`Reason or note for ${item.student_name}`} disabled={!editable} className="rounded border px-2 py-1 text-sm" placeholder={item.selected ? 'Note (optional)' : 'Reason for holding back'} maxLength={255} value={item.reason || ''} onChange={event => updateItem(batch.id, item.id, { reason: event.target.value })}/>
             </div>)}</div>
             <div className="mt-4 flex flex-wrap gap-2">
-              {editable && <><button disabled={busy} onClick={() => submit(batch)} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white"><Send size={15}/>Save and submit</button><button onClick={() => cancel(batch)} className="inline-flex items-center gap-2 rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-600"><XCircle size={15}/>Cancel queue</button></>}
+              {editable && <><button type="button" disabled={busy} onClick={() => save(batch)} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 px-4 py-2 text-sm font-semibold text-indigo-700"><Save size={15}/>Save draft</button><button type="button" disabled={busy || selected === 0} onClick={() => submit(batch)} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"><Send size={15}/>Submit for approval</button><button type="button" disabled={busy} onClick={() => cancel(batch)} className="inline-flex items-center gap-2 rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-600"><XCircle size={15}/>Cancel queue</button></>}
               {batch.status === 'SUBMITTED' && collegeAdmin && <><button disabled={busy} onClick={() => apply(batch)} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"><CheckCircle2 size={15}/>Approve and apply</button><button onClick={() => cancel(batch)} className="rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-600">Reject queue</button></>}
               {batch.status === 'SUBMITTED' && !collegeAdmin && <p className="text-sm font-medium text-blue-700">Waiting for College Admin approval.</p>}
             </div>

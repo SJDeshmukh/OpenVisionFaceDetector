@@ -911,7 +911,7 @@ def list_classes():
                          LEFT JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
                          LEFT JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
                          WHERE c.vendor_id = ? AND LOWER(aas.username) = LOWER(?) AND aas.is_active = 1"""
-                      + active_class_clause + " ORDER BY c.created_at DESC", (vendor_id, g.username))
+                      + active_class_clause + " ORDER BY c.id DESC", (vendor_id, g.username))
             rows = c.fetchall() or []
             conn.close()
             items = []
@@ -940,7 +940,7 @@ def list_classes():
                          LEFT JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
                          LEFT JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
                          WHERE c.vendor_id = ? AND LOWER(bas.username) = LOWER(?) AND bas.is_active = 1"""
-                      + active_class_clause + " ORDER BY c.created_at DESC", (vendor_id, g.username))
+                      + active_class_clause + " ORDER BY c.id DESC", (vendor_id, g.username))
             rows = c.fetchall() or []
             conn.close()
             items = []

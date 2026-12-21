@@ -5,11 +5,19 @@ import { API_URL } from '../config';
 
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
-export default function BranchWorkspace() {
+const pageDetails = {
+  faculty: ['Faculty Management', 'Register and review faculty logins available to your assigned branches.'],
+  subjects: ['Subjects', 'Create subjects separately for every assigned session, branch and year.'],
+  assignments: ['Faculty Assignments', 'Map the correct faculty member to a subject, year and division.'],
+  timetable: ['Branch Timetable', 'Configure recurring periods using the approved faculty assignments.'],
+  calendar: ['Academic Calendar', 'Configure event types, examinations, preparatory leave and branch events.'],
+};
+
+export default function BranchWorkspace({ section = 'faculty' }) {
   const [data, setData] = useState({ branch_scopes: [], classes: [], faculty: [], assignments: [], timetable: [], event_types: [], calendar_events: [], subjects: [] });
   const [facultyLogin, setFacultyLogin] = useState({ username: '', password: '' });
   const [assignment, setAssignment] = useState({ faculty_username: '', class_id: '', subject_name: '' });
-  const [subject, setSubject] = useState({ class_id: '', name: '' });
+  const [subject, setSubject] = useState({ scope_key: '', name: '' });
   const [entry, setEntry] = useState({ class_id: '', faculty_username: '', subject_name: '', weekday: '1', period_number: '1', start_time: '', end_time: '', room: '' });
   const [eventType, setEventType] = useState({ program_id: '', name: '', category: 'EXAM', attendance_mode: 'REQUIRED', color: '#7c3aed' });
   const [calendarEvent, setCalendarEvent] = useState({ class_id: '', event_type_id: '', event_date: '', period_number: '', start_time: '', end_time: '', faculty_username: '', subject_name: '', title: '', room: '', notes: '' });
@@ -29,6 +37,19 @@ export default function BranchWorkspace() {
   const selectedAssignments = useMemo(
     () => data.assignments.filter(item => String(item.class_id) === String(entry.class_id)),
     [data.assignments, entry.class_id],
+  );
+  const subjectScopeOptions = useMemo(
+    () => data.branch_scopes.flatMap(scope => Array.from(
+      { length: Math.max(1, Number(scope.duration_years || 1)) },
+      (_, index) => ({
+        key: `${scope.academic_session_id}|${scope.program_id}|${index + 1}`,
+        academic_session_id: scope.academic_session_id,
+        program_id: scope.program_id,
+        year_of_study: index + 1,
+        label: `${scope.session_code} · ${scope.program_code} · Year ${index + 1}`,
+      }),
+    )),
+    [data.branch_scopes],
   );
   const selectedAssignmentClass = useMemo(
     () => data.classes.find(item => String(item.id) === String(assignment.class_id)),
@@ -57,6 +78,7 @@ export default function BranchWorkspace() {
   const classLabel = item => `${item.session_code || ''} · ${item.program_code || ''} · Year ${item.year_of_study || item.class_year || ''} · ${item.label || item.division || ''}`;
   const input = 'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800';
   const card = 'rounded-xl border border-slate-200 bg-white p-5 shadow-sm';
+  const [pageTitle, pageDescription] = pageDetails[section] || pageDetails.faculty;
 
   const createFaculty = async event => {
     event.preventDefault(); setBusy(true); setMessage('');
@@ -83,11 +105,18 @@ export default function BranchWorkspace() {
   const saveSubject = async event => {
     event.preventDefault(); setBusy(true); setMessage('');
     try {
-      await axios.post(`${API_URL}/academic/subjects`, { class_id: Number(subject.class_id), name: subject.name });
-      setSubject({ class_id: '', name: '' });
+      const selectedScope = subjectScopeOptions.find(item => item.key === subject.scope_key);
+      if (!selectedScope) throw new Error('Select an assigned branch and year.');
+      await axios.post(`${API_URL}/academic/subjects`, {
+        academic_session_id: Number(selectedScope.academic_session_id),
+        program_id: Number(selectedScope.program_id),
+        year_of_study: Number(selectedScope.year_of_study),
+        name: subject.name,
+      });
+      setSubject({ scope_key: '', name: '' });
       setMessage('Subject created for the selected branch and year.');
       await load();
-    } catch (error) { setMessage(error.response?.data?.error || 'Unable to create subject.'); }
+    } catch (error) { setMessage(error.response?.data?.error || error.message || 'Unable to create subject.'); }
     finally { setBusy(false); }
   };
 
@@ -138,11 +167,11 @@ export default function BranchWorkspace() {
   };
 
   return <div className="space-y-6">
-    <div><h1 className="text-2xl font-bold text-slate-800">Branch Administration</h1><p className="mt-1 text-sm text-slate-500">Manage faculty, subject ownership and academic timetable only for your assigned branches.</p></div>
+    <div><h1 className="text-2xl font-bold text-slate-800">{pageTitle}</h1><p className="mt-1 text-sm text-slate-500">{pageDescription}</p></div>
     {message && <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800">{message}</div>}
     <div className="flex flex-wrap gap-2">{data.branch_scopes.map(scope => <span key={scope.id} className="rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700">{scope.session_code} · {scope.program_code}</span>)}</div>
 
-    <div className="grid gap-5 xl:grid-cols-2">
+    {section === 'faculty' && <div className="grid gap-5 xl:grid-cols-2">
       <form onSubmit={createFaculty} className={card}>
         <div className="mb-4 flex items-center gap-2"><UserPlus size={20} className="text-emerald-600"/><h2 className="font-bold text-slate-800">Register faculty login</h2></div>
         <label className="text-xs font-medium text-slate-600">Faculty email<input required type="email" className={input} value={facultyLogin.username} onChange={e => setFacultyLogin(v => ({ ...v, username: e.target.value }))}/></label>
@@ -150,34 +179,42 @@ export default function BranchWorkspace() {
         <button disabled={busy} className="mt-4 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Create faculty</button>
       </form>
 
+      <section className={card}>
+        <div className="mb-4 flex items-center gap-2"><Users size={20} className="text-emerald-600"/><h2 className="font-bold text-slate-800">Registered faculty</h2></div>
+        <div className="divide-y rounded-lg border">{data.faculty.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty logins registered.</p> : data.faculty.map(item => <div key={item.username} className="p-3"><strong className="text-sm text-slate-800">{item.name || item.username}</strong>{item.name && <p className="text-xs text-slate-500">{item.username}</p>}</div>)}</div>
+      </section>
+    </div>}
+
+    {section === 'subjects' && <>
       <form onSubmit={saveSubject} className={card}>
         <div className="mb-4 flex items-center gap-2"><BookOpen size={20} className="text-blue-600"/><h2 className="font-bold text-slate-800">Create branch and year subject</h2></div>
         <p className="mb-3 text-xs text-slate-500">Example: selecting CSE Year 1 creates a subject only for CSE Year 1.</p>
-        <select required className={input} value={subject.class_id} onChange={e => setSubject(v => ({ ...v, class_id: e.target.value }))}><option value="">Select branch and year</option>{data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select>
+        <select required className={input} value={subject.scope_key} onChange={e => setSubject(v => ({ ...v, scope_key: e.target.value }))}><option value="">Select branch and year</option>{subjectScopeOptions.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select>
         <input required maxLength={150} className={input} placeholder="Subject name" value={subject.name} onChange={e => setSubject(v => ({ ...v, name: e.target.value }))}/>
         <button disabled={busy} className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Create subject</button>
       </form>
+      <section className={card}>
+        <h2 className="mb-3 font-bold text-slate-800">Configured subjects by branch and year</h2>
+        <div className="divide-y rounded-lg border">{data.subjects.length === 0 ? <p className="p-4 text-sm text-slate-500">No subjects configured.</p> : data.subjects.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name}</strong><p className="text-xs text-slate-500">{item.program_code} · Year {item.year_of_study}</p></div><button type="button" onClick={() => remove(`/academic/subjects/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
+      </section>
+    </>}
 
+    {section === 'assignments' && <>
       <form onSubmit={assignFaculty} className={card}>
         <div className="mb-4 flex items-center gap-2"><Users size={20} className="text-violet-600"/><h2 className="font-bold text-slate-800">Assign faculty to subject and year</h2></div>
         <select required className={input} value={assignment.faculty_username} onChange={e => setAssignment(v => ({ ...v, faculty_username: e.target.value }))}><option value="">Select faculty</option>{data.faculty.map(item => <option key={item.username} value={item.username}>{item.name ? `${item.name} — ` : ''}{item.username}</option>)}</select>
-        <select required className={input} value={assignment.class_id} onChange={e => setAssignment(v => ({ ...v, class_id: e.target.value, subject_name: '' }))}><option value="">Select branch, year and class</option>{data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select>
+        <select required disabled={data.classes.length === 0} className={input} value={assignment.class_id} onChange={e => setAssignment(v => ({ ...v, class_id: e.target.value, subject_name: '' }))}><option value="">{data.classes.length ? 'Select branch, year and division' : 'No year/division configured by College Admin'}</option>{data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select>
         <select required disabled={!assignment.class_id} className={input} value={assignment.subject_name} onChange={e => setAssignment(v => ({ ...v, subject_name: e.target.value }))}><option value="">Select configured subject</option>{availableSubjects.map(item => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
+        {data.classes.length === 0 && <p className="mt-2 text-xs text-amber-700">Subjects can be configured now. Faculty assignment and timetables become available after the College Admin adds at least one division/section for this branch and year in Institution Access.</p>}
         <button disabled={busy} className="mt-4 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Save assignment</button>
       </form>
-    </div>
+      <section className={card}>
+        <h2 className="mb-3 font-bold text-slate-800">Faculty assignments</h2>
+        <div className="divide-y rounded-lg border">{data.assignments.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments configured.</p> : data.assignments.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.subject_name}</strong><p className="text-xs text-slate-500">{item.faculty_username} · {item.class_label}</p></div><button type="button" onClick={() => remove(`/academic/faculty-assignments/${item.id}`, 'Remove this faculty assignment?')} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
+      </section>
+    </>}
 
-    <section className={card}>
-      <h2 className="mb-3 font-bold text-slate-800">Configured subjects by branch and year</h2>
-      <div className="divide-y rounded-lg border">{data.subjects.length === 0 ? <p className="p-4 text-sm text-slate-500">No subjects configured.</p> : data.subjects.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name}</strong><p className="text-xs text-slate-500">{item.program_code} · Year {item.year_of_study}</p></div><button type="button" onClick={() => remove(`/academic/subjects/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
-    </section>
-
-    <section className={card}>
-      <h2 className="mb-3 font-bold text-slate-800">Faculty assignments</h2>
-      <div className="divide-y rounded-lg border">{data.assignments.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments configured.</p> : data.assignments.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.subject_name}</strong><p className="text-xs text-slate-500">{item.faculty_username} · {item.class_label}</p></div><button onClick={() => remove(`/academic/faculty-assignments/${item.id}`, 'Remove this faculty assignment?')} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
-    </section>
-
-    <section className={card}>
+    {section === 'timetable' && <section className={card}>
       <div className="mb-4 flex items-center gap-2"><CalendarClock size={20} className="text-blue-600"/><h2 className="font-bold text-slate-800">Academic timetable</h2></div>
       <form onSubmit={saveTimetable} className="grid gap-3 md:grid-cols-4">
         <select required className={input} value={entry.class_id} onChange={e => setEntry(v => ({ ...v, class_id: e.target.value, faculty_username: '', subject_name: '' }))}><option value="">Class</option>{data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select>
@@ -190,8 +227,9 @@ export default function BranchWorkspace() {
         <button disabled={busy || !entry.faculty_username} className="mt-1 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Add period</button>
       </form>
       <div className="mt-5 divide-y rounded-lg border">{data.timetable.length === 0 ? <p className="p-4 text-sm text-slate-500">No timetable periods configured.</p> : data.timetable.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{weekdays[Number(item.weekday) - 1]} · Period {item.period_number} · {item.subject_name}</strong><p className="text-xs text-slate-500">{item.class_label} · {item.faculty_username}{item.start_time ? ` · ${item.start_time}-${item.end_time || ''}` : ''}{item.room ? ` · ${item.room}` : ''}</p></div><button onClick={() => remove(`/academic/timetable/${item.id}`, 'Delete this timetable period?')} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
-    </section>
+    </section>}
 
+    {section === 'calendar' && <>
     <section className={card}>
       <div className="mb-2 flex items-center gap-2"><Settings2 size={20} className="text-fuchsia-600"/><h2 className="font-bold text-slate-800">Configurable academic event types</h2></div>
       <p className="mb-4 text-xs text-slate-500">Defaults include preparatory leave, holiday, in-semester, end-semester and practical exams. Add any branch-specific type you need.</p>
@@ -223,5 +261,6 @@ export default function BranchWorkspace() {
       </form>
       <div className="mt-5 divide-y rounded-lg border">{data.calendar_events.length === 0 ? <p className="p-4 text-sm text-slate-500">No dated academic events configured.</p> : data.calendar_events.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{String(item.event_date).slice(0, 10)} · {item.event_type_name}{item.period_number ? ` · Period ${item.period_number}` : ' · All day'}</strong><p className="text-xs text-slate-500">{item.class_label}{item.subject_name ? ` · ${item.subject_name}` : ''}{item.start_time ? ` · ${item.start_time}-${item.end_time}` : ''}{item.room ? ` · ${item.room}` : ''} · {item.attendance_mode === 'DISABLED' ? 'Attendance disabled' : `${item.attendance_mode.toLowerCase()} attendance`}</p></div><button type="button" onClick={() => remove(`/academic/calendar-events/${item.id}`, 'Delete this scheduled event?')} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
     </section>
+    </>}
   </div>;
 }

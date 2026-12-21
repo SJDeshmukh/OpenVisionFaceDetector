@@ -109,7 +109,10 @@ def promotion_options(conn, vendor_id, username, role):
                       p.code AS program_code, p.name AS program_name
                FROM classes c JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
                JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
-               WHERE c.vendor_id = ? AND c.status = 'ACTIVE' ORDER BY s.start_date DESC, p.name, c.year_of_study, c.division""",
+               WHERE c.vendor_id = ?
+                 AND EXISTS (SELECT 1 FROM student_enrollments e
+                             WHERE e.vendor_id = c.vendor_id AND e.class_id = c.id AND e.status = 'ACTIVE')
+               ORDER BY s.start_date DESC, p.name, c.year_of_study, c.division""",
             (vendor_id,),
         )
     elif role == "year_admin":
@@ -124,7 +127,9 @@ def promotion_options(conn, vendor_id, username, role):
                JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
                JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
                WHERE c.vendor_id = ? AND LOWER(aas.username) = LOWER(?) AND aas.is_active = 1
-                 AND c.status = 'ACTIVE' ORDER BY s.code DESC, p.name, c.year_of_study, c.division""",
+                 AND EXISTS (SELECT 1 FROM student_enrollments e
+                             WHERE e.vendor_id = c.vendor_id AND e.class_id = c.id AND e.status = 'ACTIVE')
+               ORDER BY s.code DESC, p.name, c.year_of_study, c.division""",
             (vendor_id, username),
         )
     elif role == "branch_admin":
@@ -138,7 +143,9 @@ def promotion_options(conn, vendor_id, username, role):
                JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
                JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
                WHERE c.vendor_id = ? AND LOWER(bas.username) = LOWER(?) AND bas.is_active = 1
-                 AND c.status = 'ACTIVE' ORDER BY s.code DESC, p.name, c.year_of_study, c.division""",
+                 AND EXISTS (SELECT 1 FROM student_enrollments e
+                             WHERE e.vendor_id = c.vendor_id AND e.class_id = c.id AND e.status = 'ACTIVE')
+               ORDER BY s.code DESC, p.name, c.year_of_study, c.division""",
             (vendor_id, username),
         )
     else:
@@ -151,12 +158,34 @@ def promotion_options(conn, vendor_id, username, role):
                  ON faa.vendor_id = c.vendor_id AND faa.class_id = c.id
                JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
                JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
-               WHERE c.vendor_id = ? AND LOWER(faa.faculty_username) = LOWER(?) AND c.status = 'ACTIVE'
+               WHERE c.vendor_id = ? AND LOWER(faa.faculty_username) = LOWER(?)
+                 AND EXISTS (SELECT 1 FROM student_enrollments e
+                             WHERE e.vendor_id = c.vendor_id AND e.class_id = c.id AND e.status = 'ACTIVE')
                ORDER BY s.code DESC, p.name, c.year_of_study, c.division""",
             (vendor_id, username),
         )
     columns = ["id", "label", "class_year", "division", "branch", "academic_session_id", "program_id", "year_of_study", "session_code", "session_start", "program_code", "program_name"]
     classes = [_dict(row, columns) for row in (cursor.fetchall() or [])]
+    if classes:
+        class_ids = [int(item["id"]) for item in classes]
+        marks = ",".join("?" for _ in class_ids)
+        cursor.execute(
+            f"""SELECT class_id, COUNT(*) FROM student_enrollments
+                WHERE vendor_id = ? AND status = 'ACTIVE' AND class_id IN ({marks})
+                GROUP BY class_id""",
+            (vendor_id, *class_ids),
+        )
+        student_counts = {int(row[0]): int(row[1]) for row in (cursor.fetchall() or [])}
+        cursor.execute(
+            f"""SELECT source_class_id, COUNT(*) FROM academic_promotion_batches
+                WHERE vendor_id = ? AND status IN ('DRAFT', 'SUBMITTED', 'APPLYING')
+                  AND source_class_id IN ({marks}) GROUP BY source_class_id""",
+            (vendor_id, *class_ids),
+        )
+        open_queues = {int(row[0]): int(row[1]) for row in (cursor.fetchall() or [])}
+        for item in classes:
+            item["active_student_count"] = student_counts.get(int(item["id"]), 0)
+            item["has_open_queue"] = open_queues.get(int(item["id"]), 0) > 0
     return {"sessions": config["sessions"], "programs": config["programs"], "classes": classes}
 
 

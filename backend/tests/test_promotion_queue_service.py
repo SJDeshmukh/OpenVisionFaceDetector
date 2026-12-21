@@ -20,6 +20,7 @@ from services.promotion_queue_service import (
     create_promotion_batch,
     ensure_promotion_queue_tables,
     list_promotion_batches,
+    promotion_options,
     submit_promotion_batch,
     update_promotion_selection,
 )
@@ -149,6 +150,21 @@ def test_student_cannot_be_added_to_two_open_queues(promotion_db):
             "source_class_id": source_class, "target_session_id": target_session,
         })
     assert duplicate.value.code == "PROMOTION_ALREADY_QUEUED"
+
+
+def test_promotion_options_explain_student_and_open_queue_availability(promotion_db):
+    conn, _, target_session, _, source_class = promotion_db
+    before = promotion_options(conn, 8, "branch@example.edu", "branch_admin")
+    source = next(item for item in before["classes"] if item["id"] == source_class)
+    assert source["active_student_count"] == 2
+    assert source["has_open_queue"] is False
+
+    create_promotion_batch(conn, 8, "branch@example.edu", "branch_admin", {
+        "source_class_id": source_class, "target_session_id": target_session,
+    })
+    after = promotion_options(conn, 8, "branch@example.edu", "branch_admin")
+    source = next(item for item in after["classes"] if item["id"] == source_class)
+    assert source["has_open_queue"] is True
 
 
 def test_branch_admin_can_prepare_but_faculty_cannot(promotion_db):
