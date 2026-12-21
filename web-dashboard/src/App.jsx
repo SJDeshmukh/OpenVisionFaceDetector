@@ -125,6 +125,17 @@ const FeatureRoute = ({ anyOf, children }) => {
     : <Navigate to="/dashboard" replace />;
 };
 
+const InstitutionClassesRoute = ({ children }) => {
+  const { user } = useAuth();
+  const vertical = String(user?.vertical || '').trim().toLowerCase();
+  if (!['school', 'college'].includes(vertical)) return children;
+  if (user?.role === 'branch_admin') return <Navigate to="/branch-workspace" replace />;
+  if (['admin', 'vendor_admin', 'owner', 'year_admin'].includes(user?.role)) {
+    return <Navigate to="/institution-access" replace />;
+  }
+  return <Navigate to="/dashboard" replace />;
+};
+
 const StaffNavigationRoute = ({ navKey, children }) => {
   const { staffSession } = useAuth();
   if (!staffSession || staffCanAccessNav(staffSession, navKey)) return children;
@@ -205,7 +216,7 @@ function App() {
                 <Route path="/institution-access" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess /></FeatureRoute>} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin', 'branch_admin', 'rector', 'hod', 'user', 'student', 'staff']} />}>
-                <Route path="/classes" element={<StaffNavigationRoute navKey="classes"><FeatureRoute anyOf={['classes', 'bulk_image_attendance']}><Classes /></FeatureRoute></StaffNavigationRoute>} />
+                <Route path="/classes" element={<InstitutionClassesRoute><StaffNavigationRoute navKey="classes"><FeatureRoute anyOf={['classes', 'bulk_image_attendance']}><Classes /></FeatureRoute></StaffNavigationRoute></InstitutionClassesRoute>} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin', 'branch_admin']} />}>
                 <Route path="/promotion-queue" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><PromotionQueue /></FeatureRoute>} />

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { CalendarDays, GraduationCap, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import Classes from './Classes';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 const adminRoles = new Set(['super_admin', 'vendor_admin', 'admin', 'owner']);
@@ -162,6 +163,14 @@ export default function InstitutionAccess() {
       <p className="mt-1 text-sm text-slate-500">{isYearAdmin ? 'Monitor your assigned year across every branch and prepare promotion queues.' : 'Configure Year Admins across all branches and Branch Admins for specific programs.'}</p>
     </div>
     {message && <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800">{message}</div>}
+
+    {isInstitutionAdmin && <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="mb-4">
+        <h2 className="font-bold text-slate-800">Academic structure</h2>
+        <p className="mt-1 text-xs text-slate-500">Create academic sessions, branches/programs, years and divisions here before configuring administrators. The Session and Year selectors below use this structure.</p>
+      </div>
+      <Classes embedded onConfigurationChanged={load}/>
+    </section>}
 
     {isYearAdmin && <section className={card}>
       <div className="mb-3 flex items-center gap-2"><GraduationCap size={20} className="text-indigo-600"/><h2 className="font-bold text-slate-800">Assigned years and branches</h2></div>

@@ -64,14 +64,12 @@ const facultyNavItems = [
 
 const branchAdminNavItems = [
   { name: 'Branch Workspace', path: '/branch-workspace', icon: UserCog },
-  { name: 'Classes', path: '/classes', icon: Users },
   { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
   { name: 'Bulk Attendance', path: '/bulk-image-attendance', icon: ClipboardList },
 ];
 
 const yearAdminNavItems = [
   { name: 'Year Overview', path: '/institution-access', icon: UserCog },
-  { name: 'Classes', path: '/classes', icon: Users },
   { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
 ];
 
@@ -94,6 +92,7 @@ const overlayVariants = {
 export const Sidebar = ({ isOpen, onClose }) => {
   const { user, staffSession, logoutWithTransition, isAuthTransitioning } = useAuth();
   const terminology = getBusinessTerminology(user?.vertical);
+  const vertical = String(user?.vertical || '').trim().toLowerCase();
   const navigate = useNavigate();
   const [liveFeedUnlocked, setLiveFeedUnlocked] = useState(false);
   const [seqIndex, setSeqIndex] = useState(0);
@@ -151,7 +150,6 @@ export const Sidebar = ({ isOpen, onClose }) => {
 
   if (user?.role !== 'super_admin' && user?.role !== 'faculty' && user?.role !== 'year_admin' && user?.role !== 'branch_admin') {
     const bundleId = user?.frontend_bundle_id || 'default_attendance';
-    const vertical = String(user?.vertical || '').trim().toLowerCase();
     const faceResetSupported = !['daily_wages', 'wages', 'factory', 'enterprise'].includes(vertical) &&
       user?.features?.includes('parent_login');
     const hostelAlertsSupported = (!staffSession || staffCanAccessNav(staffSession, 'hostel_alerts')) &&
@@ -196,6 +194,10 @@ export const Sidebar = ({ isOpen, onClose }) => {
     if (institutionAccessSupported && !navItems.some(item => item.path === '/promotion-queue')) {
       navItems = [...navItems, { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap }];
     }
+  }
+
+  if (['school', 'college'].includes(vertical)) {
+    navItems = navItems.filter(item => item.path !== '/classes');
   }
 
   const navLabel = (item) => {

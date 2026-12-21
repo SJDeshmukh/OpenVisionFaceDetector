@@ -6,7 +6,7 @@ import { Plus, Trash2, Save, BookOpen, X, Search, ChevronDown, GraduationCap, Pe
 import { getBusinessTerminology } from '../lib/businessTerminology';
 import { confirmDialog } from '../lib/dialogService';
 
-const Classes = () => {
+const Classes = ({ embedded = false, onConfigurationChanged }) => {
   const { user } = useAuth();
   const terminology = getBusinessTerminology(user?.vertical);
   const groupFields = terminology.groupFields || {
@@ -29,7 +29,11 @@ const Classes = () => {
   const [editingSessionId, setEditingSessionId] = useState(null);
   const [programForm, setProgramForm] = useState({ code: '', name: '', duration_years: 3, structure: 'SEMESTER', semesters_per_year: 2 });
   const [editingProgramId, setEditingProgramId] = useState(null);
-  const [showAcademicSetup, setShowAcademicSetup] = useState(false);
+  const [showAcademicSetup, setShowAcademicSetup] = useState(Boolean(embedded));
+
+  const notifyConfigurationChanged = () => {
+    if (typeof onConfigurationChanged === 'function') onConfigurationChanged();
+  };
 
   const authConfig = user?.token ? { headers: { Authorization: `Bearer ${user.token}` } } : {};
 
@@ -95,6 +99,7 @@ const Classes = () => {
       setEditingSessionId(null);
       setSessionForm({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED' });
       await Promise.all([fetchAcademicConfig(), fetchItems()]);
+      notifyConfigurationChanged();
     } catch (e) {
       alert(e.response?.data?.error || `Failed to ${editingSessionId ? 'update' : 'create'} academic session`);
     }
@@ -137,6 +142,7 @@ const Classes = () => {
       await axios.delete(`${API_URL}/academic/sessions/${sessionId}`, authConfig);
       if (editingSessionId === sessionId) cancelEditSession();
       await Promise.all([fetchAcademicConfig(), fetchItems()]);
+      notifyConfigurationChanged();
     } catch (e) {
       alert(e.response?.data?.error || 'Failed to delete academic session');
     }
@@ -150,6 +156,7 @@ const Classes = () => {
     try {
       await axios.patch(`${API_URL}/academic/sessions/${sessionId}`, { status: 'ACTIVE' }, authConfig);
       await Promise.all([fetchAcademicConfig(), fetchItems()]);
+      notifyConfigurationChanged();
     } catch (e) {
       alert(e.response?.data?.error || 'Failed to activate academic session');
     }
@@ -166,6 +173,7 @@ const Classes = () => {
       setEditingProgramId(null);
       setProgramForm({ code: '', name: '', duration_years: 3, structure: 'SEMESTER', semesters_per_year: 2 });
       await Promise.all([fetchAcademicConfig(), fetchItems()]);
+      notifyConfigurationChanged();
     } catch (e) {
       alert(e.response?.data?.error || `Failed to ${editingProgramId ? 'update' : 'create'} program`);
     }
@@ -196,6 +204,7 @@ const Classes = () => {
       await axios.delete(`${API_URL}/academic/programs/${programId}`, authConfig);
       if (editingProgramId === programId) cancelEditProgram();
       await Promise.all([fetchAcademicConfig(), fetchItems()]);
+      notifyConfigurationChanged();
     } catch (e) {
       alert(e.response?.data?.error || 'Failed to delete program');
     }
@@ -261,6 +270,7 @@ const Classes = () => {
       await axios.post(`${API_URL}/classes`, payload, authConfig);
       setForm({ class_year: '', division: '', branch: '', label: '', academic_session_id: '', program_id: '', year_of_study: '', semester: '' });
       await fetchItems();
+      notifyConfigurationChanged();
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Create failed');
     }
@@ -278,6 +288,7 @@ const Classes = () => {
     try {
       await axios.put(`${API_URL}/classes/${id}`, payload, authConfig);
       await fetchItems();
+      notifyConfigurationChanged();
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Update failed');
     }
@@ -291,6 +302,7 @@ const Classes = () => {
     try {
       await axios.delete(`${API_URL}/classes/${id}`, authConfig);
       await fetchItems();
+      notifyConfigurationChanged();
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Delete failed');
     }
@@ -298,7 +310,7 @@ const Classes = () => {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold text-slate-800">{terminology.groups}</h1>
+      {!embedded && <h1 className="text-2xl font-bold text-slate-800">{terminology.groups}</h1>}
       {user?.role !== 'faculty' && user?.role !== 'year_admin' && user?.role !== 'branch_admin' && terminology.academic && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <button type="button" onClick={() => setShowAcademicSetup(v => !v)} className="w-full flex items-center justify-between p-4 hover:bg-slate-50">
@@ -429,7 +441,7 @@ const Classes = () => {
       )}
 
       {/* Subject Master Section */}
-      {user?.role !== 'faculty' && terminology.academic && (
+      {!embedded && user?.role !== 'faculty' && terminology.academic && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <button 
             onClick={() => setShowMasterPanel(!showMasterPanel)}
@@ -531,6 +543,7 @@ const Classes = () => {
                 }}
                 role={user?.role}
                 showSubjects={terminology.academic}
+                canManageSubjects={!embedded}
                 showAcademicSession={terminology.academic}
               />
             ))}
@@ -538,7 +551,7 @@ const Classes = () => {
         </table>
       </div>
 
-      {terminology.academic && managingClass && (
+      {!embedded && terminology.academic && managingClass && (
         <ManageSubjectsModal
           cls={managingClass}
           onClose={() => setManagingClass(null)}
@@ -554,7 +567,7 @@ const Classes = () => {
   );
 };
 
-const Row = ({ it, onSave, onDelete, onManageSubjects, role, showSubjects, showAcademicSession }) => {
+const Row = ({ it, onSave, onDelete, onManageSubjects, role, showSubjects, canManageSubjects = true, showAcademicSession }) => {
   const [edit, setEdit] = useState({ ...it });
   useEffect(() => {
     setEdit({ ...it });
@@ -632,7 +645,7 @@ const Row = ({ it, onSave, onDelete, onManageSubjects, role, showSubjects, showA
             })} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center gap-1 text-sm">
               <Save size={14} /> Save
             </button>
-            {showSubjects && <button onClick={onManageSubjects} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 inline-flex items-center gap-1 text-sm">
+            {showSubjects && canManageSubjects && <button onClick={onManageSubjects} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 inline-flex items-center gap-1 text-sm">
               <BookOpen size={14} /> Subjects
             </button>}
             <button onClick={() => onDelete(it.id)} className="px-3 py-1.5 rounded-lg bg-red-600 text-white hover:bg-red-700 inline-flex items-center gap-1 text-sm">
