@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { BookOpen, CalendarClock, CalendarDays, Settings2, Trash2, UserPlus, Users } from 'lucide-react';
 import { API_URL } from '../config';
+import { useAuth } from '../context/AuthContext';
 
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
@@ -13,8 +14,29 @@ const pageDetails = {
   calendar: ['Academic Calendar', 'Configure event types, examinations, preparatory leave and branch events.'],
 };
 
+const readFilterCache = key => {
+  if (!key) return {};
+  try {
+    const value = JSON.parse(localStorage.getItem(key) || '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+};
+
+const safeFilterValue = value => (
+  ['string', 'number'].includes(typeof value) ? String(value) : ''
+);
+
 export default function BranchWorkspace({ section = 'faculty' }) {
+  const { user } = useAuth();
+  const filterCacheKey = useMemo(() => {
+    if (!user?.vendor_id || !user?.username) return '';
+    return `tapinx:academic-filters:v1:${encodeURIComponent(String(user.vendor_id))}:${encodeURIComponent(String(user.username).toLowerCase())}`;
+  }, [user?.vendor_id, user?.username]);
   const [data, setData] = useState({ branch_scopes: [], classes: [], faculty: [], assignments: [], scope_assignments: [], timetable: [], event_types: [], calendar_events: [], subjects: [] });
+  const [dataLoaded, setDataLoaded] = useState(false);
+  const [filtersHydrated, setFiltersHydrated] = useState(false);
   const [facultyLogin, setFacultyLogin] = useState({ username: '', password: '' });
   const [assignment, setAssignment] = useState({ faculty_username: '', branch_key: '', year_of_study: '', semester: '', subject_name: '' });
   const [subject, setSubject] = useState({ branch_key: '', year_of_study: '', semester: '', name: '' });
@@ -31,8 +53,70 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       faculty: response.faculty || [], assignments: response.assignments || [], scope_assignments: response.scope_assignments || [], timetable: response.timetable || [],
       event_types: response.event_types || [], calendar_events: response.calendar_events || [], subjects: response.subjects || [],
     });
+    setDataLoaded(true);
   };
   useEffect(() => { load().catch(error => setMessage(error.response?.data?.error || 'Unable to load branch workspace.')); }, []);
+
+  useEffect(() => {
+    if (!filterCacheKey) return;
+    setFiltersHydrated(false);
+    const cached = readFilterCache(filterCacheKey);
+    setSubject(current => ({
+      ...current,
+      branch_key: safeFilterValue(cached.subject?.branch_key),
+      year_of_study: safeFilterValue(cached.subject?.year_of_study),
+      semester: safeFilterValue(cached.subject?.semester),
+    }));
+    setAssignment(current => ({
+      ...current,
+      faculty_username: safeFilterValue(cached.assignment?.faculty_username),
+      branch_key: safeFilterValue(cached.assignment?.branch_key),
+      year_of_study: safeFilterValue(cached.assignment?.year_of_study),
+      semester: safeFilterValue(cached.assignment?.semester),
+      subject_name: safeFilterValue(cached.assignment?.subject_name),
+    }));
+    setEntry(current => ({
+      ...current,
+      class_id: safeFilterValue(cached.timetable?.class_id),
+      faculty_username: safeFilterValue(cached.timetable?.faculty_username),
+      subject_name: safeFilterValue(cached.timetable?.subject_name),
+    }));
+    setEventType(current => ({ ...current, program_id: safeFilterValue(cached.event_type?.program_id) }));
+    setCalendarEvent(current => ({
+      ...current,
+      class_id: safeFilterValue(cached.calendar?.class_id),
+      event_type_id: safeFilterValue(cached.calendar?.event_type_id),
+      faculty_username: safeFilterValue(cached.calendar?.faculty_username),
+      subject_name: safeFilterValue(cached.calendar?.subject_name),
+    }));
+    setFiltersHydrated(true);
+  }, [filterCacheKey]);
+
+  useEffect(() => {
+    if (!filterCacheKey || !filtersHydrated) return;
+    const cached = {
+      subject: { branch_key: subject.branch_key, year_of_study: subject.year_of_study, semester: subject.semester },
+      assignment: {
+        faculty_username: assignment.faculty_username, branch_key: assignment.branch_key,
+        year_of_study: assignment.year_of_study, semester: assignment.semester,
+        subject_name: assignment.subject_name,
+      },
+      timetable: { class_id: entry.class_id, faculty_username: entry.faculty_username, subject_name: entry.subject_name },
+      event_type: { program_id: eventType.program_id },
+      calendar: {
+        class_id: calendarEvent.class_id, event_type_id: calendarEvent.event_type_id,
+        faculty_username: calendarEvent.faculty_username, subject_name: calendarEvent.subject_name,
+      },
+    };
+    try { localStorage.setItem(filterCacheKey, JSON.stringify(cached)); } catch { /* Browser storage may be unavailable. */ }
+  }, [
+    filterCacheKey, filtersHydrated,
+    subject.branch_key, subject.year_of_study, subject.semester,
+    assignment.faculty_username, assignment.branch_key, assignment.year_of_study, assignment.semester, assignment.subject_name,
+    entry.class_id, entry.faculty_username, entry.subject_name,
+    eventType.program_id,
+    calendarEvent.class_id, calendarEvent.event_type_id, calendarEvent.faculty_username, calendarEvent.subject_name,
+  ]);
 
   const selectedTimetableClass = useMemo(() => data.classes.find(item => String(item.id) === String(entry.class_id)), [data.classes, entry.class_id]);
   const selectedAssignments = useMemo(
@@ -94,8 +178,106 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     () => data.event_types.find(item => String(item.id) === String(calendarEvent.event_type_id)),
     [data.event_types, calendarEvent.event_type_id],
   );
+
+  useEffect(() => {
+    if (!dataLoaded || !filtersHydrated) return;
+
+    setSubject(current => {
+      const branch = subjectBranchOptions.find(item => item.key === current.branch_key);
+      if (!branch) return current.branch_key || current.year_of_study || current.semester
+        ? { ...current, branch_key: '', year_of_study: '', semester: '' }
+        : current;
+      const validYears = Array.from({ length: Math.max(0, Number(branch.duration_years || 0)) }, (_, index) => String(index + 1));
+      if (!validYears.includes(String(current.year_of_study))) {
+        return current.year_of_study || current.semester ? { ...current, year_of_study: '', semester: '' } : current;
+      }
+      const terms = Math.max(1, Number(branch.semesters_per_year || 2));
+      const validSemesters = String(branch.structure || '').toUpperCase() === 'SEMESTER'
+        ? Array.from({ length: terms }, (_, index) => String(((Number(current.year_of_study) - 1) * terms) + index + 1))
+        : [];
+      return current.semester && !validSemesters.includes(String(current.semester)) ? { ...current, semester: '' } : current;
+    });
+
+    setAssignment(current => {
+      const facultyValid = !current.faculty_username || data.faculty.some(item => item.username === current.faculty_username);
+      const branch = subjectBranchOptions.find(item => item.key === current.branch_key);
+      if (!branch) return {
+        ...current, faculty_username: facultyValid ? current.faculty_username : '',
+        branch_key: '', year_of_study: '', semester: '', subject_name: '',
+      };
+      const validYears = Array.from({ length: Math.max(0, Number(branch.duration_years || 0)) }, (_, index) => String(index + 1));
+      if (!validYears.includes(String(current.year_of_study))) return {
+        ...current, faculty_username: facultyValid ? current.faculty_username : '',
+        year_of_study: '', semester: '', subject_name: '',
+      };
+      const terms = Math.max(1, Number(branch.semesters_per_year || 2));
+      const validSemesters = String(branch.structure || '').toUpperCase() === 'SEMESTER'
+        ? Array.from({ length: terms }, (_, index) => String(((Number(current.year_of_study) - 1) * terms) + index + 1))
+        : [];
+      const semester = current.semester && !validSemesters.includes(String(current.semester)) ? '' : current.semester;
+      const subjectValid = !current.subject_name || data.subjects.some(item => (
+        item.name === current.subject_name
+        && String(item.academic_session_id) === String(branch.academic_session_id)
+        && String(item.program_id) === String(branch.program_id)
+        && String(item.year_of_study) === String(current.year_of_study)
+        && (item.semester == null || String(item.semester) === String(semester))
+      ));
+      return facultyValid && semester === current.semester && subjectValid ? current : {
+        ...current,
+        faculty_username: facultyValid ? current.faculty_username : '',
+        semester,
+        subject_name: subjectValid ? current.subject_name : '',
+      };
+    });
+
+    setEntry(current => {
+      const selectedClass = data.classes.find(item => String(item.id) === String(current.class_id));
+      if (current.class_id && !selectedClass) return { ...current, class_id: '', faculty_username: '', subject_name: '' };
+      const pairValid = !current.faculty_username || data.scope_assignments.some(item => (
+        selectedClass
+        && item.faculty_username === current.faculty_username
+        && item.subject_name === current.subject_name
+        && String(item.academic_session_id) === String(selectedClass.academic_session_id)
+        && String(item.program_id) === String(selectedClass.program_id)
+        && String(item.year_of_study) === String(selectedClass.year_of_study)
+        && (item.semester == null || String(item.semester) === String(selectedClass.semester))
+      ));
+      return pairValid ? current : { ...current, faculty_username: '', subject_name: '' };
+    });
+
+    setEventType(current => (
+      current.program_id && !data.branch_scopes.some(scope => String(scope.program_id) === String(current.program_id))
+        ? { ...current, program_id: '' }
+        : current
+    ));
+
+    setCalendarEvent(current => {
+      const selectedClass = data.classes.find(item => String(item.id) === String(current.class_id));
+      if (!selectedClass) return current.class_id || current.event_type_id || current.faculty_username || current.subject_name
+        ? { ...current, class_id: '', event_type_id: '', faculty_username: '', subject_name: '' }
+        : current;
+      const typeValid = !current.event_type_id || data.event_types.some(item => (
+        String(item.id) === String(current.event_type_id)
+        && String(item.program_id) === String(selectedClass.program_id)
+      ));
+      const assignmentValid = !current.faculty_username || data.scope_assignments.some(item => (
+        item.faculty_username === current.faculty_username
+        && item.subject_name === current.subject_name
+        && String(item.academic_session_id) === String(selectedClass.academic_session_id)
+        && String(item.program_id) === String(selectedClass.program_id)
+        && String(item.year_of_study) === String(selectedClass.year_of_study)
+      ));
+      return typeValid && assignmentValid ? current : {
+        ...current,
+        event_type_id: typeValid ? current.event_type_id : '',
+        faculty_username: assignmentValid ? current.faculty_username : '',
+        subject_name: assignmentValid ? current.subject_name : '',
+      };
+    });
+  }, [dataLoaded, filtersHydrated, data, subjectBranchOptions]);
   const classLabel = item => `${item.session_code || ''} · ${item.program_code || ''} · Year ${item.year_of_study || item.class_year || ''} · ${item.label || item.division || ''}`;
   const input = 'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800';
+  const fieldLabel = 'block text-xs font-medium text-slate-600';
   const card = 'rounded-xl border border-slate-200 bg-white p-5 shadow-sm';
   const [pageTitle, pageDescription] = pageDetails[section] || pageDetails.faculty;
 
@@ -122,7 +304,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         semester: assignment.semester ? Number(assignment.semester) : null,
         subject_name: assignment.subject_name,
       });
-      setAssignment({ faculty_username: '', branch_key: '', year_of_study: '', semester: '', subject_name: '' });
+      setAssignment(current => ({ ...current, subject_name: '' }));
       setMessage('Faculty assigned to the selected branch, year, semester and subject.');
       await load();
     } catch (error) { setMessage(error.response?.data?.error || error.message || 'Unable to assign faculty.'); }
@@ -143,7 +325,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         semester: subject.semester ? Number(subject.semester) : null,
         name: subject.name,
       });
-      setSubject({ branch_key: '', year_of_study: '', semester: '', name: '' });
+      setSubject(current => ({ ...current, name: '' }));
       setMessage('Subject created for the selected branch, year and semester.');
       await load();
     } catch (error) { setMessage(error.response?.data?.error || error.message || 'Unable to create subject.'); }
@@ -156,7 +338,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       await axios.post(`${API_URL}/academic/timetable`, {
         ...entry, class_id: Number(entry.class_id), weekday: Number(entry.weekday), period_number: Number(entry.period_number),
       });
-      setEntry({ class_id: '', faculty_username: '', subject_name: '', weekday: '1', period_number: '1', start_time: '', end_time: '', room: '' });
+      setEntry(current => ({ ...current, start_time: '', end_time: '', room: '' }));
       setMessage('Academic timetable period saved.');
       await load();
     } catch (error) { setMessage(error.response?.data?.error || 'Unable to save timetable period.'); }
@@ -183,7 +365,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         event_type_id: Number(calendarEvent.event_type_id),
         period_number: calendarEvent.period_number ? Number(calendarEvent.period_number) : null,
       });
-      setCalendarEvent({ class_id: '', event_type_id: '', event_date: '', period_number: '', start_time: '', end_time: '', faculty_username: '', subject_name: '', title: '', room: '', notes: '' });
+      setCalendarEvent(current => ({ ...current, event_date: '', period_number: '', start_time: '', end_time: '', title: '', room: '', notes: '' }));
       setMessage('Academic calendar event scheduled. Attendance will follow its configured mode.');
       await load();
     } catch (error) { setMessage(error.response?.data?.error || 'Unable to schedule academic calendar event.'); }
@@ -238,11 +420,13 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     {section === 'assignments' && <>
       <form onSubmit={assignFaculty} className={card}>
         <div className="mb-4 flex items-center gap-2"><Users size={20} className="text-violet-600"/><h2 className="font-bold text-slate-800">Assign faculty to year, semester and subject</h2></div>
-        <select required className={input} value={assignment.faculty_username} onChange={e => setAssignment(v => ({ ...v, faculty_username: e.target.value }))}><option value="">Select faculty</option>{data.faculty.map(item => <option key={item.username} value={item.username}>{item.name ? `${item.name} — ` : ''}{item.username}</option>)}</select>
-        <select required className={input} value={assignment.branch_key} onChange={e => setAssignment(v => ({ ...v, branch_key: e.target.value, year_of_study: '', semester: '', subject_name: '' }))}><option value="">Select session and branch</option>{subjectBranchOptions.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select>
-        <select required disabled={!selectedAssignmentBranch} className={input} value={assignment.year_of_study} onChange={e => setAssignment(v => ({ ...v, year_of_study: e.target.value, semester: '', subject_name: '' }))}><option value="">Select year</option>{assignmentYearOptions.map(year => <option key={year} value={year}>Year {year}</option>)}</select>
-        {String(selectedAssignmentBranch?.structure || '').toUpperCase() === 'SEMESTER' && <select disabled={!assignment.year_of_study} className={input} value={assignment.semester} onChange={e => setAssignment(v => ({ ...v, semester: e.target.value, subject_name: '' }))}><option value="">No semester / all semesters</option>{assignmentSemesterOptions.map(semester => <option key={semester} value={semester}>Semester {semester}</option>)}</select>}
-        <select required disabled={!assignment.year_of_study} className={input} value={assignment.subject_name} onChange={e => setAssignment(v => ({ ...v, subject_name: e.target.value }))}><option value="">Select configured subject</option>{availableSubjects.map(item => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
+        <div className="grid gap-3 md:grid-cols-2">
+          <label className={fieldLabel}>Faculty member<select required className={input} value={assignment.faculty_username} onChange={e => setAssignment(v => ({ ...v, faculty_username: e.target.value }))}><option value="">Select faculty member</option>{data.faculty.map(item => <option key={item.username} value={item.username}>{item.name ? `${item.name} — ` : ''}{item.username}</option>)}</select></label>
+          <label className={fieldLabel}>Academic session and branch<select required className={input} value={assignment.branch_key} onChange={e => setAssignment(v => ({ ...v, branch_key: e.target.value, year_of_study: '', semester: '', subject_name: '' }))}><option value="">Select session and branch</option>{subjectBranchOptions.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
+          <label className={fieldLabel}>Year of study<select required disabled={!selectedAssignmentBranch} className={input} value={assignment.year_of_study} onChange={e => setAssignment(v => ({ ...v, year_of_study: e.target.value, semester: '', subject_name: '' }))}><option value="">Select year</option>{assignmentYearOptions.map(year => <option key={year} value={year}>Year {year}</option>)}</select></label>
+          {String(selectedAssignmentBranch?.structure || '').toUpperCase() === 'SEMESTER' && <label className={fieldLabel}>Semester (optional)<select disabled={!assignment.year_of_study} className={input} value={assignment.semester} onChange={e => setAssignment(v => ({ ...v, semester: e.target.value, subject_name: '' }))}><option value="">All semesters in this year</option>{assignmentSemesterOptions.map(semester => <option key={semester} value={semester}>Semester {semester}</option>)}</select></label>}
+          <label className={fieldLabel}>Subject<select required disabled={!assignment.year_of_study} className={input} value={assignment.subject_name} onChange={e => setAssignment(v => ({ ...v, subject_name: e.target.value }))}><option value="">Select configured subject</option>{availableSubjects.map(item => <option key={item.id} value={item.name}>{item.name}</option>)}</select></label>
+        </div>
         {assignment.year_of_study && availableSubjects.length === 0 && <p className="mt-2 text-xs text-amber-700">No subject is configured for this year{assignment.semester ? ` and Semester ${assignment.semester}` : ''}. Create it from the Subjects page first.</p>}
         <button disabled={busy} className="mt-4 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Save assignment</button>
       </form>
@@ -255,14 +439,14 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     {section === 'timetable' && <section className={card}>
       <div className="mb-4 flex items-center gap-2"><CalendarClock size={20} className="text-blue-600"/><h2 className="font-bold text-slate-800">Academic timetable</h2></div>
       <form onSubmit={saveTimetable} className="grid gap-3 md:grid-cols-4">
-        <select required className={input} value={entry.class_id} onChange={e => setEntry(v => ({ ...v, class_id: e.target.value, faculty_username: '', subject_name: '' }))}><option value="">Class</option>{data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select>
-        <select required className={input} value={`${entry.faculty_username}|${entry.subject_name}`} onChange={e => { const [faculty_username, subject_name] = e.target.value.split('|'); setEntry(v => ({ ...v, faculty_username, subject_name })); }}><option value="|">Assigned faculty and subject</option>{selectedAssignments.map(item => <option key={item.id} value={`${item.faculty_username}|${item.subject_name}`}>{item.subject_name} — {item.faculty_username}</option>)}</select>
-        <select required className={input} value={entry.weekday} onChange={e => setEntry(v => ({ ...v, weekday: e.target.value }))}>{weekdays.map((day, index) => <option key={day} value={index + 1}>{day}</option>)}</select>
-        <input required type="number" min="1" max="20" className={input} placeholder="Period" value={entry.period_number} onChange={e => setEntry(v => ({ ...v, period_number: e.target.value }))}/>
-        <input type="time" className={input} value={entry.start_time} onChange={e => setEntry(v => ({ ...v, start_time: e.target.value }))}/>
-        <input type="time" className={input} value={entry.end_time} onChange={e => setEntry(v => ({ ...v, end_time: e.target.value }))}/>
-        <input maxLength={80} className={input} placeholder="Room" value={entry.room} onChange={e => setEntry(v => ({ ...v, room: e.target.value }))}/>
-        <button disabled={busy || !entry.faculty_username} className="mt-1 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Add period</button>
+        <label className={fieldLabel}>Class, year and division<select required className={input} value={entry.class_id} onChange={e => setEntry(v => ({ ...v, class_id: e.target.value, faculty_username: '', subject_name: '' }))}><option value="">Select class</option>{data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select></label>
+        <label className={fieldLabel}>Assigned faculty and subject<select required className={input} value={`${entry.faculty_username}|${entry.subject_name}`} onChange={e => { const [faculty_username, subject_name] = e.target.value.split('|'); setEntry(v => ({ ...v, faculty_username, subject_name })); }}><option value="|">Select assignment</option>{selectedAssignments.map(item => <option key={item.id} value={`${item.faculty_username}|${item.subject_name}`}>{item.subject_name} — {item.faculty_username}</option>)}</select></label>
+        <label className={fieldLabel}>Day of week<select required className={input} value={entry.weekday} onChange={e => setEntry(v => ({ ...v, weekday: e.target.value }))}>{weekdays.map((day, index) => <option key={day} value={index + 1}>{day}</option>)}</select></label>
+        <label className={fieldLabel}>Period number<input required type="number" min="1" max="20" className={input} placeholder="Example: 1" value={entry.period_number} onChange={e => setEntry(v => ({ ...v, period_number: e.target.value }))}/></label>
+        <label className={fieldLabel}>Start time (optional)<input type="time" className={input} value={entry.start_time} onChange={e => setEntry(v => ({ ...v, start_time: e.target.value }))}/></label>
+        <label className={fieldLabel}>End time (optional)<input type="time" className={input} value={entry.end_time} onChange={e => setEntry(v => ({ ...v, end_time: e.target.value }))}/></label>
+        <label className={fieldLabel}>Room or classroom (optional)<input maxLength={80} className={input} placeholder="Example: Room 204" value={entry.room} onChange={e => setEntry(v => ({ ...v, room: e.target.value }))}/></label>
+        <button disabled={busy || !entry.faculty_username} className="self-end rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Add period</button>
       </form>
       <div className="mt-5 divide-y rounded-lg border">{data.timetable.length === 0 ? <p className="p-4 text-sm text-slate-500">No timetable periods configured.</p> : data.timetable.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{weekdays[Number(item.weekday) - 1]} · Period {item.period_number} · {item.subject_name}</strong><p className="text-xs text-slate-500">{item.class_label} · {item.faculty_username}{item.start_time ? ` · ${item.start_time}-${item.end_time || ''}` : ''}{item.room ? ` · ${item.room}` : ''}</p></div><button onClick={() => remove(`/academic/timetable/${item.id}`, 'Delete this timetable period?')} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
     </section>}
@@ -272,11 +456,11 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       <div className="mb-2 flex items-center gap-2"><Settings2 size={20} className="text-fuchsia-600"/><h2 className="font-bold text-slate-800">Configurable academic event types</h2></div>
       <p className="mb-4 text-xs text-slate-500">Defaults include preparatory leave, holiday, in-semester, end-semester and practical exams. Add any branch-specific type you need.</p>
       <form onSubmit={saveEventType} className="grid gap-3 md:grid-cols-5">
-        <select required className={input} value={eventType.program_id} onChange={e => setEventType(v => ({ ...v, program_id: e.target.value }))}><option value="">Branch</option>{data.branch_scopes.map(scope => <option key={scope.id} value={scope.program_id}>{scope.session_code} · {scope.program_code}</option>)}</select>
-        <input required maxLength={100} className={input} placeholder="Type name" value={eventType.name} onChange={e => setEventType(v => ({ ...v, name: e.target.value }))}/>
-        <select className={input} value={eventType.category} onChange={e => setEventType(v => ({ ...v, category: e.target.value, attendance_mode: ['HOLIDAY', 'LEAVE'].includes(e.target.value) ? 'DISABLED' : v.attendance_mode }))}><option value="LECTURE">Lecture</option><option value="EXAM">Exam</option><option value="HOLIDAY">Holiday</option><option value="LEAVE">Leave</option><option value="OTHER">Other</option></select>
-        <select disabled={['HOLIDAY', 'LEAVE'].includes(eventType.category)} className={input} value={eventType.attendance_mode} onChange={e => setEventType(v => ({ ...v, attendance_mode: e.target.value }))}><option value="REQUIRED">Attendance required</option><option value="OPTIONAL">Attendance optional</option><option value="DISABLED">No attendance</option></select>
-        <button disabled={busy} className="mt-1 rounded-lg bg-fuchsia-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Add event type</button>
+        <label className={fieldLabel}>Branch / program<select required className={input} value={eventType.program_id} onChange={e => setEventType(v => ({ ...v, program_id: e.target.value }))}><option value="">Select branch</option>{data.branch_scopes.map(scope => <option key={scope.id} value={scope.program_id}>{scope.session_code} · {scope.program_code}</option>)}</select></label>
+        <label className={fieldLabel}>Event type name<input required maxLength={100} className={input} placeholder="Example: In-semester exam" value={eventType.name} onChange={e => setEventType(v => ({ ...v, name: e.target.value }))}/></label>
+        <label className={fieldLabel}>Event category<select className={input} value={eventType.category} onChange={e => setEventType(v => ({ ...v, category: e.target.value, attendance_mode: ['HOLIDAY', 'LEAVE'].includes(e.target.value) ? 'DISABLED' : v.attendance_mode }))}><option value="LECTURE">Lecture</option><option value="EXAM">Exam</option><option value="HOLIDAY">Holiday</option><option value="LEAVE">Leave</option><option value="OTHER">Other</option></select></label>
+        <label className={fieldLabel}>Attendance requirement<select disabled={['HOLIDAY', 'LEAVE'].includes(eventType.category)} className={input} value={eventType.attendance_mode} onChange={e => setEventType(v => ({ ...v, attendance_mode: e.target.value }))}><option value="REQUIRED">Attendance required</option><option value="OPTIONAL">Attendance optional</option><option value="DISABLED">No attendance</option></select></label>
+        <button disabled={busy} className="self-end rounded-lg bg-fuchsia-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Add event type</button>
       </form>
       <div className="mt-4 flex flex-wrap gap-2">{data.event_types.map(item => <span key={item.id} className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs text-slate-700"><span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: item.color || '#64748b' }}/>{item.program_code} · {item.name} · {item.attendance_mode === 'DISABLED' ? 'No attendance' : item.attendance_mode.toLowerCase()}{!item.is_default && <button type="button" onClick={() => remove(`/academic/event-types/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={13}/></button>}</span>)}</div>
     </section>
@@ -285,17 +469,17 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       <div className="mb-2 flex items-center gap-2"><CalendarDays size={20} className="text-amber-600"/><h2 className="font-bold text-slate-800">Academic calendar and exam planner</h2></div>
       <p className="mb-4 text-xs text-slate-500">A dated entry overrides the normal weekly period for the selected class. An all-day holiday or leave overrides every period on that date.</p>
       <form onSubmit={saveCalendarEvent} className="grid gap-3 md:grid-cols-4">
-        <select required className={input} value={calendarEvent.class_id} onChange={e => setCalendarEvent(v => ({ ...v, class_id: e.target.value, event_type_id: '', faculty_username: '', subject_name: '' }))}><option value="">Branch, year and class</option>{data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select>
-        <select required disabled={!calendarEvent.class_id} className={input} value={calendarEvent.event_type_id} onChange={e => { const type = data.event_types.find(item => String(item.id) === e.target.value); setCalendarEvent(v => ({ ...v, event_type_id: e.target.value, faculty_username: type?.attendance_mode === 'DISABLED' ? '' : v.faculty_username, subject_name: type?.attendance_mode === 'DISABLED' ? '' : v.subject_name, period_number: ['HOLIDAY', 'LEAVE'].includes(type?.category) ? '' : v.period_number })); }}><option value="">Event type</option>{availableEventTypes.map(item => <option key={item.id} value={item.id}>{item.name} · {item.attendance_mode === 'DISABLED' ? 'No attendance' : item.attendance_mode.toLowerCase()}</option>)}</select>
-        <input required type="date" className={input} value={calendarEvent.event_date} onChange={e => setCalendarEvent(v => ({ ...v, event_date: e.target.value }))}/>
-        <input required={['LECTURE', 'EXAM'].includes(selectedEventType?.category)} disabled={['HOLIDAY', 'LEAVE'].includes(selectedEventType?.category)} type="number" min="1" max="20" className={input} placeholder="Period number" value={calendarEvent.period_number} onChange={e => setCalendarEvent(v => ({ ...v, period_number: e.target.value }))}/>
-        {selectedEventType?.attendance_mode !== 'DISABLED' && <select required className={input} value={`${calendarEvent.faculty_username}|${calendarEvent.subject_name}`} onChange={e => { const [faculty_username, subject_name] = e.target.value.split('|'); setCalendarEvent(v => ({ ...v, faculty_username, subject_name })); }}><option value="|">Faculty and subject</option>{calendarAssignments.map(item => <option key={item.id} value={`${item.faculty_username}|${item.subject_name}`}>{item.subject_name} — {item.faculty_username}</option>)}</select>}
-        <input required={['LECTURE', 'EXAM'].includes(selectedEventType?.category)} disabled={selectedEventType?.attendance_mode === 'DISABLED'} type="time" className={input} value={calendarEvent.start_time} onChange={e => setCalendarEvent(v => ({ ...v, start_time: e.target.value }))}/>
-        <input required={['LECTURE', 'EXAM'].includes(selectedEventType?.category)} disabled={selectedEventType?.attendance_mode === 'DISABLED'} type="time" className={input} value={calendarEvent.end_time} onChange={e => setCalendarEvent(v => ({ ...v, end_time: e.target.value }))}/>
-        <input maxLength={150} className={input} placeholder="Title (optional)" value={calendarEvent.title} onChange={e => setCalendarEvent(v => ({ ...v, title: e.target.value }))}/>
-        <input maxLength={80} disabled={selectedEventType?.attendance_mode === 'DISABLED'} className={input} placeholder="Room / exam hall" value={calendarEvent.room} onChange={e => setCalendarEvent(v => ({ ...v, room: e.target.value }))}/>
-        <input maxLength={500} className={`${input} md:col-span-2`} placeholder="Notes / instructions" value={calendarEvent.notes} onChange={e => setCalendarEvent(v => ({ ...v, notes: e.target.value }))}/>
-        <button disabled={busy || !selectedEventType} className="mt-1 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Schedule event</button>
+        <label className={fieldLabel}>Branch, year and class<select required className={input} value={calendarEvent.class_id} onChange={e => setCalendarEvent(v => ({ ...v, class_id: e.target.value, event_type_id: '', faculty_username: '', subject_name: '' }))}><option value="">Select class</option>{data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select></label>
+        <label className={fieldLabel}>Event type<select required disabled={!calendarEvent.class_id} className={input} value={calendarEvent.event_type_id} onChange={e => { const type = data.event_types.find(item => String(item.id) === e.target.value); setCalendarEvent(v => ({ ...v, event_type_id: e.target.value, faculty_username: type?.attendance_mode === 'DISABLED' ? '' : v.faculty_username, subject_name: type?.attendance_mode === 'DISABLED' ? '' : v.subject_name, period_number: ['HOLIDAY', 'LEAVE'].includes(type?.category) ? '' : v.period_number })); }}><option value="">Select event type</option>{availableEventTypes.map(item => <option key={item.id} value={item.id}>{item.name} · {item.attendance_mode === 'DISABLED' ? 'No attendance' : item.attendance_mode.toLowerCase()}</option>)}</select></label>
+        <label className={fieldLabel}>Event date<input required type="date" className={input} value={calendarEvent.event_date} onChange={e => setCalendarEvent(v => ({ ...v, event_date: e.target.value }))}/></label>
+        <label className={fieldLabel}>Period number{!['LECTURE', 'EXAM'].includes(selectedEventType?.category) && ' (optional)'}<input required={['LECTURE', 'EXAM'].includes(selectedEventType?.category)} disabled={['HOLIDAY', 'LEAVE'].includes(selectedEventType?.category)} type="number" min="1" max="20" className={input} placeholder="Example: 2" value={calendarEvent.period_number} onChange={e => setCalendarEvent(v => ({ ...v, period_number: e.target.value }))}/></label>
+        {selectedEventType?.attendance_mode !== 'DISABLED' && <label className={fieldLabel}>Faculty and subject<select required className={input} value={`${calendarEvent.faculty_username}|${calendarEvent.subject_name}`} onChange={e => { const [faculty_username, subject_name] = e.target.value.split('|'); setCalendarEvent(v => ({ ...v, faculty_username, subject_name })); }}><option value="|">Select faculty and subject</option>{calendarAssignments.map(item => <option key={item.id} value={`${item.faculty_username}|${item.subject_name}`}>{item.subject_name} — {item.faculty_username}</option>)}</select></label>}
+        <label className={fieldLabel}>Start time{!['LECTURE', 'EXAM'].includes(selectedEventType?.category) && ' (optional)'}<input required={['LECTURE', 'EXAM'].includes(selectedEventType?.category)} disabled={selectedEventType?.attendance_mode === 'DISABLED'} type="time" className={input} value={calendarEvent.start_time} onChange={e => setCalendarEvent(v => ({ ...v, start_time: e.target.value }))}/></label>
+        <label className={fieldLabel}>End time{!['LECTURE', 'EXAM'].includes(selectedEventType?.category) && ' (optional)'}<input required={['LECTURE', 'EXAM'].includes(selectedEventType?.category)} disabled={selectedEventType?.attendance_mode === 'DISABLED'} type="time" className={input} value={calendarEvent.end_time} onChange={e => setCalendarEvent(v => ({ ...v, end_time: e.target.value }))}/></label>
+        <label className={fieldLabel}>Display title (optional)<input maxLength={150} className={input} placeholder="Example: Mathematics practical exam" value={calendarEvent.title} onChange={e => setCalendarEvent(v => ({ ...v, title: e.target.value }))}/></label>
+        <label className={fieldLabel}>Room or exam hall (optional)<input maxLength={80} disabled={selectedEventType?.attendance_mode === 'DISABLED'} className={input} placeholder="Example: Lab 3" value={calendarEvent.room} onChange={e => setCalendarEvent(v => ({ ...v, room: e.target.value }))}/></label>
+        <label className={`${fieldLabel} md:col-span-2`}>Notes or instructions (optional)<input maxLength={500} className={input} placeholder="Enter instructions for faculty and students" value={calendarEvent.notes} onChange={e => setCalendarEvent(v => ({ ...v, notes: e.target.value }))}/></label>
+        <button disabled={busy || !selectedEventType} className="self-end rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Schedule event</button>
       </form>
       <div className="mt-5 divide-y rounded-lg border">{data.calendar_events.length === 0 ? <p className="p-4 text-sm text-slate-500">No dated academic events configured.</p> : data.calendar_events.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{String(item.event_date).slice(0, 10)} · {item.event_type_name}{item.period_number ? ` · Period ${item.period_number}` : ' · All day'}</strong><p className="text-xs text-slate-500">{item.class_label}{item.subject_name ? ` · ${item.subject_name}` : ''}{item.start_time ? ` · ${item.start_time}-${item.end_time}` : ''}{item.room ? ` · ${item.room}` : ''} · {item.attendance_mode === 'DISABLED' ? 'Attendance disabled' : `${item.attendance_mode.toLowerCase()} attendance`}</p></div><button type="button" onClick={() => remove(`/academic/calendar-events/${item.id}`, 'Delete this scheduled event?')} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
     </section>
