@@ -849,9 +849,9 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
                 safe_name = str(top_match.get("name") or "Recognized").encode("ascii", "ignore").decode("ascii")[:24] or "Recognized"
                 label = f"{safe_name} {float(top_match.get('similarity') or 0) * 100:.0f}%"
             elif decision == 'rejected_quality':
-                label = "RETAKE / REVIEW"
+                label = "QUALITY CHECK REQUIRED"
             else:
-                label = "UNKNOWN / REVIEW"
+                label = "IDENTITY VERIFICATION REQUIRED"
             font_scale = max(0.42, min(0.75, iw / 1800.0))
             (label_w, label_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, line_width)
             label_y = max(label_h + 8, by1 - 5)

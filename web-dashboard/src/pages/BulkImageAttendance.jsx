@@ -52,7 +52,8 @@ const BulkImageAttendance = () => {
   const [regenerating, setRegenerating] = useState({});
   const overridesRef = useRef(new Map()); // key: `${itemId}:${faceIndex}` -> dataURL
   const [useClientAI, setUseClientAI] = useState(false);
-  const [showMeshFaces, setShowMeshFaces] = useState({}); // key: globalIndex -> bool
+  const [frameViews, setFrameViews] = useState({}); // item id -> annotated | original
+  const [faceViews, setFaceViews] = useState({}); // global face index -> face | portrait | lmk
   const selectedClassRecord = useMemo(
     () => classes.find(c => c.class_year === selectedClass.class_year && c.division === selectedClass.division && c.branch === selectedClass.branch),
     [classes, selectedClass],
@@ -1052,7 +1053,8 @@ const BulkImageAttendance = () => {
               setAssign({});
               setAssignmentSources({});
               setPendingFiles([]);
-              setShowMeshFaces({});
+              setFrameViews({});
+              setFaceViews({});
               setRegenerating({});
               const emptyClass = { class_year: '', division: '', branch: '' };
               setSelectedClass(emptyClass);
@@ -1075,10 +1077,27 @@ const BulkImageAttendance = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {batchItems.map(item => (
               <div key={item.id} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-700">Attendance image {item.seq || ''}</p>
+                    <p className="text-[10px] text-slate-500">Choose how this upload is displayed</p>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-slate-600">
+                    <span className="font-medium">Image view</span>
+                    <select
+                      value={frameViews[item.id] || (item.status === 'done' ? 'annotated' : 'original')}
+                      onChange={event => setFrameViews(current => ({ ...current, [item.id]: event.target.value }))}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
+                    >
+                      <option value="annotated" disabled={item.status !== 'done'}>Detection results</option>
+                      <option value="original">Original upload</option>
+                    </select>
+                  </label>
+                </div>
                 <div className="relative bg-slate-100 h-64 sm:h-80 flex-shrink-0 flex items-center justify-center overflow-hidden">
                   <img
-                      src={item.image ? (item.image.startsWith('data:') ? item.image : `data:image/jpeg;base64,${item.image}`) : `${API_URL}/class-batch/item-image/${item.id}?type=${item.status === 'done' ? 'annotated' : 'raw'}`}
-                      alt={`frame-seq-${item.seq}`}
+                      src={`${API_URL}/class-batch/item-image/${item.id}?type=${(frameViews[item.id] || (item.status === 'done' ? 'annotated' : 'original')) === 'annotated' ? 'annotated' : 'raw'}`}
+                      alt={`Attendance upload ${item.seq || ''} — ${(frameViews[item.id] || (item.status === 'done' ? 'annotated' : 'original')) === 'annotated' ? 'detection results' : 'original image'}`}
                       className={`w-full h-full object-contain p-2 ${item.status !== 'done' ? 'opacity-70 blur-[1px]' : ''}`}
                       onError={(e) => {
                         // If annotated fails, try raw
@@ -1088,9 +1107,9 @@ const BulkImageAttendance = () => {
                         }
                       }}
                   />
-                  {item.status === 'done' && (
+                  {item.status === 'done' && (frameViews[item.id] || 'annotated') === 'annotated' && (
                     <div className="absolute top-2 left-2 px-2.5 py-1 text-[10px] font-bold tracking-wide rounded-lg bg-slate-950/75 text-white border border-white/20 backdrop-blur">
-                      PROCESSED FRAME · {item.mappedFaces?.length || 0} FACES
+                      ATTENDANCE ANALYSIS · {item.mappedFaces?.length || 0} FACES DETECTED
                     </div>
                   )}
                   <div className={`absolute top-2 right-2 px-2 py-1 text-xs font-bold rounded-lg shadow-sm backdrop-blur border 
@@ -1098,13 +1117,13 @@ const BulkImageAttendance = () => {
                       item.status === 'processing' ? 'bg-amber-500/90 text-white border-amber-600' :
                         item.status === 'failed' ? 'bg-red-500/90 text-white border-red-600' :
                           'bg-slate-800/80 text-white border-slate-700'}`}>
-                    {item.status.toUpperCase()}
+                    {item.status === 'done' ? 'ANALYSIS COMPLETE' : item.status === 'processing' ? 'ANALYSING' : item.status === 'failed' ? 'ANALYSIS FAILED' : 'WAITING'}
                   </div>
-                  {item.status === 'done' && item.mappedFaces?.length > 0 && (
+                  {item.status === 'done' && (frameViews[item.id] || 'annotated') === 'annotated' && item.mappedFaces?.length > 0 && (
                     <div className="absolute bottom-2 left-2 right-2 flex flex-wrap items-center gap-2 rounded-lg bg-slate-950/75 px-2.5 py-1.5 text-[10px] font-semibold text-white backdrop-blur border border-white/10">
-                      <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-emerald-400" />Recognized</span>
-                      <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-amber-400" />Review / unknown</span>
-                      <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-red-500" />Retake / quality</span>
+                      <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-emerald-400" />Matched automatically</span>
+                      <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-amber-400" />Manual verification required</span>
+                      <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-red-500" />Image quality issue</span>
                     </div>
                   )}
                 </div>
@@ -1122,10 +1141,10 @@ const BulkImageAttendance = () => {
                       return (
                         <h3 className="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-2">
                           <Users size={14} />
-                          Detected Faces ({visibleCount})
+                          Face verification ({visibleCount})
                           {filtered > 0 && (
                             <span className="text-[10px] font-normal text-slate-400" title={`${filtered} detection(s) removed — no 3D landmark mesh found (likely false positives)`}>
-                              · {filtered} filtered
+                              · {filtered} low-confidence detections excluded
                             </span>
                           )}
                         </h3>
@@ -1133,7 +1152,7 @@ const BulkImageAttendance = () => {
                     })()}
 
                     <div className="flex items-center gap-2 mb-3">
-                      <span className="text-xs text-slate-600">Similarity threshold</span>
+                      <span className="text-xs text-slate-600">Automatic match threshold</span>
                       <input
                         type="number"
                         min={40}
@@ -1160,47 +1179,49 @@ const BulkImageAttendance = () => {
                         <div key={f.globalIndex} className={`border rounded-xl p-2 bg-white shadow-sm flex flex-col ${needsReview ? 'border-amber-400 bg-amber-50/30' : isExtremePose ? 'border-red-300 bg-red-50/30' : isBlurry ? 'border-orange-300' : hasNoMatch ? 'border-slate-300 opacity-80' : ''}`}>
                           <div className="w-full aspect-square mb-2 bg-slate-100 rounded-lg overflow-hidden border relative group">
                             <img
-                              src={showMeshFaces[f.globalIndex] && f.thumbs?.lmk ? f.thumbs.lmk : (f.thumbs?.face || f.thumb)}
+                              src={(faceViews[f.globalIndex] === 'portrait' && f.thumbs?.portrait) || (faceViews[f.globalIndex] === 'lmk' && f.thumbs?.lmk) || f.thumbs?.face || f.thumb}
                               alt={`face-${f.globalIndex}`}
-                              className={`w-full h-full object-cover transition-opacity duration-200 ${isBlurry && !showMeshFaces[f.globalIndex] ? 'opacity-90' : ''}`}
+                              className={`w-full h-full object-cover transition-opacity duration-200 ${isBlurry && faceViews[f.globalIndex] !== 'lmk' ? 'opacity-90' : ''}`}
                             />
 
-                            {/* Mesh toggle button — shown only when lmk thumbnail is available */}
-                            {f.thumbs?.lmk && (
-                              <button
-                                onClick={() => setShowMeshFaces(prev => ({ ...prev, [f.globalIndex]: !prev[f.globalIndex] }))}
-                                className={`absolute top-1 right-1 px-1.5 py-0.5 text-[9px] font-bold rounded shadow transition-colors ${showMeshFaces[f.globalIndex] ? 'bg-emerald-600 text-white border border-emerald-500' : 'bg-black/50 text-emerald-300 border border-emerald-500/50 hover:bg-black/70'}`}
-                                title={showMeshFaces[f.globalIndex] ? 'Show photo' : 'Show 3D landmark mesh'}
+                            {(f.thumbs?.portrait || f.thumbs?.lmk) && (
+                              <select
+                                value={faceViews[f.globalIndex] || 'face'}
+                                onChange={event => setFaceViews(current => ({ ...current, [f.globalIndex]: event.target.value }))}
+                                className="absolute right-1 top-1 max-w-[78%] rounded border border-white/30 bg-slate-950/80 px-1.5 py-1 text-[9px] font-semibold text-white shadow backdrop-blur"
+                                aria-label={`Image view for detected face ${f.globalIndex + 1}`}
                               >
-                                {showMeshFaces[f.globalIndex] ? 'PHOTO' : '3D'}
-                              </button>
+                                <option value="face">Face crop</option>
+                                {f.thumbs?.portrait && <option value="portrait">Context view</option>}
+                                {f.thumbs?.lmk && <option value="lmk">Landmark view</option>}
+                              </select>
                             )}
 
                             {/* Quality / Sharpness Badge */}
                             {isBlurry ? (
                               <div className="absolute top-1 left-1 bg-orange-500 border border-orange-400 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow" title={`Sharpness: ${sharpness} — blurry face, enhance recommended`}>
-                                BLUR
+                                Blurred
                               </div>
                             ) : isMarginal ? (
                               <div className="absolute top-1 left-1 bg-amber-400 border border-amber-300 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow" title={`Sharpness: ${sharpness} — slightly soft`}>
-                                SOFT
+                                Low sharpness
                               </div>
                             ) : sharpness !== null ? (
                               <div className="absolute top-1 left-1 bg-emerald-600/80 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow" title={`Sharpness: ${sharpness} — clear`}>
-                                CLEAR
+                                Good quality
                               </div>
                             ) : null}
 
                             {/* Extreme pose badge */}
                             {isExtremePose && (
                               <div className="absolute top-1 left-10 bg-red-500 border border-red-400 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow" title={`Extreme angle (yaw ${typeof f.pose_yaw === 'number' ? (f.pose_yaw * 100).toFixed(0) : '?'}%) — identification unreliable`}>
-                                ANGLED
+                                Side angle
                               </div>
                             )}
 
                             {needsReview && (
                               <div className="absolute bottom-1 left-1 bg-amber-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow" title={f.duplicate_identity_conflict ? 'Another face in this image has the same predicted identity' : 'The top candidates are too close for automatic attendance'}>
-                                REVIEW
+                                Verify
                               </div>
                             )}
 
@@ -1225,7 +1246,7 @@ const BulkImageAttendance = () => {
                                 })()}
                               </span>
                               <span className={`ml-1 inline-block px-1.5 py-0.5 text-[9px] rounded ${assignmentSources[f.globalIndex] === 'auto_match' ? 'bg-blue-100 text-blue-700' : 'bg-violet-100 text-violet-700'}`}>
-                                {assignmentSources[f.globalIndex] === 'auto_match' ? 'AUTO' : 'HUMAN'}
+                                {assignmentSources[f.globalIndex] === 'auto_match' ? 'Automatic match' : 'Manually assigned'}
                               </span>
                             </div>
                           ) : null}
@@ -1246,13 +1267,13 @@ const BulkImageAttendance = () => {
                               }));
                             }}
                           >
-                            <option value="">Assign person…</option>
+                            <option value="">Select student…</option>
                             {availablePeople.map(p => (
                               <option key={p.id} value={p.id}>{p.name} (#{p.display_id})</option>
                             ))}
                           </select>
                           <div className="text-[10px] text-slate-500">
-                            Top suggestion: {Array.isArray(f.suggestions) && f.suggestions.length
+                            Best candidate: {Array.isArray(f.suggestions) && f.suggestions.length
                               ? (
                                 <>
                                   <span className={`font-semibold ${f.suggestions[0].is_ambiguous ? 'text-amber-600' : 'text-slate-700'}`}>
@@ -1267,12 +1288,12 @@ const BulkImageAttendance = () => {
                                   )}
                                   {f.suggestions[0].is_ambiguous && (
                                     <span className="ml-1 text-[9px] px-1 bg-amber-500 text-white rounded font-bold animate-pulse" title="Top two candidates are too close. Please verify this face manually.">
-                                      AMBIGUOUS
+                                      Verify identity
                                     </span>
                                   )}
                                   {f.suggestions[0].perfect_scope === false && (
                                     <span className="ml-1 text-[9px] px-1 bg-amber-100 text-amber-700 border border-amber-200 rounded font-medium" title="Matched from a different class/batch">
-                                      Cross-Class
+                                      Outside selected class
                                     </span>
                                   )}
                                 </>
