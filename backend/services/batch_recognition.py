@@ -7,6 +7,7 @@ from collections import defaultdict
 import numpy as np
 
 from services.bulk_face_engine.config import (
+    AUTO_MAP_MIN_SIMILARITY_01,
     DEFAULT_SIMILARITY_THRESHOLD_01,
     EMBEDDING_MODEL_VERSION,
 )
@@ -139,8 +140,11 @@ def classify_face_decision(
     return "matched"
 
 
-def enforce_unique_predictions(faces: list[dict]) -> None:
-    """Keep only the strongest crop for each predicted identity in one photo."""
+def enforce_unique_predictions(
+    faces: list[dict],
+    min_similarity: float = AUTO_MAP_MIN_SIMILARITY_01,
+) -> None:
+    """Keep one strong crop per identity; weak candidates remain unassigned."""
     grouped = defaultdict(list)
     for face in faces:
         suggestions = face.get("suggestions") or []
@@ -156,8 +160,17 @@ def enforce_unique_predictions(faces: list[dict]) -> None:
             reverse=True,
         )
         winner = candidate_faces[0]
-        winner["recognition_decision"] = "matched"
-        winner.pop("duplicate_identity_conflict", None)
+        winner_score = float((winner.get("suggestions") or [{}])[0].get("similarity", 0.0))
+        if winner_score >= min_similarity:
+            winner["recognition_decision"] = "matched"
+            winner.pop("duplicate_identity_conflict", None)
+        else:
+            winner["recognition_decision"] = "unknown"
+            winner.pop("duplicate_identity_conflict", None)
         for conflict in candidate_faces[1:]:
-            conflict["recognition_decision"] = "review_required"
-            conflict["duplicate_identity_conflict"] = True
+            if winner_score >= min_similarity:
+                conflict["recognition_decision"] = "review_required"
+                conflict["duplicate_identity_conflict"] = True
+            else:
+                conflict["recognition_decision"] = "unknown"
+                conflict.pop("duplicate_identity_conflict", None)

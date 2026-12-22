@@ -1,5 +1,5 @@
 import SearchableSelect from "../components/SearchableSelect";
-import { strongestUniqueAutoSuggestions } from '../utils/faceAutoMapping';
+import { AUTO_MAP_MIN_SIMILARITY, strongestUniqueAutoSuggestions } from '../utils/faceAutoMapping';
 import { useEffect, useMemo, useState, useRef } from 'react';
 import Webcam from 'react-webcam';
 import axios from 'axios';
@@ -474,9 +474,13 @@ const BulkImageAttendance = () => {
     const inferredSources = {};
     const autoSuggestions = strongestUniqueAutoSuggestions(allFaces);
     allFaces.forEach(f => {
-      if (f.assigned_person_id) {
+      const storedTop = Array.isArray(f.suggestions) && f.suggestions.length ? f.suggestions[0] : null;
+      const storedSource = f.assignment_source || 'auto_match';
+      const storedAutoIsEligible = storedSource !== 'auto_match'
+        || Number(storedTop?.similarity || 0) >= AUTO_MAP_MIN_SIMILARITY;
+      if (f.assigned_person_id && storedAutoIsEligible) {
         inferredAssignments[f.globalIndex] = String(f.assigned_person_id);
-        inferredSources[f.globalIndex] = f.assignment_source || 'auto_match';
+        inferredSources[f.globalIndex] = storedSource;
       } else {
         const top = autoSuggestions.get(f.globalIndex) || null;
         inferredAssignments[f.globalIndex] = top ? String(top.person_id) : '';
@@ -1390,6 +1394,11 @@ const BulkImageAttendance = () => {
                                   </span>
                                   {" "}
                                   {(f.suggestions[0].similarity * 100).toFixed(1)}%
+                                  {f.suggestions[0].similarity < AUTO_MAP_MIN_SIMILARITY && (
+                                    <span className="ml-1 rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[9px] font-medium text-slate-700" title="Candidates below 58% are suggestions only and are not automatically assigned.">
+                                      Below 58% · review only
+                                    </span>
+                                  )}
                                   {typeof f.suggestions[0].score_margin === 'number' && (
                                     <span className="ml-1 text-slate-400" title="Difference between the best and second-best candidates">
                                       Δ{(f.suggestions[0].score_margin * 100).toFixed(1)}

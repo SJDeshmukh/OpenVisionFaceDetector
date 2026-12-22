@@ -20,6 +20,7 @@ from services.bulk_face_engine import (
     align_crop_for_recognition,
     extract_consistent_enrollment_prototype,
 )
+from services.bulk_face_engine.config import AUTO_MAP_MIN_SIMILARITY_01
 from services.auth_service import require_auth
 from services.academic_access_service import faculty_can_access_class, faculty_can_access_student
 from utils import require_feature
@@ -339,11 +340,17 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
             
             suggestions = face.get('suggestions') or []
             suggested_pid = suggestions[0].get('person_id') if suggestions else None
+            suggested_similarity = float(suggestions[0].get('similarity') or 0.0) if suggestions else 0.0
             suggested_matches = suggested_pid is not None and str(suggested_pid) == str(person_id)
             if assignment_source == 'auto_match':
                 if not suggested_matches:
                     conn.close()
                     return jsonify({"error": "Automatic assignment does not match the stored recognition result"}), 400
+                if suggested_similarity < AUTO_MAP_MIN_SIMILARITY_01:
+                    conn.close()
+                    return jsonify({
+                        "error": "Automatic assignment is below the 58% confidence requirement; verify the student manually."
+                    }), 400
             if assignment_source == 'manual_confirm' and not suggested_matches:
                 conn.close()
                 return jsonify({"error": "Manual confirmation must confirm the top recognition result"}), 400
