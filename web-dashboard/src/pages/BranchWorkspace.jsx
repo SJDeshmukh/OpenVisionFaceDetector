@@ -43,6 +43,8 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const [editingFacultyUsername, setEditingFacultyUsername] = useState(null);
   const [editingSubjectId, setEditingSubjectId] = useState(null);
   const [editingAssignmentId, setEditingAssignmentId] = useState(null);
+  const [subjectFilter, setSubjectFilter] = useState('');
+  const [assignmentFilter, setAssignmentFilter] = useState('');
   const [assignment, setAssignment] = useState({ faculty_username: '', branch_key: '', year_of_study: '', semester: '', subject_name: '' });
   const [subject, setSubject] = useState({ branch_key: '', year_of_study: '', semester: '', name: '' });
   const [entry, setEntry] = useState({ id: '', class_id: '', faculty_username: '', subject_name: '', weekday: '1', period_number: '1', start_time: '', end_time: '', room: '' });
@@ -305,6 +307,14 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   }, [dataLoaded, filtersHydrated, data, subjectBranchOptions]);
 
   useEffect(() => {
+    if (subjectBranchOptions.length === 1) {
+      const onlyKey = subjectBranchOptions[0].key;
+      setSubject(current => (current.branch_key ? current : { ...current, branch_key: onlyKey }));
+      setAssignment(current => (current.branch_key ? current : { ...current, branch_key: onlyKey }));
+    }
+  }, [subjectBranchOptions]);
+
+  useEffect(() => {
     const teachingDays = Array.isArray(selectedTimetableSettings.teaching_weekdays)
       ? selectedTimetableSettings.teaching_weekdays.map(Number).filter(day => day >= 1 && day <= 7)
       : [1, 2, 3, 4, 5, 6, 7];
@@ -543,8 +553,11 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         </div>
       </form>
       <section className={card}>
-        <h2 className="mb-3 font-bold text-slate-800">Configured subjects by branch and year</h2>
-        <div className="divide-y rounded-lg border">{data.subjects.length === 0 ? <p className="p-4 text-sm text-slate-500">No subjects configured.</p> : data.subjects.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name}</strong><p className="text-xs text-slate-500">{item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingSubjectId(item.id); setSubject(v => ({ ...v, branch_key: `${item.academic_session_id}:${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', name: item.name || '' })); }} title="Edit subject" className="text-slate-500 hover:text-blue-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/subjects/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={16}/></button></div></div>)}</div>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-bold text-slate-800">Configured subjects by branch and year</h2>
+          <input type="search" value={subjectFilter} onChange={e => setSubjectFilter(e.target.value)} placeholder="Filter subjects..." className="w-full sm:w-56 rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-700" />
+        </div>
+        <div className="divide-y rounded-lg border">{(() => { const filtered = data.subjects.filter(item => !subjectFilter.trim() || `${item.name} ${item.program_code} Year ${item.year_of_study}`.toLowerCase().includes(subjectFilter.trim().toLowerCase())); return filtered.length === 0 ? <p className="p-4 text-sm text-slate-500">No subjects configured.</p> : filtered.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name}</strong><p className="text-xs text-slate-500">{item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingSubjectId(item.id); setSubject(v => ({ ...v, branch_key: `${item.academic_session_id}|${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', name: item.name || '' })); }} title="Edit subject" className="text-slate-500 hover:text-blue-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/subjects/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={16}/></button></div></div>); })()}</div>
       </section>
     </>}
 
@@ -565,8 +578,11 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         </div>
       </form>
       <section className={card}>
-        <h2 className="mb-3 font-bold text-slate-800">Faculty assignments</h2>
-        <div className="divide-y rounded-lg border">{data.scope_assignments.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments configured.</p> : data.scope_assignments.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.subject_name}</strong><p className="text-xs text-slate-500">{item.faculty_username} · {item.session_code} · {item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingAssignmentId(item.id); setAssignment({ faculty_username: item.faculty_username || '', branch_key: `${item.academic_session_id}:${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', subject_name: item.subject_name || '' }); }} title="Edit assignment" className="text-slate-500 hover:text-violet-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/faculty-scope-assignments/${item.id}`, 'Remove this faculty assignment?')} className="text-red-500"><Trash2 size={16}/></button></div></div>)}</div>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-bold text-slate-800">Faculty assignments</h2>
+          <input type="search" value={assignmentFilter} onChange={e => setAssignmentFilter(e.target.value)} placeholder="Filter assignments..." className="w-full sm:w-56 rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-700" />
+        </div>
+        <div className="divide-y rounded-lg border">{(() => { const filtered = data.scope_assignments.filter(item => !assignmentFilter.trim() || `${item.subject_name} ${item.faculty_username} ${item.program_code} Year ${item.year_of_study}`.toLowerCase().includes(assignmentFilter.trim().toLowerCase())); return filtered.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments configured.</p> : filtered.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.subject_name}</strong><p className="text-xs text-slate-500">{item.faculty_username} · {item.session_code} · {item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingAssignmentId(item.id); setAssignment({ faculty_username: item.faculty_username || '', branch_key: `${item.academic_session_id}|${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', subject_name: item.subject_name || '' }); }} title="Edit assignment" className="text-slate-500 hover:text-violet-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/faculty-scope-assignments/${item.id}`, 'Remove this faculty assignment?')} className="text-red-500"><Trash2 size={16}/></button></div></div>); })()}</div>
       </section>
     </>}
 
