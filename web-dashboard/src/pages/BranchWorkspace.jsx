@@ -40,6 +40,9 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const [dataLoaded, setDataLoaded] = useState(false);
   const [filtersHydrated, setFiltersHydrated] = useState(false);
   const [facultyLogin, setFacultyLogin] = useState({ username: '', password: '' });
+  const [editingFacultyUsername, setEditingFacultyUsername] = useState(null);
+  const [editingSubjectId, setEditingSubjectId] = useState(null);
+  const [editingAssignmentId, setEditingAssignmentId] = useState(null);
   const [assignment, setAssignment] = useState({ faculty_username: '', branch_key: '', year_of_study: '', semester: '', subject_name: '' });
   const [subject, setSubject] = useState({ branch_key: '', year_of_study: '', semester: '', name: '' });
   const [entry, setEntry] = useState({ id: '', class_id: '', faculty_username: '', subject_name: '', weekday: '1', period_number: '1', start_time: '', end_time: '', room: '' });
@@ -326,11 +329,17 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const createFaculty = async event => {
     event.preventDefault(); setBusy(true); setMessage('');
     try {
-      await axios.post(`${API_URL}/auth/register`, { ...facultyLogin, role: 'faculty' });
+      if (editingFacultyUsername) {
+        await axios.patch(`${API_URL}/academic/faculty-logins/${encodeURIComponent(editingFacultyUsername)}`, facultyLogin);
+        setMessage('Faculty login updated.');
+      } else {
+        await axios.post(`${API_URL}/auth/register`, { ...facultyLogin, role: 'faculty' });
+        setMessage('Faculty login created. Map the faculty member to a year, semester and subject from Faculty Assignments.');
+      }
+      setEditingFacultyUsername(null);
       setFacultyLogin({ username: '', password: '' });
-      setMessage('Faculty login created. Map the faculty member to a year, semester and subject from Faculty Assignments.');
       await load();
-    } catch (error) { setMessage(error.response?.data?.error || 'Unable to create faculty login.'); }
+    } catch (error) { setMessage(error.response?.data?.error || `Unable to ${editingFacultyUsername ? 'update' : 'create'} faculty login.`); }
     finally { setBusy(false); }
   };
 
@@ -338,16 +347,23 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     event.preventDefault(); setBusy(true); setMessage('');
     try {
       if (!selectedAssignmentBranch) throw new Error('Select an assigned session and branch.');
-      await axios.post(`${API_URL}/academic/faculty-assignments`, {
+      const payload = {
         faculty_username: assignment.faculty_username,
         academic_session_id: Number(selectedAssignmentBranch.academic_session_id),
         program_id: Number(selectedAssignmentBranch.program_id),
         year_of_study: Number(assignment.year_of_study),
         semester: assignment.semester ? Number(assignment.semester) : null,
         subject_name: assignment.subject_name,
-      });
+      };
+      if (editingAssignmentId) {
+        await axios.patch(`${API_URL}/academic/faculty-scope-assignments/${editingAssignmentId}`, payload);
+        setMessage('Faculty assignment updated.');
+      } else {
+        await axios.post(`${API_URL}/academic/faculty-assignments`, payload);
+        setMessage('Faculty assigned to the selected branch, year, semester and subject.');
+      }
+      setEditingAssignmentId(null);
       setAssignment(current => ({ ...current, subject_name: '' }));
-      setMessage('Faculty assigned to the selected branch, year, semester and subject.');
       await load();
     } catch (error) { setMessage(error.response?.data?.error || error.message || 'Unable to assign faculty.'); }
     finally { setBusy(false); }
@@ -356,6 +372,14 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const saveSubject = async event => {
     event.preventDefault(); setBusy(true); setMessage('');
     try {
+      if (editingSubjectId) {
+        await axios.patch(`${API_URL}/academic/subjects/${editingSubjectId}`, { name: subject.name });
+        setEditingSubjectId(null);
+        setSubject(current => ({ ...current, name: '' }));
+        setMessage('Subject updated.');
+        await load();
+        return;
+      }
       if (!selectedSubjectBranch) throw new Error('Select an assigned session and branch.');
       const selectedYear = Number(subject.year_of_study);
       if (!subjectYearOptions.includes(selectedYear)) throw new Error('Select a valid year of study.');
@@ -488,13 +512,16 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       <form onSubmit={createFaculty} className={card}>
         <div className="mb-4 flex items-center gap-2"><UserPlus size={20} className="text-emerald-600"/><h2 className="font-bold text-slate-800">Register faculty login</h2></div>
         <label className="text-xs font-medium text-slate-600">Faculty email<input required type="email" className={input} value={facultyLogin.username} onChange={e => setFacultyLogin(v => ({ ...v, username: e.target.value }))}/></label>
-        <label className="mt-3 block text-xs font-medium text-slate-600">Temporary password<input required minLength={8} maxLength={128} type="password" className={input} value={facultyLogin.password} onChange={e => setFacultyLogin(v => ({ ...v, password: e.target.value }))}/></label>
-        <button disabled={busy} className="mt-4 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Create faculty</button>
+        <label className="mt-3 block text-xs font-medium text-slate-600">{editingFacultyUsername ? 'New password (optional)' : 'Temporary password'}<input required={!editingFacultyUsername} minLength={8} maxLength={128} type="password" className={input} value={facultyLogin.password} onChange={e => setFacultyLogin(v => ({ ...v, password: e.target.value }))}/></label>
+        <div className="mt-4 flex items-center gap-2">
+          <button disabled={busy} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{editingFacultyUsername ? 'Save faculty' : 'Create faculty'}</button>
+          {editingFacultyUsername && <button type="button" onClick={() => { setEditingFacultyUsername(null); setFacultyLogin({ username: '', password: '' }); }} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600">Cancel</button>}
+        </div>
       </form>
 
       <section className={card}>
         <div className="mb-4 flex items-center gap-2"><Users size={20} className="text-emerald-600"/><h2 className="font-bold text-slate-800">Registered faculty</h2></div>
-        <div className="divide-y rounded-lg border">{data.faculty.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty logins registered.</p> : data.faculty.map(item => <div key={item.username} className="p-3"><strong className="text-sm text-slate-800">{item.name || item.username}</strong>{item.name && <p className="text-xs text-slate-500">{item.username}</p>}</div>)}</div>
+        <div className="divide-y rounded-lg border">{data.faculty.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty logins registered.</p> : data.faculty.map(item => <div key={item.username} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name || item.username}</strong>{item.name && <p className="text-xs text-slate-500">{item.username}</p>}</div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingFacultyUsername(item.username); setFacultyLogin({ username: item.username, password: '' }); }} title="Edit faculty" className="text-slate-500 hover:text-emerald-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/faculty-logins/${encodeURIComponent(item.username)}`, `Delete faculty ${item.username}?`)} title="Delete faculty" className="text-red-500"><Trash2 size={16}/></button></div></div>)}</div>
       </section>
     </div>}
 
@@ -510,11 +537,14 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         {subjectBranchOptions.length === 0 && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">No branch scope is assigned to this login. The College Admin must assign an academic session and branch in Institution Access.</p>}
         {selectedSubjectBranch && subjectYearOptions.length === 0 && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">This branch has no course duration configured. The College Admin must set the number of academic years before subjects can be created.</p>}
         <label className="mt-3 block text-xs font-medium text-slate-600">Subject name<input required maxLength={150} className={input} placeholder="Example: Data Structures" value={subject.name} onChange={e => setSubject(v => ({ ...v, name: e.target.value }))}/></label>
-        <button disabled={busy} className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Create subject</button>
+        <div className="mt-4 flex items-center gap-2">
+          <button disabled={busy} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{editingSubjectId ? 'Save subject' : 'Create subject'}</button>
+          {editingSubjectId && <button type="button" onClick={() => { setEditingSubjectId(null); setSubject(v => ({ ...v, name: '' })); }} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600">Cancel</button>}
+        </div>
       </form>
       <section className={card}>
         <h2 className="mb-3 font-bold text-slate-800">Configured subjects by branch and year</h2>
-        <div className="divide-y rounded-lg border">{data.subjects.length === 0 ? <p className="p-4 text-sm text-slate-500">No subjects configured.</p> : data.subjects.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name}</strong><p className="text-xs text-slate-500">{item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><button type="button" onClick={() => remove(`/academic/subjects/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
+        <div className="divide-y rounded-lg border">{data.subjects.length === 0 ? <p className="p-4 text-sm text-slate-500">No subjects configured.</p> : data.subjects.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name}</strong><p className="text-xs text-slate-500">{item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingSubjectId(item.id); setSubject(v => ({ ...v, branch_key: `${item.academic_session_id}:${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', name: item.name || '' })); }} title="Edit subject" className="text-slate-500 hover:text-blue-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/subjects/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={16}/></button></div></div>)}</div>
       </section>
     </>}
 
@@ -529,11 +559,14 @@ export default function BranchWorkspace({ section = 'faculty' }) {
           <label className={fieldLabel}>Subject<SearchableSelect required disabled={!assignment.year_of_study} className={input} value={assignment.subject_name} onChange={e => setAssignment(v => ({ ...v, subject_name: e.target.value }))}><option value="">Select configured subject</option>{availableSubjects.map(item => <option key={item.id} value={item.name}>{item.name}</option>)}</SearchableSelect></label>
         </div>
         {assignment.year_of_study && availableSubjects.length === 0 && <p className="mt-2 text-xs text-amber-700">No subject is configured for this year{assignment.semester ? ` and Semester ${assignment.semester}` : ''}. Create it from the Subjects page first.</p>}
-        <button disabled={busy} className="mt-4 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Save assignment</button>
+        <div className="mt-4 flex items-center gap-2">
+          <button disabled={busy} className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{editingAssignmentId ? 'Update assignment' : 'Save assignment'}</button>
+          {editingAssignmentId && <button type="button" onClick={() => { setEditingAssignmentId(null); setAssignment(v => ({ ...v, subject_name: '' })); }} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600">Cancel</button>}
+        </div>
       </form>
       <section className={card}>
         <h2 className="mb-3 font-bold text-slate-800">Faculty assignments</h2>
-        <div className="divide-y rounded-lg border">{data.scope_assignments.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments configured.</p> : data.scope_assignments.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.subject_name}</strong><p className="text-xs text-slate-500">{item.faculty_username} · {item.session_code} · {item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><button type="button" onClick={() => remove(`/academic/faculty-scope-assignments/${item.id}`, 'Remove this faculty assignment?')} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
+        <div className="divide-y rounded-lg border">{data.scope_assignments.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments configured.</p> : data.scope_assignments.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.subject_name}</strong><p className="text-xs text-slate-500">{item.faculty_username} · {item.session_code} · {item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingAssignmentId(item.id); setAssignment({ faculty_username: item.faculty_username || '', branch_key: `${item.academic_session_id}:${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', subject_name: item.subject_name || '' }); }} title="Edit assignment" className="text-slate-500 hover:text-violet-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/faculty-scope-assignments/${item.id}`, 'Remove this faculty assignment?')} className="text-red-500"><Trash2 size={16}/></button></div></div>)}</div>
       </section>
     </>}
 

@@ -667,6 +667,35 @@ def academic_subject_save():
         conn.close()
 
 
+@academic_bp.route("/academic/subjects/<int:subject_id>", methods=["PATCH", "PUT"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_subject_update(subject_id):
+    if g.user_role != "branch_admin":
+        return jsonify({"error": "Branch Admin permission required", "code": "FORBIDDEN"}), 403
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": "Subject name is required"}), 400
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE academic_subjects SET name = %s WHERE id = %s AND vendor_id = %s",
+                (name, subject_id, g.vendor_id),
+            )
+            if cur.rowcount == 0:
+                return jsonify({"error": "Subject not found"}), 404
+        conn.commit()
+        log_audit("academic_subject_updated", {"subject_id": subject_id, "name": name}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
 @academic_bp.route("/academic/subjects/<int:subject_id>", methods=["DELETE"])
 @require_auth()
 @require_feature("academic_management", "classes")
@@ -717,6 +746,104 @@ def academic_faculty_assignment_delete(assignment_id):
         remove_faculty_assignment(conn, g.vendor_id, g.username, g.user_role, assignment_id)
         conn.commit()
         log_audit("faculty_academic_assignment_deleted", {"assignment_id": assignment_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/faculty-scope-assignments/<int:assignment_id>", methods=["PATCH", "PUT"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_faculty_scope_assignment_update(assignment_id):
+    if g.user_role != "branch_admin":
+        return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
+    data = request.get_json(silent=True) or {}
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """UPDATE faculty_scope_assignments
+                   SET faculty_username = COALESCE(NULLIF(%s, ''), faculty_username),
+                       year_of_study = COALESCE(%s, year_of_study),
+                       semester = %s,
+                       subject_name = COALESCE(NULLIF(%s, ''), subject_name)
+                   WHERE id = %s AND vendor_id = %s""",
+                (
+                    str(data.get("faculty_username") or "").strip(),
+                    int(data["year_of_study"]) if data.get("year_of_study") else None,
+                    int(data["semester"]) if data.get("semester") else None,
+                    str(data.get("subject_name") or "").strip(),
+                    assignment_id,
+                    g.vendor_id,
+                ),
+            )
+            if cur.rowcount == 0:
+                return jsonify({"error": "Assignment not found"}), 404
+        conn.commit()
+        log_audit("faculty_scope_assignment_updated", {"assignment_id": assignment_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/faculty-logins/<path:username>", methods=["PATCH", "PUT"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_faculty_login_update(username):
+    if g.user_role not in {"branch_admin", "vendor_admin", "admin", "owner", "super_admin"}:
+        return jsonify({"error": "Permission required", "code": "FORBIDDEN"}), 403
+    from services.auth_service import hash_password
+    data = request.get_json(silent=True) or {}
+    new_username = str(data.get("username") or "").strip().lower()
+    password = str(data.get("password") or "").strip()
+    if password and len(password) < 8:
+        return jsonify({"error": "Password must be at least 8 characters"}), 400
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            if new_username and new_username != username.lower():
+                cur.execute(
+                    "UPDATE system_users SET username = %s WHERE LOWER(username) = LOWER(%s) AND vendor_id = %s AND LOWER(role) = 'faculty'",
+                    (new_username, username, g.vendor_id),
+                )
+            if password:
+                cur.execute(
+                    "UPDATE system_users SET password = %s WHERE LOWER(username) = LOWER(%s) AND vendor_id = %s AND LOWER(role) = 'faculty'",
+                    (hash_password(password), new_username or username, g.vendor_id),
+                )
+        conn.commit()
+        log_audit("faculty_login_updated", {"username": new_username or username}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/faculty-logins/<path:username>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_faculty_login_delete(username):
+    if g.user_role not in {"branch_admin", "vendor_admin", "admin", "owner", "super_admin"}:
+        return jsonify({"error": "Permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM system_users WHERE LOWER(username) = LOWER(%s) AND vendor_id = %s AND LOWER(role) = 'faculty'",
+                (username, g.vendor_id),
+            )
+            if cur.rowcount == 0:
+                return jsonify({"error": "Faculty login not found"}), 404
+        conn.commit()
+        log_audit("faculty_login_deleted", {"username": username}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True})
     except Exception as exc:
         conn.rollback()
