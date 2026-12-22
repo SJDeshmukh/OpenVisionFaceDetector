@@ -11,11 +11,13 @@ if str(BACKEND) not in sys.path:
 
 from services.academic_lifecycle_service import (
     AcademicLifecycleError,
+    close_active_student_enrollments,
     create_academic_program,
     create_academic_session,
     enroll_student,
     execute_promotions,
     list_academic_config,
+    list_enrollment_history,
     list_enrollments,
     promotion_preview,
     resolve_enrollment,
@@ -577,3 +579,69 @@ def test_promotions_require_an_active_target_session(academic_db):
             [{"person_id": 1, "action": "promote"}],
             "admin",
         )
+
+
+def test_enrollment_correction_preserves_incorrect_row_and_single_active_record(academic_db):
+    session_id = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
+    program_id = _program(academic_db)
+    original, _ = enroll_student(
+        academic_db, 8, 1,
+        {
+            "academic_session_id": session_id, "program_id": program_id,
+            "year_of_study": 1, "semester": 1, "division": "A",
+            "effective_from": "2026-06-01",
+        },
+        "admin",
+    )
+    corrected, result = enroll_student(
+        academic_db, 8, 1,
+        {
+            "academic_session_id": session_id, "program_id": program_id,
+            "year_of_study": 1, "semester": 1, "division": "B",
+            "effective_from": "2026-06-01", "change_reason": "Incorrect division selected",
+        },
+        "branch-admin", source="CORRECTION", previous_status="CORRECTED",
+        force_transition=True,
+    )
+
+    assert result == "created"
+    assert corrected["id"] != original["id"]
+    rows = academic_db.execute(
+        "SELECT status, division FROM student_enrollments WHERE vendor_id = 8 AND person_id = 1 ORDER BY id"
+    ).fetchall()
+    assert [(row["status"], row["division"]) for row in rows] == [
+        ("CORRECTED", "A"), ("ACTIVE", "B"),
+    ]
+    assert academic_db.execute(
+        "SELECT COUNT(*) FROM student_enrollments WHERE vendor_id = 8 AND person_id = 1 AND status = 'ACTIVE'"
+    ).fetchone()[0] == 1
+    history = list_enrollment_history(academic_db, 8, 1)
+    assert len(history["enrollments"]) == 2
+    assert any(event["action"] == "CORRECTED" for event in history["events"])
+
+
+def test_withdrawal_closes_active_enrollment_without_deleting_history(academic_db):
+    session_id = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
+    program_id = _program(academic_db)
+    enrollment, _ = enroll_student(
+        academic_db, 8, 1,
+        {
+            "academic_session_id": session_id, "program_id": program_id,
+            "year_of_study": 1, "semester": 1, "division": "A",
+            "effective_from": "2026-06-01",
+        },
+        "admin",
+    )
+    closed = close_active_student_enrollments(
+        academic_db, 8, 1, "2026-12-01", "LEFT",
+        "Approved college withdrawal", "college-admin", ensure_schema=False,
+    )
+
+    assert [item["id"] for item in closed] == [enrollment["id"]]
+    row = academic_db.execute(
+        "SELECT status, effective_to, change_reason FROM student_enrollments WHERE id = ?",
+        (enrollment["id"],),
+    ).fetchone()
+    assert row["status"] == "LEFT"
+    assert row["effective_to"] == "2026-11-30"
+    assert row["change_reason"] == "Approved college withdrawal"

@@ -726,7 +726,7 @@ def _init_pg_schema_on_conn(conn):
         "CREATE TABLE IF NOT EXISTS invoice_periods (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE, name TEXT NOT NULL, start_date DATE NOT NULL, end_date DATE NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, name, start_date, end_date))",
         "CREATE TABLE IF NOT EXISTS invoice_sequences (financial_year TEXT PRIMARY KEY, last_value INTEGER NOT NULL)",
         "CREATE INDEX IF NOT EXISTS idx_invoice_periods_vendor ON invoice_periods(vendor_id)",
-        "CREATE TABLE IF NOT EXISTS audit_logs (id SERIAL PRIMARY KEY, actor_username TEXT, actor_role TEXT, target_vendor_id INTEGER, action TEXT, details TEXT, ip TEXT, timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS audit_logs (id SERIAL PRIMARY KEY, actor_username TEXT, actor_role TEXT, target_vendor_id INTEGER, action TEXT, module TEXT, status TEXT NOT NULL DEFAULT 'success', details TEXT, before_values TEXT, after_values TEXT, previous_hash TEXT, event_hash TEXT, ip TEXT, timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS notification_read_receipts (scope_vendor_id INTEGER NOT NULL DEFAULT 0, principal_key TEXT NOT NULL, notification_key TEXT NOT NULL, read_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(scope_vendor_id, principal_key, notification_key))",
         "CREATE INDEX IF NOT EXISTS idx_notification_receipts_principal ON notification_read_receipts(scope_vendor_id, principal_key, read_at)",
         "CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT)",
@@ -873,6 +873,7 @@ def _init_pg_schema_on_conn(conn):
         ,"CREATE INDEX IF NOT EXISTS idx_student_enrollment_roster ON student_enrollments(vendor_id, academic_session_id, program_id, year_of_study, division, status)"
         ,"DROP INDEX IF EXISTS uq_student_enrollment_scope_status"
         ,"CREATE UNIQUE INDEX IF NOT EXISTS uq_student_enrollment_active_scope ON student_enrollments(vendor_id, person_id, academic_session_id, program_id, year_of_study, COALESCE(semester, 0), LOWER(TRIM(division))) WHERE status = 'ACTIVE'"
+        ,"CREATE UNIQUE INDEX IF NOT EXISTS uq_student_single_active_enrollment ON student_enrollments(vendor_id, person_id) WHERE status = 'ACTIVE'"
     ]
     # Keep each DDL statement isolated. PostgreSQL marks the entire transaction
     # as aborted after one failed statement, so merely catching the exception
@@ -1392,7 +1393,7 @@ def init_sqlite_schema(conn):
         "CREATE TABLE IF NOT EXISTS invoice_periods (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, name TEXT NOT NULL, start_date DATE NOT NULL, end_date DATE NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, name, start_date, end_date))",
         "CREATE TABLE IF NOT EXISTS invoice_sequences (financial_year TEXT PRIMARY KEY, last_value INTEGER NOT NULL)",
         "CREATE INDEX IF NOT EXISTS idx_invoice_periods_vendor ON invoice_periods(vendor_id)",
-        "CREATE TABLE IF NOT EXISTS audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_username TEXT, actor_role TEXT, target_vendor_id INTEGER, action TEXT, details TEXT, ip TEXT, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_username TEXT, actor_role TEXT, target_vendor_id INTEGER, action TEXT, module TEXT, status TEXT NOT NULL DEFAULT 'success', details TEXT, before_values TEXT, after_values TEXT, previous_hash TEXT, event_hash TEXT, ip TEXT, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS notification_read_receipts (scope_vendor_id INTEGER NOT NULL DEFAULT 0, principal_key TEXT NOT NULL, notification_key TEXT NOT NULL, read_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(scope_vendor_id, principal_key, notification_key))",
         "CREATE INDEX IF NOT EXISTS idx_notification_receipts_principal ON notification_read_receipts(scope_vendor_id, principal_key, read_at)",
         "CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT)",
@@ -1538,6 +1539,7 @@ def init_sqlite_schema(conn):
         ,"CREATE INDEX IF NOT EXISTS idx_student_enrollment_roster ON student_enrollments(vendor_id, academic_session_id, program_id, year_of_study, division, status)"
         ,"DROP INDEX IF EXISTS uq_student_enrollment_scope_status"
         ,"CREATE UNIQUE INDEX IF NOT EXISTS uq_student_enrollment_active_scope ON student_enrollments(vendor_id, person_id, academic_session_id, program_id, year_of_study, COALESCE(semester, 0), LOWER(TRIM(division))) WHERE status = 'ACTIVE'"
+        ,"CREATE UNIQUE INDEX IF NOT EXISTS uq_student_single_active_enrollment ON student_enrollments(vendor_id, person_id) WHERE status = 'ACTIVE'"
     ]
     # Existing SQLite databases can be older than the index definitions below.
     # Create tables/triggers now and defer indexes until additive migrations have

@@ -60,7 +60,7 @@ def _lifecycle_responses(complete=True):
     indexes = {
         "idx_academic_sessions_vendor_status", "idx_academic_programs_vendor_active",
         "idx_student_enrollment_resolution", "idx_student_enrollment_roster",
-        "uq_student_enrollment_active_scope",
+        "uq_student_enrollment_active_scope", "uq_student_single_active_enrollment",
     }
 
     def responses(sql):

@@ -2,6 +2,7 @@ import os
 import time
 import sqlite3
 import base64
+import hashlib
 import json
 import re
 try:
@@ -11,7 +12,7 @@ except ImportError:
     psycopg2 = None
     RealDictCursor = None
 import traceback
-from datetime import date, timedelta, datetime
+from datetime import date, timedelta, datetime, timezone
 import threading
 from threading import Lock
 import cachetools
@@ -959,10 +960,21 @@ def ensure_audit_logs_table(conn=None):
                     actor_role TEXT,
                     target_vendor_id INTEGER,
                     action TEXT,
+                    module TEXT,
+                    status TEXT NOT NULL DEFAULT 'success',
                     details TEXT,
+                    before_values TEXT,
+                    after_values TEXT,
+                    previous_hash TEXT,
+                    event_hash TEXT,
                     ip TEXT
                 )
             """)
+            for column in (
+                "module TEXT", "status TEXT NOT NULL DEFAULT 'success'", "before_values TEXT",
+                "after_values TEXT", "previous_hash TEXT", "event_hash TEXT",
+            ):
+                c.execute(f"ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS {column}")
         else:
             c.execute("""
                 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -972,7 +984,13 @@ def ensure_audit_logs_table(conn=None):
                     actor_role TEXT,
                     target_vendor_id INTEGER,
                     action TEXT,
+                    module TEXT,
+                    status TEXT NOT NULL DEFAULT 'success',
                     details TEXT,
+                    before_values TEXT,
+                    after_values TEXT,
+                    previous_hash TEXT,
+                    event_hash TEXT,
                     ip TEXT
                 )
             """)
@@ -985,8 +1003,23 @@ def ensure_audit_logs_table(conn=None):
                     c.execute("ALTER TABLE audit_logs ADD COLUMN actor_role TEXT")
                 if 'ip' not in cols:
                     c.execute("ALTER TABLE audit_logs ADD COLUMN ip TEXT")
+                additions = {
+                    "module": "TEXT",
+                    "status": "TEXT NOT NULL DEFAULT 'success'",
+                    "before_values": "TEXT",
+                    "after_values": "TEXT",
+                    "previous_hash": "TEXT",
+                    "event_hash": "TEXT",
+                }
+                for name, definition in additions.items():
+                    if name not in cols:
+                        c.execute(f"ALTER TABLE audit_logs ADD COLUMN {name} {definition}")
             except Exception:
                 pass
+        c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_audit_vendor_filters "
+            "ON audit_logs(target_vendor_id, module, status, timestamp)"
+        )
         conn.commit()
     except Exception:
         pass
@@ -994,7 +1027,10 @@ def ensure_audit_logs_table(conn=None):
         if owns_connection:
             conn.close()
 
-def log_audit(action, details=None, target_vendor_id=None, status="success", actor=None):
+def log_audit(
+    action, details=None, target_vendor_id=None, status="success", actor=None,
+    module=None, before=None, after=None,
+):
     conn = None
     try:
         from flask import g, has_request_context, request
@@ -1030,14 +1066,63 @@ def log_audit(action, details=None, target_vendor_id=None, status="success", act
         except Exception:
             ip = '0.0.0.0'
 
-        payload = {"status": status}
+        normalized_status = str(status or "success").strip().lower()
+        if normalized_status not in {"success", "failed"}:
+            normalized_status = "success"
+        payload = {"status": normalized_status}
         if isinstance(details, dict):
             payload.update(details)
         elif isinstance(details, str):
             payload["message"] = details
-            
-        c.execute("INSERT INTO audit_logs (actor_username, actor_role, target_vendor_id, action, details, ip) VALUES (?, ?, ?, ?, ?, ?)",
-             (actor_username, actor_role, target_vendor_id, action, json.dumps(payload), ip))
+        resolved_module = str(module or payload.get("module") or str(action).split("_", 1)[0] or "system")[:80]
+        before_values = before if before is not None else payload.get("before")
+        after_values = after if after is not None else payload.get("after")
+        timestamp = datetime.now(timezone.utc).isoformat()
+        # Serialize the hash-chain append per tenant. PostgreSQL advisory locks
+        # prevent two concurrent events from claiming the same previous hash.
+        if getattr(conn, "_is_pg", False):
+            c.execute("SELECT pg_advisory_xact_lock(?)", (int(target_vendor_id or 0),))
+        if target_vendor_id is None:
+            c.execute(
+                "SELECT event_hash FROM audit_logs WHERE target_vendor_id IS NULL "
+                "ORDER BY id DESC LIMIT 1"
+            )
+        else:
+            c.execute(
+                "SELECT event_hash FROM audit_logs WHERE target_vendor_id = ? ORDER BY id DESC LIMIT 1",
+                (target_vendor_id,),
+            )
+        previous_row = c.fetchone()
+        previous_hash = str(previous_row[0] or "") if previous_row else ""
+        event_material = {
+            "timestamp": timestamp,
+            "actor_username": actor_username,
+            "actor_role": actor_role,
+            "target_vendor_id": target_vendor_id,
+            "action": action,
+            "module": resolved_module,
+            "status": normalized_status,
+            "details": payload,
+            "before": before_values,
+            "after": after_values,
+            "ip": ip,
+            "previous_hash": previous_hash,
+        }
+        canonical = json.dumps(event_material, sort_keys=True, separators=(",", ":"), default=str)
+        event_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        c.execute(
+            "INSERT INTO audit_logs "
+            "(timestamp, actor_username, actor_role, target_vendor_id, action, module, status, details, "
+            "before_values, after_values, previous_hash, event_hash, ip) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                timestamp, actor_username, actor_role, target_vendor_id, action, resolved_module,
+                normalized_status, json.dumps(payload, default=str, separators=(",", ":")),
+                json.dumps(before_values, default=str, separators=(",", ":")) if before_values is not None else None,
+                json.dumps(after_values, default=str, separators=(",", ":")) if after_values is not None else None,
+                previous_hash or None, event_hash, ip,
+            ),
+        )
         conn.commit()
         conn.close()
         conn = None

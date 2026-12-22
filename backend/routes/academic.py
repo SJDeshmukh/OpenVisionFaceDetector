@@ -11,6 +11,7 @@ from services.academic_lifecycle_service import (
     create_academic_session,
     enroll_student,
     list_academic_config,
+    list_enrollment_history,
     list_enrollments,
     promotion_preview,
     update_academic_program,
@@ -1152,6 +1153,122 @@ def transfer_student_enrollment():
                 "enrollment_id": enrollment["id"],
                 "effective_from": enrollment["effective_from"],
                 "reason": reason,
+            },
+            target_vendor_id=g.vendor_id,
+        )
+        return jsonify({"success": True, "result": result, "enrollment": enrollment}), 201
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/students/<int:person_id>/enrollment-history", methods=["GET"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def student_enrollment_history(person_id):
+    """Show every academic home and correction without rewriting old rows."""
+    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
+        return jsonify({"error": "Student history permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        if g.user_role == "branch_admin" and not branch_admin_can_access_student(
+            conn, g.vendor_id, g.username, person_id,
+        ):
+            return jsonify({"error": "The student is outside your assigned branch", "code": "FORBIDDEN"}), 403
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, name FROM faces WHERE id = ? AND vendor_id = ?",
+            (person_id, g.vendor_id),
+        )
+        person = cursor.fetchone()
+        if not person:
+            return jsonify({"error": "Student was not found", "code": "STUDENT_NOT_FOUND"}), 404
+        history = list_enrollment_history(conn, g.vendor_id, person_id)
+        return jsonify({
+            "success": True,
+            "student": {"id": int(person[0]), "name": person[1]},
+            **history,
+        })
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/enrollments/correct", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def correct_student_enrollment():
+    """Replace an incorrect active enrollment while preserving it as CORRECTED."""
+    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
+        return jsonify({"error": "Enrollment correction permission required", "code": "FORBIDDEN"}), 403
+    data = request.get_json(silent=True) or {}
+    try:
+        person_id = int(data.get("person_id"))
+        class_id = int(data.get("class_id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "A valid student and corrected class are required", "code": "VALIDATION_ERROR"}), 400
+    reason = " ".join(str(data.get("change_reason") or "").strip().split())
+    if len(reason) < 10 or len(reason) > 255:
+        return jsonify({"error": "Enter a correction reason between 10 and 255 characters", "code": "VALIDATION_ERROR"}), 400
+    try:
+        effective_from = date.fromisoformat(str(data.get("effective_from") or "")[:10]).isoformat()
+    except ValueError:
+        return jsonify({"error": "A valid correction effective date is required", "code": "VALIDATION_ERROR"}), 400
+
+    conn = get_db_connection()
+    try:
+        if g.user_role == "branch_admin":
+            if not branch_admin_can_access_student(conn, g.vendor_id, g.username, person_id):
+                return jsonify({"error": "The student is outside your assigned branch", "code": "FORBIDDEN"}), 403
+            if not class_in_branch_admin_scope(conn, g.vendor_id, g.username, class_id):
+                return jsonify({"error": "The corrected class is outside your assigned branch", "code": "FORBIDDEN"}), 403
+
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, class_id, academic_session_id, program_id, year_of_study, semester, division, "
+            "roll_number, status, effective_from, effective_to FROM student_enrollments "
+            "WHERE vendor_id = ? AND person_id = ? AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1",
+            (g.vendor_id, person_id),
+        )
+        current = cursor.fetchone()
+        if not current:
+            raise AcademicLifecycleError(
+                "The student has no active enrollment to correct",
+                "ACTIVE_ENROLLMENT_NOT_FOUND", 409,
+            )
+        before_columns = [
+            "id", "class_id", "academic_session_id", "program_id", "year_of_study",
+            "semester", "division", "roll_number", "status", "effective_from", "effective_to",
+        ]
+        before = dict(zip(before_columns, current))
+        cursor.execute(
+            "SELECT academic_session_id, program_id, year_of_study, semester, division "
+            "FROM classes WHERE id = ? AND vendor_id = ? AND COALESCE(status, 'ACTIVE') = 'ACTIVE'",
+            (class_id, g.vendor_id),
+        )
+        target = cursor.fetchone()
+        if not target:
+            raise AcademicLifecycleError("The corrected class was not found", "CLASS_NOT_FOUND", 404)
+        payload = {
+            "academic_session_id": target[0], "program_id": target[1],
+            "year_of_study": target[2], "semester": target[3], "division": target[4],
+            "class_id": class_id, "roll_number": data.get("roll_number"),
+            "effective_from": effective_from, "change_reason": reason,
+        }
+        enrollment, result = enroll_student(
+            conn, g.vendor_id, person_id, payload, g.username,
+            source="CORRECTION", previous_status="CORRECTED", force_transition=True,
+        )
+        log_audit(
+            "student_enrollment_corrected",
+            {
+                "heading": "Student enrollment corrected",
+                "module": "student_enrollment",
+                "person_id": person_id,
+                "reason": reason,
+                "before": before,
+                "after": enrollment,
             },
             target_vendor_id=g.vendor_id,
         )

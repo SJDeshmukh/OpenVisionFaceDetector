@@ -7,7 +7,7 @@ import os
 import hashlib
 import io
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from urllib.parse import unquote, urlparse
 import numpy as np
 import cv2
@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 from services.auth_service import authenticate_vendor_access, extract_token, verify_token, check_vendor_status, hash_password, login_email_from_profile
 import db_factory
 from db_factory import set_row_factory, get_table_columns
-from utils import get_db_connection, LOW_RAM_MODE, _VENDOR_EMB_CACHE, invalidate_vendor_emb_cache, ALL_FEATURES, cache_delete_vendor_prefix, cache_delete, require_feature, cache_get, cache_set, decode_image_to_bgr, decode_image_to_rgb, get_face_augmentations, vendor_has_feature, extract_student_number_from_custom_data, extract_parent_info_from_custom_data
+from utils import get_db_connection, LOW_RAM_MODE, _VENDOR_EMB_CACHE, invalidate_vendor_emb_cache, ALL_FEATURES, cache_delete_vendor_prefix, cache_delete, require_feature, cache_get, cache_set, decode_image_to_bgr, decode_image_to_rgb, get_face_augmentations, vendor_has_feature, extract_student_number_from_custom_data, extract_parent_info_from_custom_data, log_audit
 from services.face_service import _ensure_vendor_emb_cache, _normalize_vec, _suggest_from_cache
 from storage import upload_base64_image, presigned_url_for_key, OBJECT_STORAGE_ENABLED, compress_image
 import db_factory
@@ -2158,7 +2158,7 @@ def delete_face_by_id(person_id):
     delete_started = time.perf_counter()
     vendor_id, error = authenticate_vendor_access()
     if error: return error
-    if getattr(g, "user_role", None) not in {"super_admin", "vendor_admin", "admin", "branch_admin"}:
+    if getattr(g, "user_role", None) not in {"super_admin", "vendor_admin", "admin", "owner", "branch_admin"}:
         return jsonify({"error": "Vendor administrator access is required to delete people"}), 403
     conn = get_db_connection()
     c = conn.cursor()
@@ -2203,6 +2203,46 @@ def delete_face_by_id(person_id):
             custom_data = row[3] if not vendor_id else row[2]
         except Exception:
             custom_data = None
+        custom = parse_custom_data(custom_data)
+        c.execute(
+            "SELECT "
+            "(SELECT COUNT(*) FROM student_enrollments WHERE vendor_id = ? AND person_id = ?), "
+            "(SELECT COUNT(*) FROM attendance WHERE vendor_id = ? AND person_id = ?), "
+            "(SELECT COUNT(*) FROM lecture_attendance WHERE vendor_id = ? AND person_id = ?)",
+            (
+                target_vendor_id, person_id, target_vendor_id, person_id,
+                target_vendor_id, person_id,
+            ),
+        )
+        history_row = c.fetchone() or (0, 0, 0)
+        enrollment_count = int(history_row[0] or 0)
+        attendance_count = int(history_row[1] or 0) + int(history_row[2] or 0)
+        is_student = normalize_person_type(custom.get("person_type")) == "student" or enrollment_count > 0
+        deletion_payload = request.get_json(silent=True) or {}
+        permanent_requested = str(request.args.get("permanent") or "").strip().lower() in {"1", "true", "yes"}
+        deletion_reason = " ".join(str(deletion_payload.get("reason") or "").strip().split())
+        if is_student:
+            if not permanent_requested:
+                return jsonify({
+                    "error": "Archive or withdraw this student to preserve enrollment and attendance history.",
+                    "code": "STUDENT_ARCHIVE_REQUIRED",
+                }), 409
+            if getattr(g, "user_role", None) == "branch_admin":
+                return jsonify({
+                    "error": "Permanent student deletion requires College Admin approval.",
+                    "code": "COLLEGE_ADMIN_APPROVAL_REQUIRED",
+                }), 403
+            if len(deletion_reason) < 10 or len(deletion_reason) > 255:
+                return jsonify({
+                    "error": "Enter a permanent deletion reason between 10 and 255 characters.",
+                    "code": "DELETION_REASON_REQUIRED",
+                }), 400
+            if attendance_count > 0:
+                return jsonify({
+                    "error": "This student has attendance history and cannot be permanently deleted. Archive the student instead.",
+                    "code": "STUDENT_HISTORY_REQUIRES_ARCHIVE",
+                    "attendance_records": attendance_count,
+                }), 409
         sn = None
         try:
             if custom_data:
@@ -2317,6 +2357,19 @@ def delete_face_by_id(person_id):
         # 3. Commit first, then emit and clean up in background
         conn.commit()
         commit_finished = time.perf_counter()
+        log_audit(
+            "student_permanently_deleted" if is_student else "person_deleted",
+            {
+                "heading": "Student permanently deleted" if is_student else "Person deleted",
+                "module": "students" if is_student else "people",
+                "person_id": person_id,
+                "person_name": name,
+                "reason": deletion_reason or "Administrator deletion",
+                "enrollment_records_removed": enrollment_count,
+                "attendance_records_removed": attendance_count,
+            },
+            target_vendor_id=target_vendor_id,
+        )
 
         logger.info(
             "Employee delete timing person_id=%s vendor_id=%s lookup_ms=%.1f "
@@ -2813,7 +2866,7 @@ def update_person_status(person_id):
     if error:
         return error
 
-    if getattr(g, "user_role", None) not in {"admin", "vendor_admin", "owner", "super_admin"}:
+    if getattr(g, "user_role", None) not in {"admin", "vendor_admin", "owner", "super_admin", "branch_admin"}:
         return jsonify({"error": "Admin privileges required to update student lifecycle status"}), 403
 
     data = request.get_json(silent=True) or {}
@@ -2829,8 +2882,12 @@ def update_person_status(person_id):
     if new_status != "active":
         if not effective_date:
             effective_date = date.today().isoformat()
-        if not reason:
+        if len(reason) < 5:
             return jsonify({"error": "A reason is required when deactivating or changing student status"}), 400
+        try:
+            effective_date = date.fromisoformat(str(effective_date)[:10]).isoformat()
+        except ValueError:
+            return jsonify({"error": "effective_date must use YYYY-MM-DD"}), 400
     else:
         effective_date = None
         reason = None
@@ -2839,6 +2896,10 @@ def update_person_status(person_id):
     set_row_factory(conn)
     c = conn.cursor()
     try:
+        if getattr(g, "user_role", None) == "branch_admin" and not branch_admin_can_access_student(
+            conn, vendor_id, g.username, person_id,
+        ):
+            return jsonify({"error": "This student is outside your assigned branch"}), 403
         acquire_vendor_mutation_locks(conn, [vendor_id])
         vertical = vendor_vertical(c, vendor_id) if vendor_id else ""
         c.execute(
@@ -2854,6 +2915,7 @@ def update_person_status(person_id):
         person_dict = dict(person) if not isinstance(person, dict) else person
         old_status = (person_dict.get("student_status") or "active").lower()
         old_hostel = (person_dict.get("hostel_status") or "not_applicable").lower()
+        old_login_enabled = int(person_dict.get("login_enabled") if person_dict.get("login_enabled") is not None else 1)
 
         if new_status == "active":
             target_student_status = "active"
@@ -2881,6 +2943,19 @@ def update_person_status(person_id):
             target_hostel_status = old_hostel
 
         actor_username = getattr(g, "username", "admin")
+        closed_enrollments = []
+        if target_student_status in {"graduated", "left_college"}:
+            from services.academic_lifecycle_service import close_active_student_enrollments
+            closed_enrollments = close_active_student_enrollments(
+                conn,
+                vendor_id,
+                person_id,
+                effective_date,
+                "GRADUATED" if target_student_status == "graduated" else "LEFT",
+                reason,
+                actor_username,
+                ensure_schema=False,
+            )
 
         c.execute(
             """UPDATE faces
@@ -2931,29 +3006,36 @@ def update_person_status(person_id):
                     raise
                 pass
 
-        audit_details = json.dumps({
-            "person_id": person_id,
-            "person_name": person_dict.get("name"),
-            "old_status": old_status,
-            "new_status": target_student_status,
-            "hostel_status": target_hostel_status,
-            "login_enabled": target_login_enabled,
-            "effective_date": effective_date,
-            "reason": reason,
-        })
-        try:
-            c.execute(
-                """INSERT INTO audit_logs (actor_username, actor_role, target_vendor_id, action, details)
-                   VALUES (?, ?, ?, 'student_lifecycle_update', ?)""",
-                (actor_username, getattr(g, "user_role", "admin"), vendor_id, audit_details),
-            )
-        except Exception as audit_err:
-            if is_retryable_transaction_error(audit_err):
-                raise
-            logger.warning(f"Failed to write audit log: {audit_err}")
-
         conn.commit()
         cache_delete_vendor_prefix(vendor_id)
+        c.execute(
+            "SELECT COUNT(*) FROM student_enrollments WHERE vendor_id = ? AND person_id = ? AND status = 'ACTIVE'",
+            (vendor_id, person_id),
+        )
+        requires_enrollment = target_student_status == "active" and int(c.fetchone()[0] or 0) == 0
+        log_audit(
+            "student_lifecycle_update",
+            {
+                "heading": "Student lifecycle updated",
+                "module": "students",
+                "person_id": person_id,
+                "person_name": person_dict.get("name"),
+                "reason": reason,
+                "effective_date": effective_date,
+                "before": {
+                    "student_status": old_status,
+                    "hostel_status": old_hostel,
+                    "login_enabled": bool(old_login_enabled),
+                },
+                "after": {
+                    "student_status": target_student_status,
+                    "hostel_status": target_hostel_status,
+                    "login_enabled": bool(target_login_enabled),
+                },
+                "closed_enrollment_ids": [item["id"] for item in closed_enrollments],
+            },
+            target_vendor_id=vendor_id,
+        )
 
         try:
             socketio.emit("student_status_updated", {
@@ -2976,6 +3058,8 @@ def update_person_status(person_id):
             "exit_reason": reason,
             "status_updated_at": datetime.now(timezone.utc).isoformat(),
             "status_updated_by": actor_username,
+            "closed_enrollments": len(closed_enrollments),
+            "requires_enrollment": requires_enrollment,
         })
     except Exception as e:
         try:

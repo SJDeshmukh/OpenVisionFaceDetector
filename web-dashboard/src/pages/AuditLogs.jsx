@@ -1,7 +1,7 @@
 import SearchableSelect from "../components/SearchableSelect";
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { Shield, Clock, Search, Filter, AlertCircle, CheckCircle } from 'lucide-react';
+import { Shield, Clock, Search, Filter, Download, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
 
@@ -11,16 +11,32 @@ const AuditLogs = () => {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [actionFilter, setActionFilter] = useState('all');
+  const [roleFilter, setRoleFilter] = useState('all');
+  const [moduleFilter, setModuleFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     fetchLogs();
   }, []);
 
   const fetchLogs = async () => {
+    setLoading(true);
     try {
       const endpoint = user?.role === 'super_admin' ? '/admin/audit-logs' : '/audit-logs';
       const response = await axios.get(`${API_URL}${endpoint}`, {
-        headers: { Authorization: `Bearer ${user?.token}` }
+        headers: { Authorization: `Bearer ${user?.token}` },
+        params: {
+          limit: 500,
+          ...(actionFilter !== 'all' ? { action: actionFilter } : {}),
+          ...(roleFilter !== 'all' ? { role: roleFilter } : {}),
+          ...(moduleFilter !== 'all' ? { module: moduleFilter } : {}),
+          ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
+          ...(startDate ? { start_date: startDate } : {}),
+          ...(endDate ? { end_date: endDate } : {}),
+        },
       });
       setLogs(response.data.logs || []);
     } catch (error) {
@@ -42,6 +58,29 @@ const AuditLogs = () => {
   });
 
   const uniqueActions = [...new Set(logs.map(log => log.action))];
+  const uniqueRoles = [...new Set(logs.map(log => log.actor_role).filter(Boolean))];
+  const uniqueModules = [...new Set(logs.map(log => log.module).filter(Boolean))];
+  const exportCsv = async () => {
+    if (user?.role === 'super_admin') return;
+    setExporting(true);
+    try {
+      const response = await axios.get(`${API_URL}/audit-logs`, {
+        responseType: 'blob',
+        params: {
+          format: 'csv', limit: 5000,
+          ...(actionFilter !== 'all' ? { action: actionFilter } : {}),
+          ...(roleFilter !== 'all' ? { role: roleFilter } : {}),
+          ...(moduleFilter !== 'all' ? { module: moduleFilter } : {}),
+          ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
+          ...(startDate ? { start_date: startDate } : {}),
+          ...(endDate ? { end_date: endDate } : {}),
+        },
+      });
+      const url = URL.createObjectURL(response.data);
+      const link = document.createElement('a'); link.href = url; link.download = 'audit_logs.csv'; link.click();
+      URL.revokeObjectURL(url);
+    } finally { setExporting(false); }
+  };
   const actionHeading = (log) => {
     if (log?.details && typeof log.details === 'object' && log.details.heading) return log.details.heading;
     return String(log?.action || 'Activity recorded').replaceAll('_', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
@@ -63,38 +102,33 @@ const AuditLogs = () => {
 
   return (
     <div className="space-y-6 p-6">
-      <div className="flex justify-between items-start">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">Audit Logs</h1>
           <p className="text-slate-500">Timestamped history of administrative creates, edits, transfers and deletions.</p>
         </div>
+        {user?.role !== 'super_admin' && <button type="button" onClick={exportCsv} disabled={exporting} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 font-semibold text-slate-700 disabled:opacity-50">{exporting ? <Loader2 size={17} className="animate-spin" /> : <Download size={17} />}Export CSV</button>}
       </div>
 
       {/* Filters */}
-      <div className="flex flex-col sm:flex-row gap-4 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-        <div className="flex-1 relative">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400" size={20} />
+      <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-2 xl:grid-cols-4">
+        <label className="text-xs font-semibold text-slate-600 xl:col-span-2">Search activity<span className="relative mt-1 block">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 transform text-slate-400" size={20} />
           <input
             type="text"
             placeholder="Search actor, action, or vendor ID..."
-            className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="w-full rounded-lg border border-slate-200 py-2 pl-10 pr-4 font-normal focus:outline-none focus:ring-2 focus:ring-blue-500"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
           />
-        </div>
-        <div className="flex items-center gap-2">
-            <Filter size={20} className="text-slate-400" />
-            <SearchableSelect
-                className="border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                value={actionFilter}
-                onChange={(e) => setActionFilter(e.target.value)}
-            >
-                <option value="all">All Actions</option>
-                {uniqueActions.map(action => (
-                    <option key={action} value={action}>{actionHeading({ action })}</option>
-                ))}
-            </SearchableSelect>
-        </div>
+        </span></label>
+        <label className="text-xs font-semibold text-slate-600">Action<SearchableSelect className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-normal" value={actionFilter} onChange={(e) => setActionFilter(e.target.value)}><option value="all">All actions</option>{uniqueActions.map(action => <option key={action} value={action}>{actionHeading({ action })}</option>)}</SearchableSelect></label>
+        <label className="text-xs font-semibold text-slate-600">Actor role<SearchableSelect className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-normal" value={roleFilter} onChange={event => setRoleFilter(event.target.value)}><option value="all">All roles</option>{uniqueRoles.map(role => <option key={role} value={role}>{role.replaceAll('_', ' ')}</option>)}</SearchableSelect></label>
+        <label className="text-xs font-semibold text-slate-600">Module<SearchableSelect className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-normal" value={moduleFilter} onChange={event => setModuleFilter(event.target.value)}><option value="all">All modules</option>{uniqueModules.map(module => <option key={module} value={module}>{module.replaceAll('_', ' ')}</option>)}</SearchableSelect></label>
+        <label className="text-xs font-semibold text-slate-600">Operation result<SearchableSelect className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-normal" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="all">Success and failed</option><option value="success">Successful</option><option value="failed">Failed</option></SearchableSelect></label>
+        <label className="text-xs font-semibold text-slate-600">From date<input type="date" value={startDate} onChange={event => setStartDate(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-normal" /></label>
+        <label className="text-xs font-semibold text-slate-600">To date<input type="date" min={startDate || undefined} value={endDate} onChange={event => setEndDate(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-normal" /></label>
+        <button type="button" onClick={fetchLogs} className="flex items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2 font-semibold text-white"><Filter size={17} />Apply Filters</button>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
@@ -105,7 +139,7 @@ const AuditLogs = () => {
               <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Timestamp</th>
               <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Actor</th>
               <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Action</th>
-              <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Target Vendor</th>
+              <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Module / Result</th>
               <th className="px-6 py-4 text-xs font-semibold text-slate-500 uppercase tracking-wider">Details</th>
             </tr>
           </thead>
@@ -132,11 +166,9 @@ const AuditLogs = () => {
                     <td className="px-6 py-4 text-sm text-slate-700 font-semibold">
                     {actionHeading(log)}
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">
-                     {log.target_vendor_id ? `Vendor #${log.target_vendor_id}` : '-'}
-                    </td>
-                    <td className="px-6 py-4 text-sm text-slate-500 font-mono text-xs max-w-xs truncate">
-                        {detailSummary(log.details)}
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500"><div className="capitalize">{log.module || 'system'}</div><span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${log.status === 'failed' ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}`}>{log.status || 'success'}</span></td>
+                    <td className="max-w-xl px-6 py-4 text-xs text-slate-500">
+                      <details><summary className="cursor-pointer font-medium text-slate-700">{detailSummary(log.details)}</summary><div className="mt-3 space-y-2 rounded-lg bg-slate-50 p-3"><div><span className="font-semibold">Before:</span><pre className="mt-1 whitespace-pre-wrap font-mono">{JSON.stringify(log.before_values, null, 2) || '—'}</pre></div><div><span className="font-semibold">After:</span><pre className="mt-1 whitespace-pre-wrap font-mono">{JSON.stringify(log.after_values, null, 2) || '—'}</pre></div><div className="break-all font-mono text-[10px] text-slate-400">Event hash: {log.event_hash || 'Legacy event (not hashed)'}</div></div></details>
                     </td>
                 </tr>
                 ))

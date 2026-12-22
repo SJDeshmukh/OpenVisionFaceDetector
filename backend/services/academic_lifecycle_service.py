@@ -19,7 +19,7 @@ SESSION_STATUSES = {"PLANNED", "ACTIVE", "CLOSED"}
 PROGRAM_STRUCTURES = {"ANNUAL", "SEMESTER"}
 ENROLLMENT_STATUSES = {
     "ACTIVE", "COMPLETED", "PROMOTED", "TRANSFERRED", "REPEAT",
-    "GRADUATED", "LEFT", "CANCELLED",
+    "GRADUATED", "LEFT", "CANCELLED", "CORRECTED",
 }
 CODE_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9._-]{0,49}$")
 _pg_academic_schema_ready = False
@@ -112,7 +112,7 @@ def _pg_academic_schema_complete(cursor):
     return {
         "idx_academic_sessions_vendor_status", "idx_academic_programs_vendor_active",
         "idx_student_enrollment_resolution", "idx_student_enrollment_roster",
-        "uq_student_enrollment_active_scope",
+        "uq_student_enrollment_active_scope", "uq_student_single_active_enrollment",
     }.issubset(indexes)
 
 
@@ -163,6 +163,11 @@ def _ensure_academic_tables_unlocked(conn, pg):
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_student_enrollment_active_scope "
         "ON student_enrollments(vendor_id, person_id, academic_session_id, program_id, "
         "year_of_study, COALESCE(semester, 0), LOWER(TRIM(division))) WHERE status = 'ACTIVE'",
+        # A student may have only one current academic home.  The older scope
+        # index prevented duplicates only inside the same class and still
+        # allowed two different ACTIVE branches/years for one student.
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_student_single_active_enrollment "
+        "ON student_enrollments(vendor_id, person_id) WHERE status = 'ACTIVE'",
     ]
     for statement in statements:
         cursor.execute(statement)
@@ -695,6 +700,13 @@ def enroll_student(
 ):
     scope = validate_enrollment_scope(conn, vendor_id, payload, ensure_schema=ensure_schema)
     cursor = conn.cursor()
+    # Serialize enrollment changes for the same tenant/student.  This closes
+    # the race where two administrators transfer the same student at once.
+    if _is_pg(conn):
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(?, ?)",
+            (int(vendor_id), int(person_id)),
+        )
     class_id = resolve_submitted_class(conn, vendor_id, scope, payload.get("class_id"))
     session_id = scope["session"]["id"]
     cursor.execute(
@@ -749,15 +761,19 @@ def enroll_student(
     for active_row in active_rows:
         previous = _row_dict(active_row, active_columns)
         previous_start = _parse_date(previous["effective_from"], "effective_from")
-        if close_date < previous_start:
+        if close_date < previous_start and previous_status != "CORRECTED":
             raise AcademicLifecycleError(
                 "The new enrollment starts before the current enrollment. Correct the effective date first.",
                 "ENROLLMENT_DATE_CONFLICT", 409,
             )
+        if previous_status == "CORRECTED" and close_date < previous_start:
+            # A correction may replace an enrollment from its first day.  Keep
+            # the invalid row as history without creating a negative date range.
+            close_date = previous_start
         close_status = previous_status or (
             "TRANSFERRED" if int(previous["academic_session_id"]) == int(session_id) else "PROMOTED"
         )
-        if close_status not in {"PROMOTED", "TRANSFERRED", "REPEAT"}:
+        if close_status not in {"PROMOTED", "TRANSFERRED", "REPEAT", "CORRECTED"}:
             raise AcademicLifecycleError("Invalid prior enrollment status")
         cursor.execute(
             "UPDATE student_enrollments SET status = ?, effective_to = ?, updated_at = CURRENT_TIMESTAMP "
@@ -823,7 +839,7 @@ def list_enrollments(conn, vendor_id, person_id=None, session_id=None, active_on
     query = (
         "SELECT e.id, e.person_id, f.name, e.academic_session_id, s.code, e.program_id, p.code, p.name, "
         "e.class_id, e.year_of_study, e.semester, e.division, e.roll_number, e.status, "
-        "e.effective_from, e.effective_to, e.source, e.change_reason, e.created_at, p.department_code "
+        "e.effective_from, e.effective_to, e.source, e.change_reason, e.created_by, e.created_at, p.department_code "
         "FROM student_enrollments e JOIN faces f ON f.id = e.person_id AND f.vendor_id = e.vendor_id "
         "JOIN academic_sessions s ON s.id = e.academic_session_id AND s.vendor_id = e.vendor_id "
         "JOIN academic_programs p ON p.id = e.program_id AND p.vendor_id = e.vendor_id "
@@ -843,9 +859,92 @@ def list_enrollments(conn, vendor_id, person_id=None, session_id=None, active_on
     columns = [
         "id", "person_id", "student_name", "academic_session_id", "session_code", "program_id",
         "program_code", "program_name", "class_id", "year_of_study", "semester", "division",
-        "roll_number", "status", "effective_from", "effective_to", "source", "change_reason", "created_at", "department_code",
+        "roll_number", "status", "effective_from", "effective_to", "source", "change_reason", "created_by", "created_at", "department_code",
     ]
     return [_row_dict(row, columns) for row in cursor.fetchall()]
+
+
+def list_enrollment_history(conn, vendor_id, person_id):
+    """Return immutable enrollment versions and their before/after audit trail."""
+    enrollments = list_enrollments(conn, vendor_id, person_id=person_id)
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, enrollment_id, action, previous_data, new_data, actor_username, created_at "
+        "FROM student_enrollment_audit WHERE vendor_id = ? AND person_id = ? "
+        "ORDER BY created_at DESC, id DESC",
+        (vendor_id, person_id),
+    )
+    audit_columns = [
+        "id", "enrollment_id", "action", "previous_data", "new_data",
+        "actor_username", "created_at",
+    ]
+    events = []
+    for row in cursor.fetchall() or []:
+        event = _row_dict(row, audit_columns)
+        for field in ("previous_data", "new_data"):
+            raw = event.get(field)
+            if raw:
+                try:
+                    event[field] = json.loads(raw) if isinstance(raw, str) else raw
+                except (TypeError, ValueError):
+                    event[field] = None
+        events.append(event)
+    return {"enrollments": enrollments, "events": events}
+
+
+def close_active_student_enrollments(
+    conn, vendor_id, person_id, effective_date, status, reason, actor, *, ensure_schema=True,
+):
+    """Close current enrollments for a withdrawal or graduation, preserving history."""
+    if ensure_schema:
+        ensure_academic_tables(conn)
+    normalized_status = str(status or "").strip().upper()
+    if normalized_status not in {"LEFT", "GRADUATED"}:
+        raise AcademicLifecycleError("Invalid enrollment closing status")
+    normalized_reason = " ".join(str(reason or "").strip().split())
+    if len(normalized_reason) < 5:
+        raise AcademicLifecycleError("An enrollment closing reason is required")
+    transition_date = _parse_date(effective_date, "effective_date")
+    cursor = conn.cursor()
+    if _is_pg(conn):
+        cursor.execute("SELECT pg_advisory_xact_lock(?, ?)", (int(vendor_id), int(person_id)))
+    cursor.execute(
+        "SELECT id, academic_session_id, program_id, class_id, year_of_study, semester, division, "
+        "roll_number, status, effective_from, effective_to, source, change_reason "
+        "FROM student_enrollments WHERE vendor_id = ? AND person_id = ? AND status = 'ACTIVE' "
+        "ORDER BY effective_from DESC, id DESC",
+        (vendor_id, person_id),
+    )
+    columns = [
+        "id", "academic_session_id", "program_id", "class_id", "year_of_study",
+        "semester", "division", "roll_number", "status", "effective_from", "effective_to",
+        "source", "change_reason",
+    ]
+    closed = []
+    for row in cursor.fetchall() or []:
+        previous = _row_dict(row, columns)
+        start_date = _parse_date(previous["effective_from"], "effective_from")
+        close_date = transition_date - timedelta(days=1)
+        if close_date < start_date:
+            raise AcademicLifecycleError(
+                "The lifecycle effective date cannot be before the current enrollment",
+                "ENROLLMENT_DATE_CONFLICT", 409,
+            )
+        cursor.execute(
+            "UPDATE student_enrollments SET status = ?, effective_to = ?, change_reason = ?, "
+            "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND vendor_id = ? AND status = 'ACTIVE'",
+            (normalized_status, close_date.isoformat(), normalized_reason, previous["id"], vendor_id),
+        )
+        updated = {
+            **previous, "status": normalized_status, "effective_to": close_date.isoformat(),
+            "change_reason": normalized_reason,
+        }
+        _audit(
+            cursor, vendor_id, person_id, previous["id"], normalized_status,
+            previous, updated, actor,
+        )
+        closed.append(updated)
+    return closed
 
 
 def promotion_preview(conn, vendor_id, source_session_id, target_session_id):
