@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 import json
 import re
+import threading
 
 from services.person_scope_service import parse_custom_data
 
@@ -21,6 +22,8 @@ ENROLLMENT_STATUSES = {
     "GRADUATED", "LEFT", "CANCELLED",
 }
 CODE_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9._-]{0,49}$")
+_pg_academic_schema_ready = False
+_pg_academic_schema_lock = threading.RLock()
 
 
 class AcademicLifecycleError(ValueError):
@@ -85,11 +88,38 @@ def _positive_int(value, field, minimum=1, maximum=20):
     return parsed
 
 
-def ensure_academic_tables(conn):
+def _pg_academic_schema_complete(cursor):
+    required_columns = {
+        "academic_sessions": {"id", "vendor_id", "code", "status"},
+        "academic_programs": {"id", "vendor_id", "code", "department_code"},
+        "student_enrollments": {"id", "vendor_id", "person_id", "academic_session_id", "program_id"},
+        "student_enrollment_audit": {"id", "vendor_id", "person_id", "action"},
+        "faces": {"department"},
+        "classes": {"academic_session_id", "program_id", "year_of_study", "semester", "status"},
+        "attendance": {"enrollment_id", "academic_session_id", "program_id", "year_of_study", "semester"},
+        "lectures": {"class_id", "academic_session_id", "program_id"},
+    }
+    cursor.execute(
+        "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema()"
+    )
+    available = {}
+    for row in cursor.fetchall() or []:
+        available.setdefault(str(row[0]), set()).add(str(row[1]))
+    if any(not columns.issubset(available.get(table, set())) for table, columns in required_columns.items()):
+        return False
+    cursor.execute("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()")
+    indexes = {str(row[0]) for row in (cursor.fetchall() or [])}
+    return {
+        "idx_academic_sessions_vendor_status", "idx_academic_programs_vendor_active",
+        "idx_student_enrollment_resolution", "idx_student_enrollment_roster",
+        "uq_student_enrollment_active_scope",
+    }.issubset(indexes)
+
+
+def _ensure_academic_tables_unlocked(conn, pg):
     """Create the normalized lifecycle tables for tests and rolling deployments."""
 
     cursor = conn.cursor()
-    pg = _is_pg(conn)
     statements = [
         (
             "CREATE TABLE IF NOT EXISTS academic_sessions ("
@@ -155,10 +185,20 @@ def ensure_academic_tables(conn):
         "lectures": ["class_id INTEGER", "academic_session_id INTEGER", "program_id INTEGER"],
     }
     for table, definitions in additive_columns.items():
+        existing_columns = set()
+        if pg:
+            cursor.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = ?",
+                (table,),
+            )
+            existing_columns = {str(row[0]) for row in (cursor.fetchall() or [])}
         for definition in definitions:
+            if pg and definition.split()[0] in existing_columns:
+                continue
             try:
                 if pg:
-                    cursor.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {definition}")
+                    cursor.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
                 else:
                     cursor.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
             except Exception as exc:
@@ -166,6 +206,29 @@ def ensure_academic_tables(conn):
                 if "duplicate column" not in message and "already exists" not in message:
                     raise
     conn.commit()
+
+
+def ensure_academic_tables(conn):
+    """Ensure lifecycle schema once per worker without concurrent PostgreSQL DDL."""
+    global _pg_academic_schema_ready
+    if not _is_pg(conn):
+        _ensure_academic_tables_unlocked(conn, False)
+        return
+    if _pg_academic_schema_ready:
+        return
+    with _pg_academic_schema_lock:
+        if _pg_academic_schema_ready:
+            return
+        cursor = conn.cursor()
+        if not _pg_academic_schema_complete(cursor):
+            conn.rollback()
+            raise AcademicLifecycleError(
+                "Academic database migration is incomplete; run the deployment schema bootstrap",
+                "SCHEMA_MIGRATION_REQUIRED",
+                503,
+            )
+        conn.commit()
+        _pg_academic_schema_ready = True
 
 
 def list_academic_config(conn, vendor_id):

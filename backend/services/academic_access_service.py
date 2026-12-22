@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import date, time
 
 from services.academic_lifecycle_service import AcademicLifecycleError, ensure_academic_tables
@@ -20,6 +21,8 @@ DEFAULT_ACADEMIC_EVENT_TYPES = (
     ("End-semester Exam", "EXAM", "REQUIRED", "#9333ea"),
     ("Practical Exam", "EXAM", "REQUIRED", "#0891b2"),
 )
+_pg_academic_access_ready = False
+_pg_academic_access_lock = threading.RLock()
 
 
 def _is_pg(conn):
@@ -34,8 +37,50 @@ def _dict(row, columns):
     return dict(zip(columns, row))
 
 
-def ensure_academic_access_tables(conn):
-    ensure_academic_tables(conn)
+def _pg_academic_access_schema_complete(cursor):
+    required_tables = {
+        "academic_admin_scopes", "faculty_academic_assignments",
+        "academic_faculty_scope_assignments", "academic_branch_admin_scopes",
+        "academic_timetable_entries", "academic_event_types",
+        "academic_calendar_events", "academic_institution_holidays",
+        "academic_subjects", "academic_practicals", "academic_practical_groups",
+        "academic_practical_group_members", "academic_promotion_batches",
+        "academic_promotion_items",
+    }
+    cursor.execute(
+        "SELECT table_name FROM information_schema.tables "
+        "WHERE table_schema = current_schema()"
+    )
+    tables = {str(row[0]) for row in (cursor.fetchall() or [])}
+    if not required_tables.issubset(tables):
+        return False
+    cursor.execute(
+        "SELECT table_name, column_name FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name IN ('lectures', 'academic_subjects')"
+    )
+    columns = {}
+    for row in cursor.fetchall() or []:
+        columns.setdefault(str(row[0]), set()).add(str(row[1]))
+    if not {"academic_calendar_event_id", "timetable_entry_id"}.issubset(columns.get("lectures", set())):
+        return False
+    if "semester" not in columns.get("academic_subjects", set()):
+        return False
+    cursor.execute("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()")
+    indexes = {str(row[0]) for row in (cursor.fetchall() or [])}
+    return {
+        "idx_academic_admin_scope_lookup", "uq_academic_admin_scope",
+        "idx_faculty_assignment_class", "idx_faculty_scope_assignment",
+        "uq_faculty_scope_assignment", "idx_branch_admin_scope_lookup",
+        "idx_academic_timetable_class", "idx_academic_event_types_program",
+        "idx_practical_class", "idx_practical_groups", "idx_practical_members",
+        "idx_academic_calendar_class_date", "uq_academic_calendar_period",
+        "idx_academic_institution_holiday", "idx_academic_subject_scope",
+        "idx_promotion_batches_vendor_status", "idx_promotion_items_batch",
+        "uq_open_promotion_enrollment",
+    }.issubset(indexes)
+
+
+def _ensure_academic_access_tables_unlocked(conn):
     cursor = conn.cursor()
     serial = "SERIAL PRIMARY KEY" if _is_pg(conn) else "INTEGER PRIMARY KEY AUTOINCREMENT"
     statements = [
@@ -137,9 +182,19 @@ def ensure_academic_access_tables(conn):
     for statement in statements:
         cursor.execute(statement)
     if _is_pg(conn):
-        cursor.execute("ALTER TABLE lectures ADD COLUMN IF NOT EXISTS academic_calendar_event_id INTEGER")
-        cursor.execute("ALTER TABLE lectures ADD COLUMN IF NOT EXISTS timetable_entry_id INTEGER")
-        cursor.execute("ALTER TABLE academic_subjects ADD COLUMN IF NOT EXISTS semester INTEGER")
+        cursor.execute(
+            "SELECT table_name, column_name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name IN ('lectures', 'academic_subjects')"
+        )
+        columns = {}
+        for row in cursor.fetchall() or []:
+            columns.setdefault(str(row[0]), set()).add(str(row[1]))
+        if "academic_calendar_event_id" not in columns.get("lectures", set()):
+            cursor.execute("ALTER TABLE lectures ADD COLUMN academic_calendar_event_id INTEGER")
+        if "timetable_entry_id" not in columns.get("lectures", set()):
+            cursor.execute("ALTER TABLE lectures ADD COLUMN timetable_entry_id INTEGER")
+        if "semester" not in columns.get("academic_subjects", set()):
+            cursor.execute("ALTER TABLE academic_subjects ADD COLUMN semester INTEGER")
     else:
         for column in ("academic_calendar_event_id INTEGER", "timetable_entry_id INTEGER"):
             try:
@@ -151,6 +206,30 @@ def ensure_academic_access_tables(conn):
         except Exception:
             pass
     conn.commit()
+
+
+def ensure_academic_access_tables(conn):
+    """Ensure academic access schema without request-time PostgreSQL DDL races."""
+    global _pg_academic_access_ready
+    ensure_academic_tables(conn)
+    if not _is_pg(conn):
+        _ensure_academic_access_tables_unlocked(conn)
+        return
+    if _pg_academic_access_ready:
+        return
+    with _pg_academic_access_lock:
+        if _pg_academic_access_ready:
+            return
+        cursor = conn.cursor()
+        if not _pg_academic_access_schema_complete(cursor):
+            conn.rollback()
+            raise AcademicLifecycleError(
+                "Academic access migration is incomplete; run the deployment schema bootstrap",
+                "SCHEMA_MIGRATION_REQUIRED",
+                503,
+            )
+        conn.commit()
+        _pg_academic_access_ready = True
 
 
 def copy_academic_session_configuration(conn, vendor_id, source_session_id, target_session_id, actor, ensure=True):

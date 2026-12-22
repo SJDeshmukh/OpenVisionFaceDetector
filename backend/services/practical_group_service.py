@@ -6,7 +6,7 @@ import json
 import math
 
 from services.academic_lifecycle_service import AcademicLifecycleError
-from services.academic_access_service import class_in_branch_admin_scope
+from services.academic_access_service import class_in_branch_admin_scope, ensure_academic_access_tables
 from services.person_scope_service import class_scope_matches, person_type_for
 
 
@@ -21,6 +21,9 @@ def _dict(row, columns):
 
 
 def ensure_practical_group_tables(conn):
+    if _is_pg(conn):
+        ensure_academic_access_tables(conn)
+        return
     cursor = conn.cursor()
     serial = "SERIAL PRIMARY KEY" if _is_pg(conn) else "INTEGER PRIMARY KEY AUTOINCREMENT"
     statements = [

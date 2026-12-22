@@ -630,8 +630,22 @@ def init_schemas():
         try:
             if psycopg2:
                 conn = psycopg2.connect(DATABASE_URL)
-                _init_pg_schema_on_conn(conn)
-                conn.close()
+                lock_cursor = conn.cursor()
+                try:
+                    # Schema bootstrap can be reached by Gunicorn, Celery and
+                    # deployment hooks at the same time. A session advisory lock
+                    # prevents concurrent DDL from deadlocking across processes.
+                    lock_cursor.execute("SELECT pg_advisory_lock(684203001)")
+                    conn.commit()
+                    _init_pg_schema_on_conn(conn)
+                finally:
+                    try:
+                        conn.rollback()
+                        lock_cursor.execute("SELECT pg_advisory_unlock(684203001)")
+                        conn.commit()
+                    finally:
+                        lock_cursor.close()
+                        conn.close()
                 logger.info("PostgreSQL Schema initialized.")
             else:
                 raise Exception("PostgreSQL requested but psycopg2 is not installed.")
@@ -845,6 +859,9 @@ def _init_pg_schema_on_conn(conn):
         ,"CREATE UNIQUE INDEX IF NOT EXISTS uq_faculty_scope_assignment ON academic_faculty_scope_assignments(vendor_id, faculty_username, academic_session_id, program_id, year_of_study, COALESCE(semester, 0), subject_name)"
         ,"CREATE INDEX IF NOT EXISTS idx_academic_timetable_class ON academic_timetable_entries(vendor_id, class_id, weekday, period_number)"
         ,"CREATE INDEX IF NOT EXISTS idx_academic_event_types_program ON academic_event_types(vendor_id, program_id, is_active)"
+        ,"CREATE INDEX IF NOT EXISTS idx_practical_class ON academic_practicals(vendor_id, class_id, status)"
+        ,"CREATE INDEX IF NOT EXISTS idx_practical_groups ON academic_practical_groups(vendor_id, practical_id, sort_order)"
+        ,"CREATE INDEX IF NOT EXISTS idx_practical_members ON academic_practical_group_members(vendor_id, group_id, person_id)"
         ,"CREATE INDEX IF NOT EXISTS idx_academic_calendar_class_date ON academic_calendar_events(vendor_id, class_id, event_date, period_number)"
         ,"CREATE UNIQUE INDEX IF NOT EXISTS uq_academic_calendar_period ON academic_calendar_events(vendor_id, class_id, event_date, COALESCE(period_number, 0))"
         ,"CREATE INDEX IF NOT EXISTS idx_academic_institution_holiday ON academic_institution_holidays(vendor_id, academic_session_id, holiday_date)"
@@ -1507,6 +1524,9 @@ def init_sqlite_schema(conn):
         ,"CREATE UNIQUE INDEX IF NOT EXISTS uq_faculty_scope_assignment ON academic_faculty_scope_assignments(vendor_id, faculty_username, academic_session_id, program_id, year_of_study, COALESCE(semester, 0), subject_name)"
         ,"CREATE INDEX IF NOT EXISTS idx_academic_timetable_class ON academic_timetable_entries(vendor_id, class_id, weekday, period_number)"
         ,"CREATE INDEX IF NOT EXISTS idx_academic_event_types_program ON academic_event_types(vendor_id, program_id, is_active)"
+        ,"CREATE INDEX IF NOT EXISTS idx_practical_class ON academic_practicals(vendor_id, class_id, status)"
+        ,"CREATE INDEX IF NOT EXISTS idx_practical_groups ON academic_practical_groups(vendor_id, practical_id, sort_order)"
+        ,"CREATE INDEX IF NOT EXISTS idx_practical_members ON academic_practical_group_members(vendor_id, group_id, person_id)"
         ,"CREATE INDEX IF NOT EXISTS idx_academic_calendar_class_date ON academic_calendar_events(vendor_id, class_id, event_date, period_number)"
         ,"CREATE UNIQUE INDEX IF NOT EXISTS uq_academic_calendar_period ON academic_calendar_events(vendor_id, class_id, event_date, COALESCE(period_number, 0))"
         ,"CREATE INDEX IF NOT EXISTS idx_academic_institution_holiday ON academic_institution_holidays(vendor_id, academic_session_id, holiday_date)"

@@ -32,6 +32,8 @@ def _dict(row, columns):
 
 def ensure_promotion_queue_tables(conn):
     ensure_academic_access_tables(conn)
+    if _is_pg(conn):
+        return
     cursor = conn.cursor()
     serial = "SERIAL PRIMARY KEY" if _is_pg(conn) else "INTEGER PRIMARY KEY AUTOINCREMENT"
     statements = [
