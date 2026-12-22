@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Users, ClipboardList, Video, FileText, Settings,
   Shield, Bell, LogOut, CalendarClock, DollarSign, Activity,
-  Menu, X, FileCheck, Zap, ChevronRight, Building2, GraduationCap, UserCog, BookOpen, MessageCircle
+  Menu, X, FileCheck, Zap, ChevronRight, Building2, GraduationCap, UserCog, BookOpen, MessageCircle, Beaker
 } from 'lucide-react';
 import { Image as ImageIcon } from 'lucide-react';
 import BrandLogo from './BrandLogo';
@@ -69,6 +69,7 @@ const facultyNavItems = [
 const branchAdminNavItems = [
   { name: 'Class Setup', path: '/branch-classes', icon: Building2 },
   { name: 'Students', path: '/branch-students', icon: GraduationCap },
+  { name: 'Practical Groups', path: '/branch-practicals', icon: Beaker },
   { name: 'Faculty', path: '/branch-faculty', icon: Users },
   { name: 'Subjects', path: '/branch-subjects', icon: BookOpen },
   { name: 'Faculty Assignments', path: '/branch-assignments', icon: UserCog },

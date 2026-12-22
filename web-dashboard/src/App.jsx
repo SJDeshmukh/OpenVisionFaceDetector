@@ -20,6 +20,7 @@ import FacultyStudents from './pages/FacultyStudents';
 import AcademicAttendance from './pages/AcademicAttendance';
 import AcademicReports from './pages/AcademicReports';
 import BranchStudents from './pages/BranchStudents';
+import PracticalGroups from './pages/PracticalGroups';
 import Classes from './pages/Classes';
 import AcademicManagement from './pages/AcademicManagement';
 import InstitutionAccess from './pages/InstitutionAccess';
@@ -239,6 +240,7 @@ function App() {
                 <Route path="/branch-workspace" element={<Navigate to="/branch-classes" replace />} />
                 <Route path="/branch-classes" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><Classes branchSetup /></FeatureRoute>} />
                 <Route path="/branch-students" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchStudents /></FeatureRoute>} />
+                <Route path="/branch-practicals" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><PracticalGroups /></FeatureRoute>} />
                 <Route path="/branch-faculty" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchWorkspace section="faculty" /></FeatureRoute>} />
                 <Route path="/branch-subjects" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchWorkspace section="subjects" /></FeatureRoute>} />
                 <Route path="/branch-assignments" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchWorkspace section="assignments" /></FeatureRoute>} />

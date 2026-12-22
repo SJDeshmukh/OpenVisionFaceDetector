@@ -55,6 +55,14 @@ from services.promotion_queue_service import (
     submit_promotion_batch,
     update_promotion_selection,
 )
+from services.practical_group_service import (
+    delete_practical,
+    delete_practical_group,
+    list_practicals,
+    replace_practical_group_members,
+    save_practical,
+    save_practical_group,
+)
 from utils import log_audit, require_feature
 
 
@@ -82,6 +90,117 @@ def _institution_admin_error():
     if not getattr(g, "vendor_id", None):
         return jsonify({"error": "Vendor context is required", "code": "MISSING_VENDOR"}), 400
     return None
+
+
+def _branch_admin_error():
+    if getattr(g, "user_role", None) != "branch_admin":
+        return jsonify({"error": "Branch Admin permission required", "code": "FORBIDDEN"}), 403
+    if not getattr(g, "vendor_id", None):
+        return jsonify({"error": "Vendor context is required", "code": "MISSING_VENDOR"}), 400
+    return None
+
+
+@academic_bp.route("/academic/practicals", methods=["GET", "POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_practicals():
+    role_error = _branch_admin_error()
+    if role_error:
+        return role_error
+    conn = get_db_connection()
+    try:
+        if request.method == "GET":
+            return jsonify({"success": True, "practicals": list_practicals(conn, g.vendor_id, g.username)})
+        practical_id = save_practical(conn, g.vendor_id, g.username, request.get_json(silent=True) or {})
+        conn.commit()
+        log_audit("academic_practical_saved", {"practical_id": practical_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "id": practical_id}), 201
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/practicals/<int:practical_id>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_practical_delete(practical_id):
+    role_error = _branch_admin_error()
+    if role_error:
+        return role_error
+    conn = get_db_connection()
+    try:
+        delete_practical(conn, g.vendor_id, g.username, practical_id)
+        conn.commit()
+        log_audit("academic_practical_deleted", {"practical_id": practical_id}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/practical-groups", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_practical_group_save():
+    role_error = _branch_admin_error()
+    if role_error:
+        return role_error
+    conn = get_db_connection()
+    try:
+        group_id = save_practical_group(conn, g.vendor_id, g.username, request.get_json(silent=True) or {})
+        conn.commit()
+        return jsonify({"success": True, "id": group_id}), 201
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/practical-groups/<int:group_id>/members", methods=["PUT"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_practical_group_members_save(group_id):
+    role_error = _branch_admin_error()
+    if role_error:
+        return role_error
+    conn = get_db_connection()
+    try:
+        count = replace_practical_group_members(
+            conn, g.vendor_id, g.username, group_id,
+            (request.get_json(silent=True) or {}).get("person_ids") or [],
+        )
+        conn.commit()
+        log_audit("academic_practical_members_saved", {"group_id": group_id, "student_count": count}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "student_count": count})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/practical-groups/<int:group_id>", methods=["DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_practical_group_delete(group_id):
+    role_error = _branch_admin_error()
+    if role_error:
+        return role_error
+    conn = get_db_connection()
+    try:
+        delete_practical_group(conn, g.vendor_id, g.username, group_id)
+        conn.commit()
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
 
 
 @academic_bp.route("/academic/access", methods=["GET"])

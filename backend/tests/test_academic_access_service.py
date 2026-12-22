@@ -570,6 +570,19 @@ def test_copy_configuration_and_delete_planned_session(access_db):
            VALUES (8, ?, 'Founders Day', '2026-08-01', 'institution@example.edu')""",
         (source_session,),
     )
+    practical_cursor = access_db.execute(
+        """INSERT INTO academic_practicals
+           (vendor_id, class_id, name, subject_name, session_type,
+            faculty_username, room, status, created_by)
+           VALUES (8, ?, 'Mathematics Lab', 'Mathematics', 'Practical/Lab',
+                   'faculty@example.edu', 'Lab 1', 'ACTIVE', 'branch@example.edu')""",
+        (source_class,),
+    )
+    access_db.execute(
+        """INSERT INTO academic_practical_groups
+           (vendor_id, practical_id, name, sort_order) VALUES (8, ?, 'Batch A', 1)""",
+        (practical_cursor.lastrowid,),
+    )
     access_db.commit()
 
     copied = copy_academic_session_configuration(
@@ -585,6 +598,8 @@ def test_copy_configuration_and_delete_planned_session(access_db):
         "faculty_scope_assignments": 1,
         "faculty_class_assignments": 1,
         "timetable_entries": 1,
+        "practicals": 1,
+        "practical_groups": 1,
     }
     target_classes = access_db.execute(
         "SELECT id, status FROM classes WHERE vendor_id = 8 AND academic_session_id = ? ORDER BY id",
@@ -596,6 +611,16 @@ def test_copy_configuration_and_delete_planned_session(access_db):
         "SELECT COUNT(*) FROM academic_institution_holidays WHERE academic_session_id = ?",
         (target_session,),
     ).fetchone()[0] == 0
+    target_practical = access_db.execute(
+        """SELECT p.status, COUNT(m.id) AS member_count
+           FROM academic_practicals p
+           LEFT JOIN academic_practical_group_members m ON m.practical_id = p.id
+           JOIN classes c ON c.id = p.class_id
+           WHERE c.academic_session_id = ? GROUP BY p.id, p.status""",
+        (target_session,),
+    ).fetchone()
+    assert target_practical["status"] == "DRAFT"
+    assert target_practical["member_count"] == 0
 
     deleted = delete_planned_academic_session(access_db, 8, target_session)
     access_db.commit()

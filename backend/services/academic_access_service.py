@@ -101,6 +101,23 @@ def ensure_academic_access_tables(conn):
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(vendor_id, academic_session_id, program_id, year_of_study, name))""",
+        f"""CREATE TABLE IF NOT EXISTS academic_practicals (
+            id {serial}, vendor_id INTEGER NOT NULL, class_id INTEGER NOT NULL,
+            name TEXT NOT NULL, subject_name TEXT NOT NULL, session_type TEXT NOT NULL,
+            faculty_username TEXT, room TEXT, status TEXT NOT NULL DEFAULT 'DRAFT',
+            created_by TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""",
+        f"""CREATE TABLE IF NOT EXISTS academic_practical_groups (
+            id {serial}, vendor_id INTEGER NOT NULL, practical_id INTEGER NOT NULL,
+            name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(vendor_id, practical_id, name))""",
+        f"""CREATE TABLE IF NOT EXISTS academic_practical_group_members (
+            id {serial}, vendor_id INTEGER NOT NULL, practical_id INTEGER NOT NULL,
+            group_id INTEGER NOT NULL, person_id INTEGER NOT NULL, assigned_by TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(vendor_id, practical_id, person_id))""",
         "CREATE INDEX IF NOT EXISTS idx_academic_admin_scope_lookup ON academic_admin_scopes(vendor_id, username, is_active, academic_session_id, year_of_study)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_academic_admin_scope ON academic_admin_scopes(vendor_id, username, academic_session_id, COALESCE(program_id, 0), year_of_study)",
         "CREATE INDEX IF NOT EXISTS idx_faculty_assignment_class ON faculty_academic_assignments(vendor_id, class_id, subject_name)",
@@ -109,6 +126,9 @@ def ensure_academic_access_tables(conn):
         "CREATE INDEX IF NOT EXISTS idx_branch_admin_scope_lookup ON academic_branch_admin_scopes(vendor_id, username, is_active, academic_session_id, program_id)",
         "CREATE INDEX IF NOT EXISTS idx_academic_timetable_class ON academic_timetable_entries(vendor_id, class_id, weekday, period_number)",
         "CREATE INDEX IF NOT EXISTS idx_academic_event_types_program ON academic_event_types(vendor_id, program_id, is_active)",
+        "CREATE INDEX IF NOT EXISTS idx_practical_class ON academic_practicals(vendor_id, class_id, status)",
+        "CREATE INDEX IF NOT EXISTS idx_practical_groups ON academic_practical_groups(vendor_id, practical_id, sort_order)",
+        "CREATE INDEX IF NOT EXISTS idx_practical_members ON academic_practical_group_members(vendor_id, group_id, person_id)",
         "CREATE INDEX IF NOT EXISTS idx_academic_calendar_class_date ON academic_calendar_events(vendor_id, class_id, event_date, period_number)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_academic_calendar_period ON academic_calendar_events(vendor_id, class_id, event_date, COALESCE(period_number, 0))",
         "CREATE INDEX IF NOT EXISTS idx_academic_institution_holiday ON academic_institution_holidays(vendor_id, academic_session_id, holiday_date)",
@@ -256,6 +276,8 @@ def copy_academic_session_configuration(conn, vendor_id, source_session_id, targ
 
     copied_class_assignments = 0
     copied_timetable = 0
+    copied_practicals = 0
+    copied_practical_groups = 0
     for source_class_id, target_class_id in class_mapping.items():
         cursor.execute(
             """SELECT faculty_username, subject_name FROM faculty_academic_assignments
@@ -286,11 +308,44 @@ def copy_academic_session_configuration(conn, vendor_id, source_session_id, targ
             )
             copied_timetable += 1
 
+        # Carry the reusable practical structure forward, but intentionally do
+        # not copy student membership. New-session enrollment must be reviewed.
+        cursor.execute(
+            """SELECT id, name, subject_name, session_type, faculty_username, room
+               FROM academic_practicals WHERE vendor_id = ? AND class_id = ?""",
+            (vendor_id, source_class_id),
+        )
+        for practical_row in cursor.fetchall() or []:
+            source_practical_id = int(practical_row[0])
+            cursor.execute(
+                """INSERT INTO academic_practicals
+                   (vendor_id, class_id, name, subject_name, session_type,
+                    faculty_username, room, status, created_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?)""",
+                (vendor_id, target_class_id, practical_row[1], practical_row[2],
+                 practical_row[3], practical_row[4], practical_row[5], actor),
+            )
+            target_practical_id = int(cursor.lastrowid)
+            copied_practicals += 1
+            cursor.execute(
+                """SELECT name, sort_order FROM academic_practical_groups
+                   WHERE vendor_id = ? AND practical_id = ? ORDER BY sort_order, id""",
+                (vendor_id, source_practical_id),
+            )
+            for group_row in cursor.fetchall() or []:
+                cursor.execute(
+                    """INSERT INTO academic_practical_groups
+                       (vendor_id, practical_id, name, sort_order) VALUES (?, ?, ?, ?)""",
+                    (vendor_id, target_practical_id, group_row[0], group_row[1]),
+                )
+                copied_practical_groups += 1
+
     return {
         "classes": len(class_mapping), "subjects": len(subjects),
         "year_admin_scopes": len(year_scopes), "branch_admin_scopes": len(branch_scopes),
         "faculty_scope_assignments": len(faculty_scopes),
         "faculty_class_assignments": copied_class_assignments, "timetable_entries": copied_timetable,
+        "practicals": copied_practicals, "practical_groups": copied_practical_groups,
     }
 
 
@@ -351,6 +406,12 @@ def delete_planned_academic_session(conn, vendor_id, session_id):
     cursor.execute("SELECT id FROM classes WHERE vendor_id = ? AND academic_session_id = ?", (vendor_id, session_id))
     class_ids = [int(row[0]) for row in cursor.fetchall() or []]
     for class_id in class_ids:
+        cursor.execute("SELECT id FROM academic_practicals WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
+        practical_ids = [int(row[0]) for row in cursor.fetchall() or []]
+        for practical_id in practical_ids:
+            cursor.execute("DELETE FROM academic_practical_group_members WHERE vendor_id = ? AND practical_id = ?", (vendor_id, practical_id))
+            cursor.execute("DELETE FROM academic_practical_groups WHERE vendor_id = ? AND practical_id = ?", (vendor_id, practical_id))
+        cursor.execute("DELETE FROM academic_practicals WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
         cursor.execute("DELETE FROM academic_calendar_events WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
         cursor.execute("DELETE FROM academic_timetable_entries WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
         cursor.execute("DELETE FROM faculty_academic_assignments WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
