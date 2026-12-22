@@ -1,12 +1,10 @@
 export const eligibleAutoSuggestion = (face, threshold) => {
   const top = Array.isArray(face.suggestions) && face.suggestions.length ? face.suggestions[0] : null;
-  const qualityAccepted = face.recognition_decision !== 'rejected_quality'
-    && !(typeof face.sharpness === 'number' && face.sharpness < 15)
-    && !(typeof face.pose_yaw === 'number' && face.pose_yaw > 0.55);
-  return top && top.person_id && qualityAccepted
-    && typeof top.similarity === 'number' && top.similarity >= threshold
-    ? top
-    : null;
+  if (!top?.person_id || typeof top.similarity !== 'number' || top.similarity < threshold) return null;
+  if (typeof face.pose_yaw === 'number' && Math.abs(face.pose_yaw) > 0.55) return null;
+  const tooBlurry = typeof face.sharpness === 'number' && face.sharpness < 15;
+  if (tooBlurry && top.similarity < Math.min(1, threshold + 0.08)) return null;
+  return top;
 };
 
 // A student may appear only once in one source image. When several crops

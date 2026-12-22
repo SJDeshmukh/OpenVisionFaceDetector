@@ -344,7 +344,11 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 if not suggested_matches:
                     conn.close()
                     return jsonify({"error": "Automatic assignment does not match the stored recognition result"}), 400
-                current_decision = classify_face_decision(face)
+                decision_threshold = float(threshold) if threshold is not None else None
+                current_decision = classify_face_decision(
+                    face,
+                    threshold=decision_threshold,
+                ) if decision_threshold is not None else classify_face_decision(face)
                 top_similarity = float(suggestions[0].get('similarity') or 0.0)
                 if threshold is not None and top_similarity < float(threshold):
                     conn.close()

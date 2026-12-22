@@ -60,6 +60,27 @@ def test_unique_above_threshold_face_matches_even_with_close_alternative():
     assert classify_face_decision(face, suggestions) == "matched"
 
 
+def test_high_confidence_blurred_face_can_match():
+    face = {"sharpness": 8, "pose_yaw": .05}
+    suggestions = [{"person_id": 1, "similarity": .781}]
+
+    assert classify_face_decision(face, suggestions, threshold=.675) == "matched"
+
+
+def test_blurred_face_without_override_margin_requires_review():
+    face = {"sharpness": 8, "pose_yaw": .05}
+    suggestions = [{"person_id": 1, "similarity": .72}]
+
+    assert classify_face_decision(face, suggestions, threshold=.675) == "rejected_quality"
+
+
+def test_extreme_pose_never_uses_blur_override():
+    face = {"sharpness": 8, "pose_yaw": -.60}
+    suggestions = [{"person_id": 1, "similarity": .95}]
+
+    assert classify_face_decision(face, suggestions, threshold=.675) == "rejected_quality"
+
+
 def test_candidate_margin_never_changes_raw_scores():
     candidates = [
         {"person_id": 1, "similarity": .81},
