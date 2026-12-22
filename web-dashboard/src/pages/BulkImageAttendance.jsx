@@ -1417,7 +1417,7 @@ const BulkImageAttendance = () => {
                               setAssignmentSources(prev => ({
                                 ...prev,
                                 [f.globalIndex]: !selected
-                                  ? 'unknown'
+                                  ? 'manual_clear'
                                   : String(top?.person_id) === String(selected)
                                     ? 'manual_confirm'
                                     : 'manual_correction'

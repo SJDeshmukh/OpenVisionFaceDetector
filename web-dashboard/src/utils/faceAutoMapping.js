@@ -1,4 +1,4 @@
-export const AUTO_MAP_MIN_SIMILARITY = 0.58;
+export const AUTO_MAP_MIN_SIMILARITY = 0.60;
 
 export const eligibleAutoSuggestion = (face, minSimilarity = AUTO_MAP_MIN_SIMILARITY) => {
   const top = Array.isArray(face.suggestions) && face.suggestions.length ? face.suggestions[0] : null;
