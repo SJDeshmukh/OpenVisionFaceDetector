@@ -29,10 +29,12 @@ class FakeInsertCursor:
     def __init__(self, rows):
         self.rows = list(rows)
         self.executed_sql = None
+        self.executed_params = None
         self.rowcount = 1
 
     def execute(self, sql, params):
         self.executed_sql = sql
+        self.executed_params = params
 
     def fetchone(self):
         return self.rows.pop(0) if self.rows else None
@@ -74,3 +76,18 @@ def test_insert_does_not_add_returning_id_for_hash_keyed_face_challenge():
 
     assert "RETURNING id" not in raw.executed_sql
     assert wrapped.lastrowid is None
+
+
+def test_like_wildcard_is_passed_as_a_parameter():
+    raw = FakeInsertCursor([])
+    wrapped = _wrapper_class()(raw)
+
+    wrapped.execute(
+        "SELECT id FROM person_embeddings WHERE vendor_id = ? AND source LIKE ?",
+        (9, "bulk_aug:%"),
+    )
+
+    assert raw.executed_sql == (
+        "SELECT id FROM person_embeddings WHERE vendor_id = %s AND source LIKE %s"
+    )
+    assert raw.executed_params == (9, "bulk_aug:%")

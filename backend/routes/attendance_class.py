@@ -490,9 +490,14 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                         """SELECT id, vec, dim FROM person_embeddings
                            WHERE vendor_id = ? AND person_id = ?
                              AND status = 'pending' AND model_version = ?
-                             AND source LIKE 'bulk_aug:%'
+                             AND source LIKE ?
                            ORDER BY created_at DESC, id DESC LIMIT 20""",
-                        (vendor_id, int(person_id), EMBEDDING_MODEL_VERSION),
+                        (
+                            vendor_id,
+                            int(person_id),
+                            EMBEDDING_MODEL_VERSION,
+                            "bulk_aug:%",
+                        ),
                     )
                     observations = []
                     for pending_row in c.fetchall() or []:
