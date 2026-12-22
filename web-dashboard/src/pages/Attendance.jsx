@@ -129,6 +129,17 @@ const Attendance = () => {
   const schoolFlow = usesStudentRecords(user?.vertical);
   const isHostel = isHostelVertical(user?.vertical);
   const isRegularUser = user?.role === 'user' || user?.role === 'student';
+  const supportsAcademicSourceFilter = Boolean(
+    terminology.academic
+    && !isHostel
+    && user?.features?.some((feature) => (
+      ['bulk_image_attendance', 'classes', 'lecture_wise_reports'].includes(feature)
+    ))
+  );
+  const effectiveSourceType = supportsAcademicSourceFilter
+    && ['bulk', 'standard'].includes(filters.sourceType)
+    ? filters.sourceType
+    : '';
   const canManageCheckout = ['super_admin', 'vendor_admin', 'admin', 'owner'].includes(String(user?.role || '').toLowerCase());
   const lateMarkEnabled = user?.features?.includes('late_mark');
   const [personType, setPersonType] = useState('student');
@@ -412,11 +423,11 @@ const Attendance = () => {
   };
 
   const filteredBySource = logs.filter((log) => {
-    if (!filters.sourceType) return true;
+    if (!effectiveSourceType) return true;
     const isBulk =
       String(log.device_name || '').trim().toLowerCase() === 'bulk_image_api' ||
       String(log.shift_name || log.activity || '').trim().toLowerCase().startsWith('lecture:');
-    return filters.sourceType === 'bulk' ? isBulk : !isBulk;
+    return effectiveSourceType === 'bulk' ? isBulk : !isBulk;
   });
 
   const groupedLogs = filteredBySource.reduce((acc, log) => {
@@ -729,17 +740,20 @@ const Attendance = () => {
               </SearchableSelect>
             </div>
 
-            <div className="w-full md:w-44">
-              <SearchableSelect
-                value={filters.sourceType || ''}
-                onChange={(e) => setFilters({ ...filters, sourceType: e.target.value })}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-600 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-              >
-                <option value="">All Sources</option>
-                <option value="bulk">Institution Attendance</option>
-                <option value="hostel">Hostel Attendance</option>
-              </SearchableSelect>
-            </div>
+            {supportsAcademicSourceFilter && (
+              <div className="w-full md:w-52">
+                <SearchableSelect
+                  value={effectiveSourceType}
+                  onChange={(e) => setFilters({ ...filters, sourceType: e.target.value })}
+                  aria-label="Attendance source"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-600 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                >
+                  <option value="">All Attendance Sources</option>
+                  <option value="bulk">Class / Lecture Attendance</option>
+                  <option value="standard">Device / Manual Attendance</option>
+                </SearchableSelect>
+              </div>
+            )}
 
             {Object.entries(filterOptions.dynamic_filters || {}).map(([key, cfg]) => (
               <div key={key} className="w-full md:w-44">
@@ -766,7 +780,7 @@ const Attendance = () => {
         </button>
       </div>
 
-      {!isRegularUser && user?.features?.includes('shifts') && showShiftColumn && filters.sourceType !== 'bulk' && completedShiftSummaries.length > 0 && (
+      {!isRegularUser && user?.features?.includes('shifts') && showShiftColumn && effectiveSourceType !== 'bulk' && completedShiftSummaries.length > 0 && (
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm" aria-labelledby="completed-shift-heading">
           <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
             <div>
