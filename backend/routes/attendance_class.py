@@ -19,7 +19,6 @@ from services.face_service import (
 from services.bulk_face_engine import (
     align_crop_for_recognition,
     extract_consistent_enrollment_prototype,
-    find_consistent_observation_cluster,
 )
 from services.auth_service import require_auth
 from services.academic_access_service import faculty_can_access_class, faculty_can_access_student
@@ -398,14 +397,17 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 accepted_augmented_views += len(augmentation.get('accepted_views') or [])
                 vec_blob, dim = emb.astype(np.float32).tobytes(), int(emb.size)
 
-                # A saved assignment may be submitted more than once. Use a
-                # stable real-observation key so refreshes cannot manufacture
-                # the three independent samples required for trust.
+                # A saved assignment may be submitted more than once. Bind the
+                # learned template to this server-side batch face so refreshes
+                # cannot manufacture duplicate trusted observations.
                 observation_key = f"{bid}:{item_id}:{int(face_index)}".encode("utf-8")
-                observation_source = f"bulk_aug:{hashlib.sha256(observation_key).hexdigest()[:32]}"
+                observation_hash = hashlib.sha256(observation_key).hexdigest()[:32]
+                observation_source = f"manual_classroom:{observation_hash}"
+                legacy_observation_source = f"bulk_aug:{observation_hash}"
                 c.execute(
-                    "SELECT id, person_id FROM person_embeddings WHERE vendor_id = ? AND source = ? LIMIT 1",
-                    (vendor_id, observation_source),
+                    """SELECT id, person_id, status FROM person_embeddings
+                       WHERE vendor_id = ? AND source IN (?, ?) LIMIT 1""",
+                    (vendor_id, observation_source, legacy_observation_source),
                 )
                 previous_observation = c.fetchone()
                 if previous_observation:
@@ -414,48 +416,47 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                         if isinstance(previous_observation, sqlite3.Row)
                         else previous_observation[1]
                     )
-                    if previous_person == int(person_id):
+                    previous_status = str(
+                        previous_observation['status']
+                        if isinstance(previous_observation, sqlite3.Row)
+                        else previous_observation[2]
+                    ).lower()
+                    if previous_person == int(person_id) and previous_status == 'trusted':
                         duplicate_observations += 1
                         continue
                     c.execute(
-                        "DELETE FROM person_embeddings WHERE vendor_id = ? AND source = ?",
-                        (vendor_id, observation_source),
+                        "DELETE FROM person_embeddings WHERE vendor_id = ? AND id = ?",
+                        (
+                            vendor_id,
+                            int(previous_observation['id'] if isinstance(previous_observation, sqlite3.Row) else previous_observation[0]),
+                        ),
                     )
 
-                # Do not allow one mistaken correction to poison a person's
-                # centroid. Outliers are retained as pending audit evidence,
-                # but excluded from recognition until reviewed.
+                # An authorized manual label is supervised ground truth. Model
+                # disagreement is retained as an audit diagnostic, but must not
+                # veto learning a genuine new classroom scenario.
                 c.execute(
-                    """SELECT vec, dim, source FROM person_embeddings
+                    """SELECT vec, dim FROM person_embeddings
                        WHERE vendor_id = ? AND person_id = ?
                          AND COALESCE(status, 'trusted') = 'trusted'
                          AND model_version = ?""",
                     (vendor_id, int(person_id), EMBEDDING_MODEL_VERSION),
                 )
                 existing_vecs = []
-                has_trusted_classroom_observation = False
                 for existing_row in c.fetchall() or []:
                     try:
                         raw_vec = existing_row['vec'] if isinstance(existing_row, sqlite3.Row) else existing_row[0]
                         raw_dim = int(existing_row['dim'] if isinstance(existing_row, sqlite3.Row) else existing_row[1])
-                        raw_source = existing_row['source'] if isinstance(existing_row, sqlite3.Row) else existing_row[2]
                         existing_vec = np.frombuffer(raw_vec, dtype=np.float32).copy()
                         if existing_vec.size == raw_dim:
                             existing_vecs.append(_normalize_vec(existing_vec))
-                        if str(raw_source or '').startswith('bulk_aug:'):
-                            has_trusted_classroom_observation = True
                     except Exception:
                         continue
-                embedding_status = 'pending'
                 if existing_vecs:
                     from embedding_cluster import validate_embedding
                     is_valid, _ = validate_embedding(emb, existing_vecs, min_sim=0.68)
-                    if is_valid and has_trusted_classroom_observation:
-                        embedding_status = 'trusted'
-                    elif not is_valid:
+                    if not is_valid:
                         skipped_outlier += 1
-                if embedding_status == 'pending':
-                    pending_review += 1
 
                 struct_vec_b64, landmarks_3d = face.get('struct_vec') or '', face.get('landmarks_3d') or []
                 struct_blob = None
@@ -470,114 +471,50 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                        (vendor_id, person_id, class_year, division, branch, vec, dim,
                         struct_vec, landmarks_3d, model_version, quality_score,
                         source, status, confirmed_by, confirmed_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               CASE WHEN ? = 'trusted' THEN CURRENT_TIMESTAMP ELSE NULL END)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'trusted', ?, CURRENT_TIMESTAMP)""",
                     (
                         vendor_id, int(person_id), str(class_year), str(division), str(branch),
                         vec_blob, dim, struct_blob, lmks_json, EMBEDDING_MODEL_VERSION,
-                        sharpness, observation_source, embedding_status,
-                        str(getattr(g, 'username', '') or '') if embedding_status == 'trusted' else None,
-                        embedding_status,
+                        sharpness, observation_source,
+                        str(getattr(g, 'username', '') or ''),
                     ),
                 )
-
-                # Before the first trusted classroom observation, require three
-                # separate real crops. Registration portraits can validate the
-                # identity, but cannot replace independent classroom evidence.
-                # Augmentations are fused into one row and cannot inflate this.
-                if embedding_status == 'pending' and not has_trusted_classroom_observation:
+                saved += 1
+                # Populate face_image fallback only if the person has no existing
+                # profile image, so clean studio/ID portraits are preserved.
+                if uri:
                     c.execute(
-                        """SELECT id, vec, dim FROM person_embeddings
-                           WHERE vendor_id = ? AND person_id = ?
-                             AND status = 'pending' AND model_version = ?
-                             AND source LIKE ?
-                           ORDER BY created_at DESC, id DESC LIMIT 20""",
-                        (
-                            vendor_id,
-                            int(person_id),
-                            EMBEDDING_MODEL_VERSION,
-                            "bulk_aug:%",
-                        ),
+                        "UPDATE faces SET face_image = ? WHERE id = ? AND vendor_id = ? AND COALESCE(face_image, '') = ''",
+                        (uri, pid_key, vendor_id),
                     )
-                    observations = []
-                    for pending_row in c.fetchall() or []:
-                        try:
-                            pending_id = int(pending_row['id'] if isinstance(pending_row, sqlite3.Row) else pending_row[0])
-                            pending_blob = pending_row['vec'] if isinstance(pending_row, sqlite3.Row) else pending_row[1]
-                            pending_dim = int(pending_row['dim'] if isinstance(pending_row, sqlite3.Row) else pending_row[2])
-                            pending_vec = np.frombuffer(pending_blob, dtype=np.float32).copy()
-                            if pending_vec.size == pending_dim:
-                                normalized_pending = _normalize_vec(pending_vec)
-                                if existing_vecs:
-                                    from embedding_cluster import validate_embedding
-                                    is_supported, _ = validate_embedding(
-                                        normalized_pending,
-                                        existing_vecs,
-                                        min_sim=0.68,
-                                    )
-                                    if not is_supported:
-                                        continue
-                                observations.append((pending_id, normalized_pending))
-                        except (TypeError, ValueError):
-                            continue
-                    promote_ids = find_consistent_observation_cluster(
-                        observations,
-                        min_similarity=0.68,
-                        min_observations=3,
-                    )
-                    if promote_ids:
-                        for promote_id in promote_ids:
-                            c.execute(
-                                """UPDATE person_embeddings
-                                   SET status = 'trusted', confirmed_by = ?, confirmed_at = CURRENT_TIMESTAMP
-                                   WHERE id = ? AND vendor_id = ? AND person_id = ? AND status = 'pending'""",
-                                (str(getattr(g, 'username', '') or ''), promote_id, vendor_id, int(person_id)),
-                            )
-                        promoted_observations += len(promote_ids)
-                        embedding_status = 'trusted'
-                        pending_review = max(0, pending_review - 1)
-                
-                if embedding_status == 'trusted':
-                    saved += 1
-                    # Populate face_image fallback only if the person has no existing
-                    # profile image, so clean studio/ID portraits are preserved.
-                    if uri:
-                        c.execute(
-                            "UPDATE faces SET face_image = ? WHERE id = ? AND vendor_id = ? AND COALESCE(face_image, '') = ''",
-                            (uri, pid_key, vendor_id),
-                        )
-                    # Keep the trusted gallery bounded. Legacy registration
-                    # captures (quality NULL) are retained ahead of learned
-                    # attendance samples, then only the strongest recent
-                    # confirmations remain.
+                # Keep the trusted gallery bounded. Legacy registration
+                # captures remain as anchors, but an oversized synthetic
+                # registration gallery must not immediately evict the human-
+                # confirmed classroom sample that was just learned.
+                c.execute(
+                    """SELECT id FROM person_embeddings
+                       WHERE vendor_id = ? AND person_id = ?
+                         AND COALESCE(status, 'trusted') = 'trusted'
+                         AND model_version = ?
+                       ORDER BY CASE
+                                  WHEN source = 'faculty_correction' OR source LIKE ? THEN 0
+                                  WHEN quality_score IS NULL THEN 1
+                                  ELSE 2
+                                END ASC,
+                                quality_score DESC, created_at DESC, id DESC""",
+                    (
+                        vendor_id,
+                        int(person_id),
+                        EMBEDDING_MODEL_VERSION,
+                        "manual_classroom:%",
+                    ),
+                )
+                trusted_ids = [int(row[0]) for row in (c.fetchall() or [])]
+                for obsolete_id in trusted_ids[8:]:
                     c.execute(
-                        """SELECT id FROM person_embeddings
-                           WHERE vendor_id = ? AND person_id = ?
-                             AND COALESCE(status, 'trusted') = 'trusted'
-                             AND model_version = ?
-                           ORDER BY CASE WHEN quality_score IS NULL THEN 1 ELSE 0 END DESC,
-                                    quality_score DESC, created_at DESC, id DESC""",
-                        (vendor_id, int(person_id), EMBEDDING_MODEL_VERSION),
+                        "DELETE FROM person_embeddings WHERE id = ? AND vendor_id = ? AND person_id = ?",
+                        (obsolete_id, vendor_id, int(person_id)),
                     )
-                    trusted_ids = [int(row[0]) for row in (c.fetchall() or [])]
-                    for obsolete_id in trusted_ids[8:]:
-                        c.execute(
-                            "DELETE FROM person_embeddings WHERE id = ? AND vendor_id = ? AND person_id = ?",
-                            (obsolete_id, vendor_id, int(person_id)),
-                        )
-                else:
-                    c.execute(
-                        """SELECT id FROM person_embeddings
-                           WHERE vendor_id = ? AND person_id = ? AND status = 'pending'
-                           ORDER BY created_at DESC, id DESC""",
-                        (vendor_id, int(person_id)),
-                    )
-                    pending_ids = [int(row[0]) for row in (c.fetchall() or [])]
-                    for obsolete_id in pending_ids[20:]:
-                        c.execute(
-                            "DELETE FROM person_embeddings WHERE id = ? AND vendor_id = ? AND person_id = ? AND status = 'pending'",
-                            (obsolete_id, vendor_id, int(person_id)),
-                        )
         except ValueError as exc:
             conn.rollback()
             conn.close()

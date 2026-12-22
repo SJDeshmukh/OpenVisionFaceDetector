@@ -17,6 +17,7 @@ const BulkImageAttendance = () => {
   const assignmentSourcesRef = useRef({});
   assignmentSourcesRef.current = assignmentSources;
   const [loading, setLoading] = useState(false);
+  const [isSavingAssignments, setIsSavingAssignments] = useState(false);
   const [isEndingSession, setIsEndingSession] = useState(false);
   const batchEpochRef = useRef(0);
   const [marking, setMarking] = useState({});
@@ -696,9 +697,8 @@ const BulkImageAttendance = () => {
       const result = response.data || {};
       if (!silent) {
         alert(
-          `Assignments saved. Trusted templates added: ${result.saved || 0}; ` +
-          `observations promoted after 3 consistent classroom samples: ${result.promoted_observations || 0}; ` +
-          `pending identity verification: ${result.pending_review || 0}; ` +
+          `Assignments saved. Human-confirmed templates learned: ${result.saved || 0}; ` +
+          `model disagreements recorded: ${result.skipped_outlier || 0}; ` +
           `duplicate observations ignored: ${result.duplicate_observations || 0}; ` +
           `automatic matches not learned: ${result.skipped_automatic || 0}; ` +
           `quality skips: ${result.skipped_quality || 0}.`
@@ -716,7 +716,13 @@ const BulkImageAttendance = () => {
   };
 
   const saveMappings = async () => {
-    await commitBatchAssignments({ silent: false });
+    if (isSavingAssignments) return;
+    setIsSavingAssignments(true);
+    try {
+      await commitBatchAssignments({ silent: false });
+    } finally {
+      setIsSavingAssignments(false);
+    }
   };
 
   const endImageSession = async () => {
@@ -937,7 +943,7 @@ const BulkImageAttendance = () => {
 
   // True while any batch item is still being processed — blocks new uploads
   const isProcessing = batchItems.some(i => i.status === 'processing' || i.status === 'pending');
-  const canUpload = Boolean(scopeSelected && selectedSubject && selectedLectureId && !isProcessing && !loading && !isEndingSession);
+  const canUpload = Boolean(scopeSelected && selectedSubject && selectedLectureId && !isProcessing && !loading && !isSavingAssignments && !isEndingSession);
   const hasActiveImageSession = Boolean(batchId || batchItems.length > 0 || pendingFiles.length > 0);
 
   return (
@@ -1069,9 +1075,9 @@ const BulkImageAttendance = () => {
           </label>
           <button
             onClick={scanPendingFiles}
-            disabled={!scopeSelected || pendingFiles.length === 0 || !selectedLectureId || isProcessing || loading}
+            disabled={!scopeSelected || pendingFiles.length === 0 || !selectedLectureId || isProcessing || loading || isSavingAssignments}
             className="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-2"
-            title={isProcessing ? 'Wait for current images to finish processing' : loading ? 'Uploading images…' : 'Queue images one-by-one, then press to scan'}
+            title={isSavingAssignments ? 'Wait for assignments to finish saving' : isProcessing ? 'Wait for current images to finish processing' : loading ? 'Uploading images…' : 'Queue images one-by-one, then press to scan'}
           >
             {isProcessing ? (
               <><Loader2 size={16} className="animate-spin" /><span>Processing... ({batchItems.filter(i => i.status === 'done' || i.status === 'failed').length}/{batchItems.length})</span></>
@@ -1105,15 +1111,20 @@ const BulkImageAttendance = () => {
           </button>
           <button
             onClick={saveMappings}
-            disabled={faces.length === 0 || isProcessing}
+            disabled={faces.length === 0 || isProcessing || isSavingAssignments || isMarkingAll || isEndingSession}
+            aria-busy={isSavingAssignments}
             className="px-4 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center gap-2"
           >
-            Save Assignments
+            {isSavingAssignments ? (
+              <><Loader2 size={18} className="animate-spin" /><span>Saving embeddings…</span></>
+            ) : (
+              <span>Save Assignments</span>
+            )}
           </button>
 
           <button
             onClick={markAll}
-            disabled={faces.length === 0 || isProcessing || isMarkingAll}
+            disabled={faces.length === 0 || isProcessing || isMarkingAll || isSavingAssignments || isEndingSession}
             className="px-4 py-2 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 inline-flex items-center gap-2"
           >
             {isMarkingAll ? (
@@ -1124,7 +1135,7 @@ const BulkImageAttendance = () => {
           </button>
           <button
             onClick={endImageSession}
-            disabled={!hasActiveImageSession || isEndingSession || loading || isMarkingAll}
+            disabled={!hasActiveImageSession || isEndingSession || loading || isMarkingAll || isSavingAssignments}
             className="px-3 py-2 rounded-lg bg-red-50 text-red-600 border border-red-200 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50 inline-flex items-center gap-2"
           >
             {isEndingSession && <Loader2 size={15} className="animate-spin" />}
