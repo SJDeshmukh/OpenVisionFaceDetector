@@ -1171,18 +1171,18 @@ const BulkImageAttendance = () => {
                       }}
                   />
                   {item.status === 'done' && (frameViews[item.id] || 'annotated') === 'annotated' && (
-                    <div className="absolute top-2 left-2 rounded-md border border-white/15 bg-slate-950/75 px-2 py-1 text-[10px] font-medium tracking-[0.02em] text-slate-100 backdrop-blur-sm">
+                    <div className="absolute top-2 left-2 rounded-md border border-white/15 bg-slate-950/75 px-2 py-1 text-[10px] font-medium tracking-[0.02em] text-white backdrop-blur-sm">
                       Analysis · {item.mappedFaces?.length || 0} faces detected
                     </div>
                   )}
-                  <div className="absolute right-2 top-2 flex items-center gap-1.5 rounded-md border border-white/15 bg-slate-950/75 px-2 py-1 text-[10px] font-medium tracking-[0.02em] text-slate-100 shadow-sm backdrop-blur-sm">
+                  <div className="absolute right-2 top-2 flex items-center gap-1.5 rounded-md border border-white/15 bg-slate-950/75 px-2 py-1 text-[10px] font-medium tracking-[0.02em] text-white shadow-sm backdrop-blur-sm">
                     <span className={`h-1.5 w-1.5 rounded-full ${item.status === 'done' ? 'bg-emerald-400' :
                       item.status === 'processing' ? 'bg-amber-400' :
                         item.status === 'failed' ? 'bg-rose-400' : 'bg-slate-400'}`} aria-hidden="true" />
                     {item.status === 'done' ? 'Analysis complete' : item.status === 'processing' ? 'Analysing' : item.status === 'failed' ? 'Analysis failed' : 'Waiting'}
                   </div>
                   {item.status === 'done' && (frameViews[item.id] || 'annotated') === 'annotated' && item.mappedFaces?.length > 0 && (
-                    <div className="absolute bottom-2 left-2 right-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-white/10 bg-slate-950/75 px-2.5 py-1.5 text-[10px] font-normal text-slate-100 backdrop-blur-sm">
+                    <div className="absolute bottom-2 left-2 right-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-white/10 bg-slate-950/75 px-2.5 py-1.5 text-[10px] font-normal text-white backdrop-blur-sm">
                       <span className="flex items-center gap-1.5"><i className="h-1.5 w-1.5 rounded-full bg-emerald-400" />Matched automatically</span>
                       <span className="flex items-center gap-1.5"><i className="h-1.5 w-1.5 rounded-full bg-amber-400" />Manual verification required</span>
                       <span className="flex items-center gap-1.5"><i className="h-1.5 w-1.5 rounded-full bg-rose-400" />Image quality issue</span>
