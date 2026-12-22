@@ -15,6 +15,7 @@ const BulkImageAttendance = () => {
   const [people, setPeople] = useState([]);
   const [assign, setAssign] = useState({});
   const [assignmentSources, setAssignmentSources] = useState({});
+  const [learningOutcomes, setLearningOutcomes] = useState({});
   const assignmentSourcesRef = useRef({});
   assignmentSourcesRef.current = assignmentSources;
   const [loading, setLoading] = useState(false);
@@ -681,13 +682,25 @@ const BulkImageAttendance = () => {
         threshold: simThreshold
       });
       const result = response.data || {};
+      const outcomes = Array.isArray(result.learning_outcomes) ? result.learning_outcomes : [];
+      setLearningOutcomes(current => ({
+        ...current,
+        ...Object.fromEntries(outcomes.map(outcome => [
+          `${outcome.item_id}:${outcome.face_index}`,
+          outcome,
+        ])),
+      }));
       if (!silent) {
+        const rejected = outcomes.filter(outcome => outcome.status === 'quality_rejected');
+        const rejectedDetails = rejected.length
+          ? `\n\nNot used for learning:\n${rejected.map(outcome => `• ${outcome.person_name}: ${outcome.reason}`).join('\n')}`
+          : '';
         alert(
           `Assignments saved. Human-confirmed templates learned: ${result.saved || 0}; ` +
           `model disagreements recorded: ${result.skipped_outlier || 0}; ` +
           `duplicate observations ignored: ${result.duplicate_observations || 0}; ` +
           `automatic matches not learned: ${result.skipped_automatic || 0}; ` +
-          `quality skips: ${result.skipped_quality || 0}.`
+          `quality skips: ${result.skipped_quality || 0}.` + rejectedDetails
         );
       }
       return { ok: true, result };
@@ -1320,6 +1333,11 @@ const BulkImageAttendance = () => {
                               const selected = e.target.value;
                               const top = Array.isArray(f.suggestions) && f.suggestions.length ? f.suggestions[0] : null;
                               setAssign(prev => ({ ...prev, [f.globalIndex]: selected }));
+                              setLearningOutcomes(current => {
+                                const next = { ...current };
+                                delete next[`${f.itemId}:${f.faceIndex}`];
+                                return next;
+                              });
                               setAssignmentSources(prev => ({
                                 ...prev,
                                 [f.globalIndex]: !selected
@@ -1335,6 +1353,34 @@ const BulkImageAttendance = () => {
                               <option key={p.id} value={p.id}>{p.name} (#{p.display_id})</option>
                             ))}
                           </SearchableSelect>
+                          {(() => {
+                            const outcome = learningOutcomes[`${f.itemId}:${f.faceIndex}`];
+                            if (!outcome) return null;
+                            const learned = outcome.status === 'learned';
+                            const alreadyLearned = outcome.status === 'already_learned';
+                            return (
+                              <div
+                                role="status"
+                                title={outcome.reason}
+                                className={`mb-2 rounded-md border px-2 py-1.5 text-[10px] leading-snug ${
+                                  learned
+                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                    : alreadyLearned
+                                      ? 'border-blue-300 bg-blue-50 text-blue-800'
+                                      : 'border-amber-300 bg-amber-50 text-amber-900'
+                                }`}
+                              >
+                                <span className="font-semibold">
+                                  {learned
+                                    ? 'Face learning completed'
+                                    : alreadyLearned
+                                      ? 'Already learned'
+                                      : 'Attendance saved · not used for learning'}
+                                </span>
+                                <span className="mt-0.5 block">{outcome.reason}</span>
+                              </div>
+                            );
+                          })()}
                           <div className="text-[10px] text-slate-500">
                             Best candidate: {Array.isArray(f.suggestions) && f.suggestions.length
                               ? (

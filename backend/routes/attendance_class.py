@@ -292,6 +292,7 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
     duplicate_observations = 0
     promoted_observations = 0
     accepted_augmented_views = 0
+    learning_outcomes = []
     person_name_cache = {}
     for a in assigns:
         try:
@@ -356,15 +357,42 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
             should_learn = assignment_source in {'manual_confirm', 'manual_correction'}
             if not should_learn:
                 skipped_automatic += 1
+                learning_outcomes.append({
+                    "item_id": str(item_id),
+                    "face_index": int(face_index),
+                    "person_id": int(person_id),
+                    "person_name": assigned_name,
+                    "status": "inference_only",
+                    "reason": "Automatic matches are not used for face learning until a person confirms them.",
+                })
             else:
                 sharpness = float(face.get('sharpness') or 0.0)
                 pose_yaw = float(face.get('pose_yaw') or 0.0)
                 detector_score = float(face.get('score') or 0.0)
                 if sharpness < 25.0 or abs(pose_yaw) > 0.50 or detector_score < 0.45:
                     skipped_quality += 1
+                    reasons = []
+                    if sharpness < 25.0:
+                        reasons.append("the face is too blurred")
+                    if abs(pose_yaw) > 0.50:
+                        reasons.append("the face angle is too large")
+                    if detector_score < 0.45:
+                        reasons.append("the face detection confidence is too low")
+                    learning_outcomes.append({
+                        "item_id": str(item_id), "face_index": int(face_index),
+                        "person_id": int(person_id), "person_name": assigned_name,
+                        "status": "quality_rejected",
+                        "reason": "Attendance assignment saved, but not used for learning because " + ", ".join(reasons) + ".",
+                    })
                     continue
                 if not uri:
                     skipped_quality += 1
+                    learning_outcomes.append({
+                        "item_id": str(item_id), "face_index": int(face_index),
+                        "person_id": int(person_id), "person_name": assigned_name,
+                        "status": "quality_rejected",
+                        "reason": "Attendance assignment saved, but not used for learning because the face crop is unavailable.",
+                    })
                     continue
 
                 # Re-extract only human-confirmed samples using AdaFace IR101.
@@ -372,6 +400,12 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 img_rgb = _decode_data_uri_to_rgb(uri)
                 if img_rgb is None:
                     skipped_quality += 1
+                    learning_outcomes.append({
+                        "item_id": str(item_id), "face_index": int(face_index),
+                        "person_id": int(person_id), "person_name": assigned_name,
+                        "status": "quality_rejected",
+                        "reason": "Attendance assignment saved, but not used for learning because the face crop could not be read.",
+                    })
                     continue
                 img_bgr = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)
                 if img_bgr.shape[:2] != (112, 112):
@@ -379,6 +413,13 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 brightness = float(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY).mean())
                 if brightness < 20.0 or brightness > 235.0:
                     skipped_quality += 1
+                    exposure = "too dark" if brightness < 20.0 else "overexposed"
+                    learning_outcomes.append({
+                        "item_id": str(item_id), "face_index": int(face_index),
+                        "person_id": int(person_id), "person_name": assigned_name,
+                        "status": "quality_rejected",
+                        "reason": f"Attendance assignment saved, but not used for learning because the face crop is {exposure}.",
+                    })
                     continue
 
                 emb, augmentation = extract_consistent_enrollment_prototype(
@@ -388,6 +429,12 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 emb = _normalize_vec(emb) if emb is not None else None
                 if emb is None or emb.size == 0:
                     skipped_quality += 1
+                    learning_outcomes.append({
+                        "item_id": str(item_id), "face_index": int(face_index),
+                        "person_id": int(person_id), "person_name": assigned_name,
+                        "status": "quality_rejected",
+                        "reason": "Attendance assignment saved, but not used for learning because a valid face embedding could not be produced.",
+                    })
                     continue
                 accepted_augmented_views += len(augmentation.get('accepted_views') or [])
                 vec_blob, dim = emb.astype(np.float32).tobytes(), int(emb.size)
@@ -418,6 +465,12 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                     ).lower()
                     if previous_person == int(person_id) and previous_status == 'trusted':
                         duplicate_observations += 1
+                        learning_outcomes.append({
+                            "item_id": str(item_id), "face_index": int(face_index),
+                            "person_id": int(person_id), "person_name": assigned_name,
+                            "status": "already_learned",
+                            "reason": "This confirmed face was already learned earlier; no duplicate template was added.",
+                        })
                         continue
                     c.execute(
                         "DELETE FROM person_embeddings WHERE vendor_id = ? AND id = ?",
@@ -452,6 +505,8 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                     is_valid, _ = validate_embedding(emb, existing_vecs, min_sim=0.68)
                     if not is_valid:
                         skipped_outlier += 1
+                else:
+                    is_valid = True
 
                 struct_vec_b64, landmarks_3d = face.get('struct_vec') or '', face.get('landmarks_3d') or []
                 struct_blob = None
@@ -475,6 +530,16 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                     ),
                 )
                 saved += 1
+                learning_outcomes.append({
+                    "item_id": str(item_id), "face_index": int(face_index),
+                    "person_id": int(person_id), "person_name": assigned_name,
+                    "status": "learned",
+                    "reason": (
+                        "Human correction learned successfully. The model disagreed with the existing gallery, so this sample was retained as a reviewed correction."
+                        if not is_valid else
+                        "Human-confirmed face learned successfully."
+                    ),
+                })
                 # Populate face_image fallback only if the person has no existing
                 # profile image, so clean studio/ID portraits are preserved.
                 if uri:
@@ -541,6 +606,7 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
         "duplicate_observations": duplicate_observations,
         "promoted_observations": promoted_observations,
         "accepted_augmented_views": accepted_augmented_views,
+        "learning_outcomes": learning_outcomes,
     })
 
 @attendance_class_bp.route("/class-batch/status", methods=["GET"])
