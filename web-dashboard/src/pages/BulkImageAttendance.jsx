@@ -51,8 +51,6 @@ const BulkImageAttendance = () => {
   const pinchStartZoom = useRef(1);
   // Default 0.675 in [0, 1] scale corresponds to AdaFace IR101 raw cosine >= 0.35
   const [simThreshold, setSimThreshold] = useState(0.675);
-  const simThresholdRef = useRef(0.675);
-  simThresholdRef.current = simThreshold;
   const peopleById = useRef(null);
   const [pendingFiles, setPendingFiles] = useState([]); // queued File objects to be scanned together
   const [regenerating, setRegenerating] = useState({});
@@ -105,10 +103,10 @@ const BulkImageAttendance = () => {
     }
   }, [batchLsKey]);
 
-  const applyThresholdToFaces = (threshold) => {
+  const applyAutoMappingsToFaces = () => {
     const computedAssignments = {};
     const computedSources = {};
-    const autoSuggestions = strongestUniqueAutoSuggestions(faces, threshold);
+    const autoSuggestions = strongestUniqueAutoSuggestions(faces);
     faces.forEach(face => {
       const top = autoSuggestions.get(face.globalIndex) || null;
       computedAssignments[face.globalIndex] = top ? String(top.person_id) : '';
@@ -399,7 +397,7 @@ const BulkImageAttendance = () => {
         if (r.data && typeof r.data.threshold === 'number') {
           const thr = Math.max(0.40, Math.min(0.95, r.data.threshold));
           setSimThreshold(thr);
-          applyThresholdToFaces(thr);
+          applyAutoMappingsToFaces();
         }
       } catch (_) { }
     };
@@ -473,7 +471,7 @@ const BulkImageAttendance = () => {
     setFaces(allFaces);
     const inferredAssignments = {};
     const inferredSources = {};
-    const autoSuggestions = strongestUniqueAutoSuggestions(allFaces, simThresholdRef.current);
+    const autoSuggestions = strongestUniqueAutoSuggestions(allFaces);
     allFaces.forEach(f => {
       if (f.assigned_person_id) {
         inferredAssignments[f.globalIndex] = String(f.assigned_person_id);
@@ -1215,8 +1213,8 @@ const BulkImageAttendance = () => {
                       );
                     })()}
 
-                    <div className="flex items-center gap-2 mb-3">
-                      <span className="text-xs text-slate-600">Automatic match threshold</span>
+                    <div className="mb-3 flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-slate-600">Review confidence reference</span>
                       <input
                         type="number"
                         min={40}
@@ -1227,6 +1225,7 @@ const BulkImageAttendance = () => {
                         className="w-16 p-1.5 border rounded"
                       />
                       <span className="text-xs text-slate-600">%</span>
+                      <span className="text-[10px] text-slate-500">The strongest unique match is mapped automatically.</span>
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3">
                       {((() => {
