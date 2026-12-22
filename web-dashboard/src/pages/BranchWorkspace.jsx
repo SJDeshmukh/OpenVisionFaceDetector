@@ -1,7 +1,8 @@
 import SearchableSelect from "../components/SearchableSelect";
+import AcademicDayClock, { formatTime, toMinutes } from '../components/AcademicDayClock';
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { BookOpen, CalendarClock, CalendarDays, Settings2, Trash2, UserPlus, Users } from 'lucide-react';
+import { BookOpen, CalendarClock, CalendarDays, Pencil, Plus, Settings2, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
 
@@ -41,7 +42,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const [facultyLogin, setFacultyLogin] = useState({ username: '', password: '' });
   const [assignment, setAssignment] = useState({ faculty_username: '', branch_key: '', year_of_study: '', semester: '', subject_name: '' });
   const [subject, setSubject] = useState({ branch_key: '', year_of_study: '', semester: '', name: '' });
-  const [entry, setEntry] = useState({ class_id: '', faculty_username: '', subject_name: '', weekday: '1', period_number: '1', start_time: '', end_time: '', room: '' });
+  const [entry, setEntry] = useState({ id: '', class_id: '', faculty_username: '', subject_name: '', weekday: '1', period_number: '1', start_time: '', end_time: '', room: '' });
   const [eventType, setEventType] = useState({ program_id: '', name: '', category: 'EXAM', attendance_mode: 'REQUIRED', color: '#7c3aed' });
   const [calendarEvent, setCalendarEvent] = useState({ class_id: '', event_type_id: '', event_date: '', period_number: '', start_time: '', end_time: '', faculty_username: '', subject_name: '', title: '', room: '', notes: '' });
   const [message, setMessage] = useState('');
@@ -81,6 +82,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       class_id: safeFilterValue(cached.timetable?.class_id),
       faculty_username: safeFilterValue(cached.timetable?.faculty_username),
       subject_name: safeFilterValue(cached.timetable?.subject_name),
+      weekday: safeFilterValue(cached.timetable?.weekday) || '1',
     }));
     setEventType(current => ({ ...current, program_id: safeFilterValue(cached.event_type?.program_id) }));
     setCalendarEvent(current => ({
@@ -102,7 +104,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         year_of_study: assignment.year_of_study, semester: assignment.semester,
         subject_name: assignment.subject_name,
       },
-      timetable: { class_id: entry.class_id, faculty_username: entry.faculty_username, subject_name: entry.subject_name },
+      timetable: { class_id: entry.class_id, faculty_username: entry.faculty_username, subject_name: entry.subject_name, weekday: entry.weekday },
       event_type: { program_id: eventType.program_id },
       calendar: {
         class_id: calendarEvent.class_id, event_type_id: calendarEvent.event_type_id,
@@ -114,7 +116,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     filterCacheKey, filtersHydrated,
     subject.branch_key, subject.year_of_study, subject.semester,
     assignment.faculty_username, assignment.branch_key, assignment.year_of_study, assignment.semester, assignment.subject_name,
-    entry.class_id, entry.faculty_username, entry.subject_name,
+    entry.class_id, entry.faculty_username, entry.subject_name, entry.weekday,
     eventType.program_id,
     calendarEvent.class_id, calendarEvent.event_type_id, calendarEvent.faculty_username, calendarEvent.subject_name,
   ]);
@@ -123,6 +125,18 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const selectedAssignments = useMemo(
     () => data.scope_assignments.filter(item => selectedTimetableClass && String(item.academic_session_id) === String(selectedTimetableClass.academic_session_id) && String(item.program_id) === String(selectedTimetableClass.program_id) && String(item.year_of_study) === String(selectedTimetableClass.year_of_study) && (item.semester == null || String(item.semester) === String(selectedTimetableClass.semester))),
     [data.scope_assignments, selectedTimetableClass],
+  );
+  const selectedClassTimetable = useMemo(
+    () => data.timetable
+      .filter(item => String(item.class_id) === String(entry.class_id))
+      .sort((left, right) => Number(left.weekday) - Number(right.weekday)
+        || (toMinutes(left.start_time) ?? Number.MAX_SAFE_INTEGER) - (toMinutes(right.start_time) ?? Number.MAX_SAFE_INTEGER)
+        || Number(left.period_number) - Number(right.period_number)),
+    [data.timetable, entry.class_id],
+  );
+  const selectedDayTimetable = useMemo(
+    () => selectedClassTimetable.filter(item => String(item.weekday) === String(entry.weekday)),
+    [selectedClassTimetable, entry.weekday],
   );
   const subjectBranchOptions = useMemo(
     () => data.branch_scopes.map(scope => ({
@@ -336,13 +350,52 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const saveTimetable = async event => {
     event.preventDefault(); setBusy(true); setMessage('');
     try {
+      if (!entry.start_time || !entry.end_time) throw new Error('Choose both a start time and an end time.');
+      if ((toMinutes(entry.end_time) ?? 0) <= (toMinutes(entry.start_time) ?? 0)) throw new Error('End time must be later than start time.');
       await axios.post(`${API_URL}/academic/timetable`, {
         ...entry, class_id: Number(entry.class_id), weekday: Number(entry.weekday), period_number: Number(entry.period_number),
       });
-      setEntry(current => ({ ...current, start_time: '', end_time: '', room: '' }));
-      setMessage('Academic timetable period saved.');
+      setEntry(current => ({ ...current, id: '', start_time: '', end_time: '', room: '' }));
+      setMessage(entry.id ? 'Academic timetable lecture updated.' : 'Academic timetable lecture added.');
       await load();
-    } catch (error) { setMessage(error.response?.data?.error || 'Unable to save timetable period.'); }
+    } catch (error) { setMessage(error.response?.data?.error || error.message || 'Unable to save timetable lecture.'); }
+    finally { setBusy(false); }
+  };
+
+  const prepareTimetableSlot = (startTime, endTime) => {
+    if (!entry.class_id) {
+      setMessage('Select a class before choosing a free time on the clock.');
+      return;
+    }
+    const usedPeriods = new Set(selectedDayTimetable.map(item => Number(item.period_number)));
+    const nextPeriod = Array.from({ length: 20 }, (_, index) => index + 1).find(period => !usedPeriods.has(period)) || 20;
+    setEntry(current => ({ ...current, id: '', start_time: startTime, end_time: endTime, period_number: String(nextPeriod) }));
+    setMessage(`Open time selected: ${formatTime(startTime)} to ${formatTime(endTime)}. Choose the faculty and subject, then save.`);
+  };
+
+  const editTimetableEntry = (item) => {
+    setEntry({
+      id: String(item.id), class_id: String(item.class_id), faculty_username: item.faculty_username || '',
+      subject_name: item.subject_name || '', weekday: String(item.weekday), period_number: String(item.period_number),
+      start_time: String(item.start_time || '').slice(0, 5), end_time: String(item.end_time || '').slice(0, 5), room: item.room || '',
+    });
+    setMessage(`Editing ${item.subject_name} on ${weekdays[Number(item.weekday) - 1]}.`);
+  };
+
+  const cancelTimetableEdit = () => {
+    setEntry(current => ({ ...current, id: '', start_time: '', end_time: '', room: '' }));
+    setMessage('Edit cancelled. Select a free slot to add another lecture.');
+  };
+
+  const removeTimetableEntry = async (item) => {
+    if (!window.confirm(`Delete ${item.subject_name} from ${weekdays[Number(item.weekday) - 1]}?`)) return;
+    setBusy(true); setMessage('');
+    try {
+      await axios.delete(`${API_URL}/academic/timetable/${item.id}`);
+      if (String(entry.id) === String(item.id)) cancelTimetableEdit();
+      setMessage('Timetable lecture deleted.');
+      await load();
+    } catch (error) { setMessage(error.response?.data?.error || 'Unable to delete this timetable lecture.'); }
     finally { setBusy(false); }
   };
 
@@ -437,20 +490,107 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       </section>
     </>}
 
-    {section === 'timetable' && <section className={card}>
-      <div className="mb-4 flex items-center gap-2"><CalendarClock size={20} className="text-blue-600"/><h2 className="font-bold text-slate-800">Academic timetable</h2></div>
-      <form onSubmit={saveTimetable} className="grid gap-3 md:grid-cols-4">
-        <label className={fieldLabel}>Class, year and division<SearchableSelect required className={input} value={entry.class_id} onChange={e => setEntry(v => ({ ...v, class_id: e.target.value, faculty_username: '', subject_name: '' }))}><option value="">Select class</option>{data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</SearchableSelect></label>
-        <label className={fieldLabel}>Assigned faculty and subject<SearchableSelect required className={input} value={`${entry.faculty_username}|${entry.subject_name}`} onChange={e => { const [faculty_username, subject_name] = e.target.value.split('|'); setEntry(v => ({ ...v, faculty_username, subject_name })); }}><option value="|">Select assignment</option>{selectedAssignments.map(item => <option key={item.id} value={`${item.faculty_username}|${item.subject_name}`}>{item.subject_name} — {item.faculty_username}</option>)}</SearchableSelect></label>
-        <label className={fieldLabel}>Day of week<SearchableSelect required className={input} value={entry.weekday} onChange={e => setEntry(v => ({ ...v, weekday: e.target.value }))}>{weekdays.map((day, index) => <option key={day} value={index + 1}>{day}</option>)}</SearchableSelect></label>
-        <label className={fieldLabel}>Period number<input required type="number" min="1" max="20" className={input} placeholder="Example: 1" value={entry.period_number} onChange={e => setEntry(v => ({ ...v, period_number: e.target.value }))}/></label>
-        <label className={fieldLabel}>Start time (optional)<input type="time" className={input} value={entry.start_time} onChange={e => setEntry(v => ({ ...v, start_time: e.target.value }))}/></label>
-        <label className={fieldLabel}>End time (optional)<input type="time" className={input} value={entry.end_time} onChange={e => setEntry(v => ({ ...v, end_time: e.target.value }))}/></label>
-        <label className={fieldLabel}>Room or classroom (optional)<input maxLength={80} className={input} placeholder="Example: Room 204" value={entry.room} onChange={e => setEntry(v => ({ ...v, room: e.target.value }))}/></label>
-        <button disabled={busy || !entry.faculty_username} className="self-end rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Add period</button>
-      </form>
-      <div className="mt-5 divide-y rounded-lg border">{data.timetable.length === 0 ? <p className="p-4 text-sm text-slate-500">No timetable periods configured.</p> : data.timetable.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{weekdays[Number(item.weekday) - 1]} · Period {item.period_number} · {item.subject_name}</strong><p className="text-xs text-slate-500">{item.class_label} · {item.faculty_username}{item.start_time ? ` · ${item.start_time}-${item.end_time || ''}` : ''}{item.room ? ` · ${item.room}` : ''}</p></div><button onClick={() => remove(`/academic/timetable/${item.id}`, 'Delete this timetable period?')} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
-    </section>}
+    {section === 'timetable' && <div className="space-y-5">
+      <section className={card}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <span className="rounded-xl bg-blue-50 p-2 text-blue-600"><CalendarClock size={21}/></span>
+            <div>
+              <h2 className="font-bold text-slate-800">Visual timetable planner</h2>
+              <p className="mt-1 text-xs leading-5 text-slate-500">Choose a class and day. The clock shows lecture duration and free space so the next lecture can be placed without guessing.</p>
+            </div>
+          </div>
+          {selectedTimetableClass && <span className="rounded-full border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700">{selectedClassTimetable.length} weekly lectures</span>}
+        </div>
+
+        <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(280px,1fr)_2fr]">
+          <label className={fieldLabel}>Class, year and division
+            <SearchableSelect required className={input} value={entry.class_id} onChange={e => setEntry(v => ({ ...v, id: '', class_id: e.target.value, faculty_username: '', subject_name: '', start_time: '', end_time: '', room: '' }))}>
+              <option value="">Select the class to plan</option>
+              {data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}
+            </SearchableSelect>
+          </label>
+          <div>
+            <p className={fieldLabel}>Day of week</p>
+            <div className="mt-1 flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Timetable day">
+              {weekdays.map((day, index) => {
+                const value = String(index + 1);
+                const lectureCount = selectedClassTimetable.filter(item => String(item.weekday) === value).length;
+                const active = String(entry.weekday) === value;
+                return <button
+                  key={day}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setEntry(current => ({ ...current, id: '', weekday: value, start_time: '', end_time: '', room: '' }))}
+                  className={`shrink-0 rounded-lg border px-3 py-2 text-xs font-semibold transition ${active ? 'border-blue-600 bg-blue-600 text-white shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:text-blue-700'}`}
+                >
+                  {day.slice(0, 3)}{lectureCount > 0 && <span className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[10px] ${active ? 'bg-white/20' : 'bg-slate-100'}`}>{lectureCount}</span>}
+                </button>;
+              })}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <AcademicDayClock
+        entries={selectedDayTimetable}
+        selectedEntryId={entry.id}
+        disabled={!entry.class_id || busy}
+        onSelectEntry={editTimetableEntry}
+        onSelectSlot={prepareTimetableSlot}
+      />
+
+      <section className={card}>
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 font-bold text-slate-800">{entry.id ? <Pencil size={17} className="text-amber-600"/> : <Plus size={17} className="text-blue-600"/>}{entry.id ? 'Edit scheduled lecture' : 'Add a lecture'}</h2>
+            <p className="mt-1 text-xs text-slate-500">Use the clock to suggest a time or enter exact values below. Start and end time are required.</p>
+          </div>
+          {entry.id && <button type="button" onClick={cancelTimetableEdit} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"><X size={14}/>Cancel edit</button>}
+        </div>
+        <form onSubmit={saveTimetable} className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <label className={`${fieldLabel} md:col-span-2`}>Assigned faculty and subject
+            <SearchableSelect required disabled={!entry.class_id} className={input} value={`${entry.faculty_username}|${entry.subject_name}`} onChange={e => { const [faculty_username, subject_name] = e.target.value.split('|'); setEntry(v => ({ ...v, faculty_username, subject_name })); }}>
+              <option value="|">{entry.class_id ? 'Select an approved assignment' : 'Choose a class first'}</option>
+              {selectedAssignments.map(item => <option key={item.id} value={`${item.faculty_username}|${item.subject_name}`}>{item.subject_name} — {item.faculty_username}</option>)}
+            </SearchableSelect>
+          </label>
+          <label className={fieldLabel}>Period number<input required type="number" min="1" max="20" className={input} placeholder="Example: 1" value={entry.period_number} onChange={e => setEntry(v => ({ ...v, period_number: e.target.value }))}/></label>
+          <label className={fieldLabel}>Room or classroom (optional)<input maxLength={80} className={input} placeholder="Example: Lab 3" value={entry.room} onChange={e => setEntry(v => ({ ...v, room: e.target.value }))}/></label>
+          <label className={fieldLabel}>Lecture start time<input required type="time" step="300" className={input} value={entry.start_time} onChange={e => setEntry(v => ({ ...v, start_time: e.target.value }))}/></label>
+          <label className={fieldLabel}>Lecture end time<input required type="time" step="300" className={input} value={entry.end_time} onChange={e => setEntry(v => ({ ...v, end_time: e.target.value }))}/></label>
+          <div className="md:col-span-2 flex items-end">
+            <button disabled={busy || !entry.class_id || !entry.faculty_username || !entry.start_time || !entry.end_time} className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
+              {entry.id ? <Pencil size={16}/> : <Plus size={16}/>}{busy ? 'Saving lecture…' : entry.id ? 'Update lecture' : 'Add lecture'}
+            </button>
+          </div>
+        </form>
+        {entry.class_id && selectedAssignments.length === 0 && <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">No faculty-subject assignment is available for this class. Configure it in Faculty Assignments first.</p>}
+      </section>
+
+      <section className={card}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-bold text-slate-800">{weekdays[Number(entry.weekday) - 1]} schedule</h2>
+            <p className="mt-1 text-xs text-slate-500">Select any lecture to load it into the editor. Changes remain protected by class, faculty and room conflict checks.</p>
+          </div>
+          <span className="text-xs font-semibold text-slate-500">{selectedDayTimetable.length} {selectedDayTimetable.length === 1 ? 'lecture' : 'lectures'}</span>
+        </div>
+        <div className="mt-4 divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200">
+          {!entry.class_id ? <p className="p-5 text-sm text-slate-500">Select a class to view its timetable.</p> : selectedDayTimetable.length === 0 ? <p className="p-5 text-sm text-slate-500">No lectures are scheduled for this class on {weekdays[Number(entry.weekday) - 1]}.</p> : selectedDayTimetable.map(item => <div key={item.id} className={`flex flex-wrap items-center justify-between gap-3 p-4 transition ${String(entry.id) === String(item.id) ? 'bg-blue-50' : 'bg-white hover:bg-slate-50'}`}>
+            <button type="button" onClick={() => editTimetableEntry(item)} className="min-w-0 flex-1 text-left">
+              <strong className="text-sm text-slate-800">{formatTime(item.start_time)} – {formatTime(item.end_time)} · {item.subject_name}</strong>
+              <p className="mt-1 truncate text-xs text-slate-500">Period {item.period_number} · {item.faculty_username}{item.room ? ` · ${item.room}` : ''}</p>
+            </button>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => editTimetableEntry(item)} aria-label={`Edit ${item.subject_name}`} className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:border-blue-300 hover:text-blue-600"><Pencil size={15}/></button>
+              <button type="button" disabled={busy} onClick={() => removeTimetableEntry(item)} aria-label={`Delete ${item.subject_name}`} className="rounded-lg border border-red-100 p-2 text-red-500 hover:border-red-300 hover:bg-red-50 disabled:opacity-50"><Trash2 size={15}/></button>
+            </div>
+          </div>)}
+        </div>
+      </section>
+    </div>}
 
     {section === 'calendar' && <>
     <section className={card}>

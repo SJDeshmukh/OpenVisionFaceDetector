@@ -315,6 +315,76 @@ def test_branch_admin_scope_controls_faculty_and_timetable(access_db):
     assert forbidden.value.status == 403
 
 
+def test_timetable_rejects_invalid_times_and_resource_overlaps(access_db):
+    session, program, _, first_class, second_class = _structure(access_db)
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    access_db.execute(
+        "INSERT INTO system_users (username, role, vendor_id) VALUES ('faculty2@example.edu', 'faculty', 8)"
+    )
+    for class_id in (first_class, second_class):
+        save_academic_subject(access_db, 8, "branch@example.edu", {
+            "class_id": class_id, "name": "Data Structures",
+        })
+        assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
+            "faculty_username": "faculty@example.edu", "class_id": class_id,
+            "subject_name": "Data Structures",
+        })
+        assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
+            "faculty_username": "faculty2@example.edu", "class_id": class_id,
+            "subject_name": "Data Structures",
+        })
+
+    save_timetable_entry(access_db, 8, "branch@example.edu", "branch_admin", {
+        "class_id": first_class, "faculty_username": "faculty@example.edu",
+        "subject_name": "Data Structures", "weekday": 1, "period_number": 1,
+        "start_time": "10:00", "end_time": "11:00", "room": "Lab 1",
+    })
+
+    with pytest.raises(AcademicLifecycleError) as invalid_time:
+        save_timetable_entry(access_db, 8, "branch@example.edu", "branch_admin", {
+            "class_id": first_class, "faculty_username": "faculty@example.edu",
+            "subject_name": "Data Structures", "weekday": 1, "period_number": 2,
+            "start_time": "11:00", "end_time": "10:00", "room": "Lab 2",
+        })
+    assert invalid_time.value.code == "INVALID_TIMETABLE_TIME"
+
+    with pytest.raises(AcademicLifecycleError) as class_conflict:
+        save_timetable_entry(access_db, 8, "branch@example.edu", "branch_admin", {
+            "class_id": first_class, "faculty_username": "faculty2@example.edu",
+            "subject_name": "Data Structures", "weekday": 1, "period_number": 2,
+            "start_time": "10:30", "end_time": "11:30", "room": "Lab 2",
+        })
+    assert class_conflict.value.code == "TIMETABLE_TIME_CONFLICT"
+    assert "class already has" in str(class_conflict.value).lower()
+
+    with pytest.raises(AcademicLifecycleError) as faculty_conflict:
+        save_timetable_entry(access_db, 8, "branch@example.edu", "branch_admin", {
+            "class_id": second_class, "faculty_username": "faculty@example.edu",
+            "subject_name": "Data Structures", "weekday": 1, "period_number": 1,
+            "start_time": "10:30", "end_time": "11:30", "room": "Lab 2",
+        })
+    assert faculty_conflict.value.code == "TIMETABLE_TIME_CONFLICT"
+    assert "faculty member" in str(faculty_conflict.value).lower()
+
+    with pytest.raises(AcademicLifecycleError) as room_conflict:
+        save_timetable_entry(access_db, 8, "branch@example.edu", "branch_admin", {
+            "class_id": second_class, "faculty_username": "faculty2@example.edu",
+            "subject_name": "Data Structures", "weekday": 1, "period_number": 1,
+            "start_time": "10:30", "end_time": "11:30", "room": "lab 1",
+        })
+    assert room_conflict.value.code == "TIMETABLE_TIME_CONFLICT"
+    assert "occupied" in str(room_conflict.value).lower()
+
+    adjacent_id = save_timetable_entry(access_db, 8, "branch@example.edu", "branch_admin", {
+        "class_id": second_class, "faculty_username": "faculty2@example.edu",
+        "subject_name": "Data Structures", "weekday": 1, "period_number": 1,
+        "start_time": "11:00", "end_time": "12:00", "room": "Lab 1",
+    })
+    assert adjacent_id
+
+
 def test_branch_admin_student_access_is_limited_to_assigned_program(access_db):
     session, program, other_program, allowed, _ = _structure(access_db)
     access_db.execute(

@@ -1915,9 +1915,24 @@ def remove_faculty_scope_assignment(conn, vendor_id, actor, actor_role, assignme
     cursor.execute("DELETE FROM academic_faculty_scope_assignments WHERE id = ? AND vendor_id = ?", (assignment_id, vendor_id))
 
 
+def _normalize_timetable_time(value, label):
+    raw_value = str(value or "").strip()
+    if not raw_value:
+        raise AcademicLifecycleError(f"{label} is required")
+    try:
+        parsed = time.fromisoformat(raw_value)
+    except ValueError as exc:
+        raise AcademicLifecycleError(f"{label} must be a valid time") from exc
+    if parsed.second or parsed.microsecond or parsed.tzinfo is not None:
+        raise AcademicLifecycleError(f"{label} must use local hours and minutes")
+    return parsed.strftime("%H:%M")
+
+
 def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
     if actor_role != "branch_admin":
         raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if not isinstance(payload, dict):
+        raise AcademicLifecycleError("Timetable payload must be an object")
     try:
         class_id = int(payload.get("class_id"))
         weekday = int(payload.get("weekday"))
@@ -1930,11 +1945,13 @@ def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
         raise AcademicLifecycleError("This class is outside your assigned branch", "FORBIDDEN", 403)
     faculty = str(payload.get("faculty_username") or "").strip().lower()
     subject = " ".join(str(payload.get("subject_name") or "").strip().split())[:150]
-    start_time = str(payload.get("start_time") or "").strip()[:8] or None
-    end_time = str(payload.get("end_time") or "").strip()[:8] or None
+    start_time = _normalize_timetable_time(payload.get("start_time"), "Start time")
+    end_time = _normalize_timetable_time(payload.get("end_time"), "End time")
     room = str(payload.get("room") or "").strip()[:80] or None
     if not faculty or not subject:
         raise AcademicLifecycleError("Faculty and subject are required")
+    if start_time >= end_time:
+        raise AcademicLifecycleError("End time must be later than start time", "INVALID_TIMETABLE_TIME", 400)
     cursor = conn.cursor()
     cursor.execute(
         """SELECT 1 FROM faculty_academic_assignments
@@ -1944,22 +1961,71 @@ def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
     )
     if not cursor.fetchone():
         raise AcademicLifecycleError("Assign this faculty member to the class and subject first", "FACULTY_ASSIGNMENT_REQUIRED", 409)
-    entry_id = payload.get("id")
+    raw_entry_id = payload.get("id")
+    entry_id = None
+    if raw_entry_id not in (None, ""):
+        try:
+            entry_id = int(raw_entry_id)
+        except (TypeError, ValueError) as exc:
+            raise AcademicLifecycleError("Invalid timetable entry") from exc
+        cursor.execute(
+            "SELECT class_id FROM academic_timetable_entries WHERE id = ? AND vendor_id = ?",
+            (entry_id, vendor_id),
+        )
+        existing_entry = cursor.fetchone()
+        if not existing_entry:
+            raise AcademicLifecycleError("Timetable entry not found", "TIMETABLE_NOT_FOUND", 404)
+        if not class_in_branch_admin_scope(conn, vendor_id, actor, int(existing_entry[0])):
+            raise AcademicLifecycleError("This timetable entry is outside your assigned branch", "FORBIDDEN", 403)
+
+    # Serialize scheduling for a tenant and weekday on PostgreSQL. This closes the
+    # check-then-insert race where two requests could otherwise create overlaps.
+    if _is_pg(conn):
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(?, ?)",
+            (int(vendor_id) % 2147483647, weekday),
+        )
     cursor.execute(
         """SELECT id FROM academic_timetable_entries
            WHERE vendor_id = ? AND class_id = ? AND weekday = ? AND period_number = ?
-             AND (? IS NULL OR id <> ?) LIMIT 1""",
-        (vendor_id, class_id, weekday, period_number,
-         int(entry_id) if str(entry_id or "").isdigit() else None,
-         int(entry_id) if str(entry_id or "").isdigit() else None),
+             AND id <> ? LIMIT 1""",
+        (vendor_id, class_id, weekday, period_number, entry_id or -1),
     )
     if cursor.fetchone():
         raise AcademicLifecycleError("This class already has a timetable entry for that day and period", "TIMETABLE_CONFLICT", 409)
-    if entry_id not in (None, ""):
-        try:
-            entry_id = int(entry_id)
-        except (TypeError, ValueError) as exc:
-            raise AcademicLifecycleError("Invalid timetable entry") from exc
+
+    cursor.execute(
+        """SELECT t.id, t.class_id, t.faculty_username, t.subject_name,
+                  t.start_time, t.end_time, t.room, c.label
+           FROM academic_timetable_entries t
+           JOIN classes c ON c.id = t.class_id AND c.vendor_id = t.vendor_id
+           WHERE t.vendor_id = ? AND t.weekday = ? AND t.id <> ?
+             AND t.start_time IS NOT NULL AND t.end_time IS NOT NULL
+             AND t.start_time < ? AND t.end_time > ?
+             AND (
+               t.class_id = ?
+               OR LOWER(t.faculty_username) = LOWER(?)
+               OR (? IS NOT NULL AND LOWER(TRIM(t.room)) = LOWER(TRIM(?)))
+             )
+           ORDER BY t.start_time, t.id LIMIT 1""",
+        (vendor_id, weekday, entry_id or -1, end_time, start_time, class_id, faculty, room, room),
+    )
+    conflict = cursor.fetchone()
+    if conflict:
+        conflict_class_id = int(conflict[1])
+        conflict_faculty = str(conflict[2] or "")
+        conflict_room = str(conflict[6] or "")
+        conflict_label = str(conflict[7] or "the scheduled class")
+        conflict_window = f"{conflict[4]}-{conflict[5]}"
+        if conflict_class_id == class_id:
+            message = f"This class already has {conflict[3]} scheduled at {conflict_window}"
+        elif conflict_faculty.lower() == faculty.lower():
+            message = f"This faculty member is already teaching {conflict_label} at {conflict_window}"
+        else:
+            message = f"{conflict_room or room} is already occupied by {conflict_label} at {conflict_window}"
+        raise AcademicLifecycleError(message, "TIMETABLE_TIME_CONFLICT", 409)
+
+    if entry_id is not None:
         cursor.execute(
             """UPDATE academic_timetable_entries SET class_id = ?, faculty_username = ?,
                       subject_name = ?, weekday = ?, period_number = ?, start_time = ?,
