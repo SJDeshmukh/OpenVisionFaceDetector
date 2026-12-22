@@ -1377,20 +1377,24 @@ def list_academic_access(conn, vendor_id, username, role):
         )
     elif role == "branch_admin":
         cursor.execute(
-            """SELECT DISTINCT s.id, s.username, s.academic_session_id, s.program_id,
+            """SELECT s.id, s.username, s.academic_session_id, s.program_id,
                       s.year_of_study, s.is_active, ses.code AS session_code,
                       p.code AS program_code, p.name AS program_name
                FROM academic_admin_scopes s
-               JOIN academic_branch_admin_scopes bas
-                 ON bas.vendor_id = s.vendor_id
-                AND bas.academic_session_id = s.academic_session_id
-                AND bas.program_id = s.program_id
-                AND LOWER(bas.username) = LOWER(?) AND bas.is_active = 1
                JOIN academic_sessions ses ON ses.id = s.academic_session_id AND ses.vendor_id = s.vendor_id
                JOIN academic_programs p ON p.id = s.program_id AND p.vendor_id = s.vendor_id
                WHERE s.vendor_id = ? AND s.is_active = 1
+                 AND EXISTS (
+                     SELECT 1
+                       FROM academic_branch_admin_scopes bas
+                      WHERE bas.vendor_id = s.vendor_id
+                        AND bas.academic_session_id = s.academic_session_id
+                        AND bas.program_id = s.program_id
+                        AND LOWER(bas.username) = LOWER(?)
+                        AND bas.is_active = 1
+                 )
                ORDER BY s.username, ses.start_date DESC, s.year_of_study, p.code""",
-            (username, vendor_id),
+            (vendor_id, username),
         )
     elif role in INSTITUTION_ADMIN_ROLES:
         cursor.execute(
