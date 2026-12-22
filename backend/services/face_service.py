@@ -21,7 +21,11 @@ from services.person_scope_service import (
     requested_person_type,
     vendor_vertical,
 )
-from services.batch_recognition import EMBEDDING_MODEL_VERSION, classify_face_decision
+from services.batch_recognition import (
+    EMBEDDING_MODEL_VERSION,
+    classify_face_decision,
+    enforce_unique_predictions,
+)
 from services.bulk_face_engine import (
     DEFAULT_CONF_THRESHOLD,
     DEFAULT_DETECTOR,
@@ -787,23 +791,12 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
             flush=True,
         )
 
-        face_data = []
-        for out_idx, ((orig_idx, bx1, by1, bx2, by2, det_score, landmarks_5, aligned_bgr), emb) in enumerate(
-            zip(valid_records, embeddings)
-        ):
+        prepared_faces = []
+        for (orig_idx, bx1, by1, bx2, by2, det_score, landmarks_5, aligned_bgr), emb in zip(valid_records, embeddings):
             emb_norm = _normalize_vec(emb)
-            emb_vec_b64 = (
-                base64.b64encode(emb_norm.astype(np.float32).tobytes()).decode('ascii')
-                if emb_norm.size > 0
-                else ''
-            )
-
             sharpness_score = compute_face_sharpness(aligned_bgr)
-            is_blurry = sharpness_score < 60.0
             pose_3d = estimate_head_pose_3d(landmarks_5.tolist(), bgr.shape)
             pose_yaw = estimate_pose_yaw_ratio(landmarks_5)
-
-            # Match against AdaFace gallery embeddings
             if pose_yaw > 0.55:
                 suggestions = []
                 min_sim = 1.0
@@ -826,6 +819,39 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
                 }
                 decision = classify_face_decision(temp_face, suggestions)
 
+            prepared_faces.append({
+                "record": (orig_idx, bx1, by1, bx2, by2, det_score, landmarks_5, aligned_bgr),
+                "embedding": emb_norm,
+                "sharpness": sharpness_score,
+                "pose_3d": pose_3d,
+                "pose_yaw": pose_yaw,
+                "suggestions": suggestions,
+                "min_sim": min_sim,
+                "recognition_decision": decision,
+                "item_id": "current-image",
+            })
+
+        # Resolve duplicate names before drawing the post-processed image.
+        # Only the strongest crop for a predicted student receives that name.
+        enforce_unique_predictions(prepared_faces)
+
+        face_data = []
+        for out_idx, prepared in enumerate(prepared_faces):
+            orig_idx, bx1, by1, bx2, by2, det_score, landmarks_5, aligned_bgr = prepared["record"]
+            emb_norm = prepared["embedding"]
+            sharpness_score = prepared["sharpness"]
+            is_blurry = sharpness_score < 60.0
+            pose_3d = prepared["pose_3d"]
+            pose_yaw = prepared["pose_yaw"]
+            suggestions = prepared["suggestions"]
+            min_sim = prepared["min_sim"]
+            decision = prepared["recognition_decision"]
+            emb_vec_b64 = (
+                base64.b64encode(emb_norm.astype(np.float32).tobytes()).decode('ascii')
+                if emb_norm.size > 0
+                else ''
+            )
+
             # Draw restrained status brackets and a compact, neutral result tag.
             # Keep the overview readable in crowded classrooms: status is
             # communicated by a slim accent instead of oversized coloured text.
@@ -844,13 +870,11 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
             ):
                 cv2.line(draw, start, end, box_color, line_width, cv2.LINE_AA)
             top_match = suggestions[0] if suggestions else None
-            if top_match:
+            if decision == 'matched' and top_match:
                 safe_name = str(top_match.get("name") or "Recognized").encode("ascii", "ignore").decode("ascii")[:24] or "Recognized"
                 label = f"{safe_name}  {float(top_match.get('similarity') or 0) * 100:.0f}%"
-            elif decision == 'rejected_quality':
-                label = "Retake photo"
             else:
-                label = "Review identity"
+                label = "Unknown"
             font_face = cv2.FONT_HERSHEY_DUPLEX
             font_scale = max(0.30, min(0.50, iw / 3200.0))
             text_thickness = 1
@@ -934,6 +958,7 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
                 "min_sim": round(min_sim, 3),
                 "suggestions": suggestions,
                 "recognition_decision": decision,
+                "duplicate_identity_conflict": bool(prepared.get("duplicate_identity_conflict")),
                 "thumbs": {
                     "face": f"data:image/jpeg;base64,{base64.b64encode(buf).decode('ascii')}" if ok else None,
                     "portrait": portrait_b64,

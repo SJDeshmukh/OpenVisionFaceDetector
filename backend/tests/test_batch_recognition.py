@@ -108,6 +108,20 @@ def test_duplicate_identity_in_one_image_keeps_only_strongest_auto_match():
     assert faces[1]["duplicate_identity_conflict"] is True
 
 
+def test_unique_resolution_promotes_only_strongest_below_threshold_candidate():
+    faces = [
+        {"item_id": "photo", "recognition_decision": "unknown", "suggestions": [{"person_id": 7, "similarity": .54}]},
+        {"item_id": "photo", "recognition_decision": "unknown", "suggestions": [{"person_id": 7, "similarity": .76}]},
+    ]
+
+    enforce_unique_predictions(faces)
+
+    assert faces[0]["recognition_decision"] == "review_required"
+    assert faces[0]["duplicate_identity_conflict"] is True
+    assert faces[1]["recognition_decision"] == "matched"
+    assert "duplicate_identity_conflict" not in faces[1]
+
+
 def test_legacy_assignment_defaults_to_non_learning_auto_source():
     assignment = ClassBatchAssignment(item_id="photo", face_index=0, person_id=7)
 

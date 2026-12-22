@@ -140,23 +140,24 @@ def classify_face_decision(
 
 
 def enforce_unique_predictions(faces: list[dict]) -> None:
-    """Downgrade duplicate top identities within one photograph to review."""
+    """Keep only the strongest crop for each predicted identity in one photo."""
     grouped = defaultdict(list)
     for face in faces:
         suggestions = face.get("suggestions") or []
-        if face.get("recognition_decision") != "matched" or not suggestions:
+        if not suggestions:
             continue
         person_id = suggestions[0].get("person_id")
         if person_id is not None:
             grouped[(str(face.get("item_id", "")), str(person_id))].append(face)
 
-    for duplicate_faces in grouped.values():
-        if len(duplicate_faces) < 2:
-            continue
-        duplicate_faces.sort(
+    for candidate_faces in grouped.values():
+        candidate_faces.sort(
             key=lambda face: float((face.get("suggestions") or [{}])[0].get("similarity", 0.0)),
             reverse=True,
         )
-        for conflict in duplicate_faces[1:]:
+        winner = candidate_faces[0]
+        winner["recognition_decision"] = "matched"
+        winner.pop("duplicate_identity_conflict", None)
+        for conflict in candidate_faces[1:]:
             conflict["recognition_decision"] = "review_required"
             conflict["duplicate_identity_conflict"] = True
