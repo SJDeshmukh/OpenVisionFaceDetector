@@ -870,9 +870,10 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
             ):
                 cv2.line(draw, start, end, box_color, line_width, cv2.LINE_AA)
             top_match = suggestions[0] if suggestions else None
-            if decision == 'matched' and top_match:
+            top_sim = float(top_match.get('similarity') or 0) if top_match else 0.0
+            if top_match and (decision == 'matched' or top_sim >= 0.58):
                 safe_name = str(top_match.get("name") or "Recognized").encode("ascii", "ignore").decode("ascii")[:24] or "Recognized"
-                label = f"{safe_name}  {float(top_match.get('similarity') or 0) * 100:.0f}%"
+                label = f"{safe_name}  {top_sim * 100:.0f}%"
             else:
                 label = "Unknown"
             font_face = cv2.FONT_HERSHEY_DUPLEX
