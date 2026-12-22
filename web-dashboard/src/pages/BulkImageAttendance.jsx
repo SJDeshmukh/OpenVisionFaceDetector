@@ -106,14 +106,11 @@ const BulkImageAttendance = () => {
 
   const eligibleAutoSuggestion = (face, threshold) => {
     const top = Array.isArray(face.suggestions) && face.suggestions.length ? face.suggestions[0] : null;
-    const margin = typeof top?.score_margin === 'number' ? top.score_margin : null;
-    const hasSafeMargin = margin === null || margin >= 0.05;
     const qualityAccepted = face.recognition_decision !== 'rejected_quality'
       && !(typeof face.sharpness === 'number' && face.sharpness < 15)
       && !(typeof face.pose_yaw === 'number' && face.pose_yaw > 0.55);
     const decisionAccepted = !face.recognition_decision || face.recognition_decision === 'matched';
-    return top && top.person_id && !top.is_ambiguous && hasSafeMargin
-      && qualityAccepted && decisionAccepted
+    return top && top.person_id && qualityAccepted && decisionAccepted
       && typeof top.similarity === 'number' && top.similarity >= threshold
       ? top
       : null;
@@ -1363,8 +1360,8 @@ const BulkImageAttendance = () => {
                                     </span>
                                   )}
                                   {f.suggestions[0].is_ambiguous && (
-                                    <span className="ml-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[9px] font-medium text-amber-700" title="Top two candidates are too close. Please verify this face manually.">
-                                      Verify identity
+                                    <span className="ml-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[9px] font-medium text-amber-700" title="Another candidate has a close score; the strongest unique identity is still used when it passes the threshold.">
+                                      Close alternative
                                     </span>
                                   )}
                                   {f.suggestions[0].perfect_scope === false && (

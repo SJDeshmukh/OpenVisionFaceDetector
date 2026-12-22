@@ -715,9 +715,9 @@ def _reconcile_class_batch_identities(batch_id, vendor_id, params):
         )
         for member in cluster["members"]:
             face = member["face"]
-            min_sim = float(face.get("min_sim") or 0.0)
-            face_suggestions = [dict(candidate) for candidate in suggestions
-                                if float(candidate.get("similarity", 0.0)) >= min_sim]
+            # Preserve ranked alternatives even below the match threshold so
+            # the UI can show the best candidate without auto-assigning it.
+            face_suggestions = [dict(candidate) for candidate in suggestions]
             face["suggestions"] = face_suggestions
             face["cluster_id"] = cluster["cluster_id"]
             face["cluster_observations"] = cluster["observations"]

@@ -53,11 +53,11 @@ def test_complete_linkage_prevents_transitive_identity_chain():
     assert sorted(cluster["observations"] for cluster in clusters) == [1, 2]
 
 
-def test_ambiguous_face_requires_review_even_when_clear():
+def test_unique_above_threshold_face_matches_even_with_close_alternative():
     face = {"sharpness": 200, "pose_yaw": .05}
     suggestions = [{"person_id": 1, "similarity": .91, "score_margin": .02}]
 
-    assert classify_face_decision(face, suggestions) == "review_required"
+    assert classify_face_decision(face, suggestions) == "matched"
 
 
 def test_candidate_margin_never_changes_raw_scores():

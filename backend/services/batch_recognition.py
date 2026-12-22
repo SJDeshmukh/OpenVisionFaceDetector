@@ -134,9 +134,9 @@ def classify_face_decision(face: dict, suggestions: list[dict] | None = None) ->
     top = suggestions[0]
     if float(top.get("similarity", 0.0)) < DEFAULT_SIMILARITY_THRESHOLD_01:
         return "unknown"
-    margin = top.get("score_margin")
-    if top.get("is_ambiguous") or (isinstance(margin, (int, float)) and margin < 0.05):
-        return "review_required"
+    # The top-two margin remains useful review metadata, but it must not block
+    # a unique, above-threshold identity from being mapped. Duplicate use of
+    # the same identity inside one image is handled separately below.
     return "matched"
 
 

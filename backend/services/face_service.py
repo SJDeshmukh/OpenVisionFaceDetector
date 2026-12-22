@@ -819,8 +819,6 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
                     branch=branch,
                 )
                 min_sim = _quality_min_sim(sharpness_score, pose_yaw, det_score)
-                if suggestions:
-                    suggestions = [s for s in suggestions if s['similarity'] >= min_sim]
                 temp_face = {
                     "sharpness": sharpness_score,
                     "pose_yaw": pose_yaw,
