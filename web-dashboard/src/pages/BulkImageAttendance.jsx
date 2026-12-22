@@ -1,4 +1,5 @@
 import SearchableSelect from "../components/SearchableSelect";
+import { strongestUniqueAutoSuggestions } from '../utils/faceAutoMapping';
 import { useEffect, useMemo, useState, useRef } from 'react';
 import Webcam from 'react-webcam';
 import axios from 'axios';
@@ -104,23 +105,12 @@ const BulkImageAttendance = () => {
     }
   }, [batchLsKey]);
 
-  const eligibleAutoSuggestion = (face, threshold) => {
-    const top = Array.isArray(face.suggestions) && face.suggestions.length ? face.suggestions[0] : null;
-    const qualityAccepted = face.recognition_decision !== 'rejected_quality'
-      && !(typeof face.sharpness === 'number' && face.sharpness < 15)
-      && !(typeof face.pose_yaw === 'number' && face.pose_yaw > 0.55);
-    const decisionAccepted = !face.recognition_decision || face.recognition_decision === 'matched';
-    return top && top.person_id && qualityAccepted && decisionAccepted
-      && typeof top.similarity === 'number' && top.similarity >= threshold
-      ? top
-      : null;
-  };
-
   const applyThresholdToFaces = (threshold) => {
     const computedAssignments = {};
     const computedSources = {};
+    const autoSuggestions = strongestUniqueAutoSuggestions(faces, threshold);
     faces.forEach(face => {
-      const top = eligibleAutoSuggestion(face, threshold);
+      const top = autoSuggestions.get(face.globalIndex) || null;
       computedAssignments[face.globalIndex] = top ? String(top.person_id) : '';
       computedSources[face.globalIndex] = top ? 'auto_match' : 'unknown';
     });
@@ -483,12 +473,13 @@ const BulkImageAttendance = () => {
     setFaces(allFaces);
     const inferredAssignments = {};
     const inferredSources = {};
+    const autoSuggestions = strongestUniqueAutoSuggestions(allFaces, simThresholdRef.current);
     allFaces.forEach(f => {
       if (f.assigned_person_id) {
         inferredAssignments[f.globalIndex] = String(f.assigned_person_id);
         inferredSources[f.globalIndex] = f.assignment_source || 'auto_match';
       } else {
-        const top = eligibleAutoSuggestion(f, simThresholdRef.current);
+        const top = autoSuggestions.get(f.globalIndex) || null;
         inferredAssignments[f.globalIndex] = top ? String(top.person_id) : '';
         inferredSources[f.globalIndex] = top ? 'auto_match' : 'unknown';
       }

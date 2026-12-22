@@ -341,13 +341,17 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
             suggested_matches = suggested_pid is not None and str(suggested_pid) == str(person_id)
             if assignment_source == 'auto_match':
                 from services.batch_recognition import classify_face_decision
-                stored_decision = face.get('recognition_decision') or classify_face_decision(face)
                 if not suggested_matches:
                     conn.close()
                     return jsonify({"error": "Automatic assignment does not match the stored recognition result"}), 400
-                if stored_decision != 'matched':
+                current_decision = classify_face_decision(face)
+                top_similarity = float(suggestions[0].get('similarity') or 0.0)
+                if threshold is not None and top_similarity < float(threshold):
                     conn.close()
-                    return jsonify({"error": "Ambiguous or low-quality faces require manual confirmation"}), 409
+                    return jsonify({"error": "Automatic assignment is below the configured class threshold"}), 409
+                if current_decision != 'matched':
+                    conn.close()
+                    return jsonify({"error": "Low-confidence or low-quality faces require manual confirmation"}), 409
             if assignment_source == 'manual_confirm' and not suggested_matches:
                 conn.close()
                 return jsonify({"error": "Manual confirmation must confirm the top recognition result"}), 400
