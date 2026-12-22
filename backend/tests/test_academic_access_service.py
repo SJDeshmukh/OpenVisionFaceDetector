@@ -12,6 +12,7 @@ if str(BACKEND) not in sys.path:
 from services.academic_access_service import (
     assign_faculty,
     branch_admin_can_access_student,
+    branch_admin_can_manage_year_admin,
     class_in_branch_admin_scope,
     class_in_year_admin_scope,
     copy_academic_session_configuration,
@@ -127,7 +128,29 @@ def test_year_admin_scope_filters_classes(access_db):
     assert not class_in_year_admin_scope(access_db, 8, "year1@example.edu", denied)
     result = list_academic_access(access_db, 8, "year1@example.edu", "year_admin")
     assert [item["id"] for item in result["classes"]] == [allowed]
-    assert result["scopes"][0]["program_code"] is None
+    assert result["scopes"][0]["program_code"] == "BE-CSE"
+
+
+def test_branch_admin_can_create_year_admin_only_inside_its_branch(access_db):
+    session, program, other_program, _, _ = _structure(access_db)
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+
+    replace_year_admin_scopes(access_db, 8, "year1@example.edu", [{
+        "academic_session_id": session, "program_id": program, "year_of_study": 1,
+    }], "branch@example.edu", "branch_admin")
+    assert branch_admin_can_manage_year_admin(
+        access_db, 8, "branch@example.edu", "year1@example.edu"
+    )
+    branch_view = list_academic_access(access_db, 8, "branch@example.edu", "branch_admin")
+    assert [scope["username"] for scope in branch_view["scopes"]] == ["year1@example.edu"]
+
+    with pytest.raises(AcademicLifecycleError) as forbidden:
+        replace_year_admin_scopes(access_db, 8, "year1@example.edu", [{
+            "academic_session_id": session, "program_id": other_program, "year_of_study": 1,
+        }], "branch@example.edu", "branch_admin")
+    assert forbidden.value.status == 403
 
 
 def test_academic_admin_email_can_change_without_losing_scope(access_db):

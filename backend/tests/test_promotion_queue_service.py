@@ -116,7 +116,8 @@ def test_queue_defaults_all_students_and_only_applies_selected(promotion_db):
     update_promotion_selection(
         conn, 8, batch_id, "year@example.edu", "year_admin", {"items": decisions},
     )
-    submit_promotion_batch(conn, 8, batch_id, "year@example.edu", "year_admin")
+    assert submit_promotion_batch(conn, 8, batch_id, "year@example.edu", "year_admin") == "YEAR_SUBMITTED"
+    assert submit_promotion_batch(conn, 8, batch_id, "branch@example.edu", "branch_admin") == "SUBMITTED"
 
     # Submission is only a queue operation; no enrollment changes before approval.
     assert conn.execute(
@@ -187,6 +188,7 @@ def test_stale_source_enrollment_aborts_without_partial_promotion(promotion_db):
         "source_class_id": source_class, "target_session_id": target_session,
     })
     submit_promotion_batch(conn, 8, batch_id, "year@example.edu", "year_admin")
+    submit_promotion_batch(conn, 8, batch_id, "branch@example.edu", "branch_admin")
     conn.execute(
         "UPDATE student_enrollments SET status = 'LEFT' WHERE person_id = 2 AND academic_session_id = ?",
         (source_session,),
@@ -210,6 +212,7 @@ def test_existing_target_enrollment_is_never_overwritten(promotion_db):
         "source_class_id": source_class, "target_session_id": target_session,
     })
     submit_promotion_batch(conn, 8, batch_id, "year@example.edu", "year_admin")
+    submit_promotion_batch(conn, 8, batch_id, "branch@example.edu", "branch_admin")
 
     # Simulate a target-year enrollment created by another workflow after the
     # queue was submitted. The source enrollment deliberately remains active.

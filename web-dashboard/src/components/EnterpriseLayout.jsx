@@ -67,6 +67,7 @@ const facultyNavItems = [
 ];
 
 const branchAdminNavItems = [
+  { name: 'Year Administrators', path: '/branch-year-admins', icon: UserCog },
   { name: 'Class Setup', path: '/branch-classes', icon: Building2 },
   { name: 'Students', path: '/branch-students', icon: GraduationCap },
   { name: 'Practical Groups', path: '/branch-practicals', icon: Beaker },

@@ -11,6 +11,8 @@ const collegeAdminRoles = new Set(['super_admin', 'vendor_admin', 'admin', 'owne
 export default function PromotionQueue() {
   const { user } = useAuth();
   const collegeAdmin = collegeAdminRoles.has(user?.role);
+  const branchAdmin = user?.role === 'branch_admin';
+  const yearAdmin = user?.role === 'year_admin';
   const [options, setOptions] = useState({ sessions: [], programs: [], classes: [] });
   const [batches, setBatches] = useState([]);
   const [form, setForm] = useState({ source_class_id: '', target_session_id: '' });
@@ -93,15 +95,18 @@ export default function PromotionQueue() {
   };
 
   const submit = async batch => {
+    const destination = yearAdmin ? 'Branch Admin' : 'College Admin';
     if (!(await confirmDialog(
-      `${batch.items.filter(item => item.selected).length} selected students will be sent to the College Admin for review. Deselected students will remain in their current year.`,
+      `${batch.items.filter(item => item.selected).length} selected students will be sent to the ${destination} for review. Deselected students will remain in their current year.`,
       { title: 'Submit promotion queue?', confirmLabel: 'Submit' },
     ))) return;
     setBusy(true); setMessage('');
     try {
-      await saveDraft(batch);
-      await axios.post(`${API_URL}/academic/promotion-queue/${batch.id}/submit`);
-      setMessage('Promotion queue submitted for College Admin review. No enrollment has changed yet.');
+      if (batch.status === 'DRAFT') await saveDraft(batch);
+      const { data } = await axios.post(`${API_URL}/academic/promotion-queue/${batch.id}/submit`);
+      setMessage(data.status === 'YEAR_SUBMITTED'
+        ? 'Promotion queue submitted to the Branch Admin. No enrollment has changed yet.'
+        : 'Promotion queue submitted to the College Admin for final approval. No enrollment has changed yet.');
       await load();
     } catch (error) { setMessage(error.response?.data?.error || 'Unable to submit promotion queue.'); }
     finally { setBusy(false); }
@@ -132,7 +137,7 @@ export default function PromotionQueue() {
 
   const input = 'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800';
   const statusStyle = {
-    DRAFT: 'bg-amber-50 text-amber-700', SUBMITTED: 'bg-blue-50 text-blue-700',
+    DRAFT: 'bg-amber-50 text-amber-700', YEAR_SUBMITTED: 'bg-violet-50 text-violet-700', SUBMITTED: 'bg-blue-50 text-blue-700',
     APPLIED: 'bg-emerald-50 text-emerald-700', CANCELLED: 'bg-slate-100 text-slate-500',
     APPLYING: 'bg-violet-50 text-violet-700',
   };
@@ -140,7 +145,7 @@ export default function PromotionQueue() {
   return <div className="space-y-6">
     <div>
       <h1 className="text-2xl font-bold text-slate-800">Student Promotion Queue</h1>
-      <p className="mt-1 text-sm text-slate-500">Prepare the next-year roster without changing current enrollments. College Admin approval performs the final promotion.</p>
+      <p className="mt-1 text-sm text-slate-500">Year Admin prepares the roster, Branch Admin reviews and submits it, and College Admin performs the final promotion.</p>
     </div>
     {message && <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800">{message}</div>}
 
@@ -167,12 +172,13 @@ export default function PromotionQueue() {
     </form>
 
     <section className="space-y-3">
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-4">
         <div className="rounded-xl border bg-white p-4"><p className="text-xs font-medium text-slate-500">Draft queues</p><strong className="mt-1 block text-2xl text-amber-600">{queueCounts.DRAFT || 0}</strong></div>
-        <div className="rounded-xl border bg-white p-4"><p className="text-xs font-medium text-slate-500">Waiting for approval</p><strong className="mt-1 block text-2xl text-blue-600">{queueCounts.SUBMITTED || 0}</strong></div>
+        <div className="rounded-xl border bg-white p-4"><p className="text-xs font-medium text-slate-500">Waiting for Branch Admin</p><strong className="mt-1 block text-2xl text-violet-600">{queueCounts.YEAR_SUBMITTED || 0}</strong></div>
+        <div className="rounded-xl border bg-white p-4"><p className="text-xs font-medium text-slate-500">Waiting for College Admin</p><strong className="mt-1 block text-2xl text-blue-600">{queueCounts.SUBMITTED || 0}</strong></div>
         <div className="rounded-xl border bg-white p-4"><p className="text-xs font-medium text-slate-500">Applied</p><strong className="mt-1 block text-2xl text-emerald-600">{queueCounts.APPLIED || 0}</strong></div>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-bold text-slate-800">Promotion queues</h2><SearchableSelect aria-label="Filter promotion queues by status" className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="ALL">All statuses</option><option value="DRAFT">Draft</option><option value="SUBMITTED">Waiting for approval</option><option value="APPLIED">Applied</option><option value="CANCELLED">Cancelled / rejected</option></SearchableSelect></div>
+      <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-bold text-slate-800">Promotion queues</h2><SearchableSelect aria-label="Filter promotion queues by status" className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="ALL">All statuses</option><option value="DRAFT">Draft</option><option value="YEAR_SUBMITTED">Waiting for Branch Admin</option><option value="SUBMITTED">Waiting for College Admin</option><option value="APPLIED">Applied</option><option value="CANCELLED">Cancelled / rejected</option></SearchableSelect></div>
       {batches.length === 0 && <div className="rounded-xl border bg-white p-6 text-sm text-slate-500">No promotion queues have been created.</div>}
       {batches.length > 0 && visibleBatches.length === 0 && <div className="rounded-xl border bg-white p-6 text-sm text-slate-500">No queues match this status filter.</div>}
       {visibleBatches.map(batch => {
@@ -194,6 +200,8 @@ export default function PromotionQueue() {
             </div>)}</div>
             <div className="mt-4 flex flex-wrap gap-2">
               {editable && <><button type="button" disabled={busy} onClick={() => save(batch)} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 px-4 py-2 text-sm font-semibold text-indigo-700"><Save size={15}/>Save draft</button><button type="button" disabled={busy || selected === 0} onClick={() => submit(batch)} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"><Send size={15}/>Submit for approval</button><button type="button" disabled={busy} onClick={() => cancel(batch)} className="inline-flex items-center gap-2 rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-600"><XCircle size={15}/>Cancel queue</button></>}
+              {batch.status === 'YEAR_SUBMITTED' && branchAdmin && <><button type="button" disabled={busy} onClick={() => submit(batch)} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"><Send size={15}/>Submit to College Admin</button><button type="button" disabled={busy} onClick={() => cancel(batch)} className="rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-600">Reject queue</button></>}
+              {batch.status === 'YEAR_SUBMITTED' && !branchAdmin && <p className="text-sm font-medium text-violet-700">Waiting for Branch Admin review.</p>}
               {batch.status === 'SUBMITTED' && collegeAdmin && <><button disabled={busy} onClick={() => apply(batch)} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"><CheckCircle2 size={15}/>Approve and apply</button><button onClick={() => cancel(batch)} className="rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-600">Reject queue</button></>}
               {batch.status === 'SUBMITTED' && !collegeAdmin && <p className="text-sm font-medium text-blue-700">Waiting for College Admin approval.</p>}
             </div>

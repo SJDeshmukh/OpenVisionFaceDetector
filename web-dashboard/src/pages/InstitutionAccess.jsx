@@ -7,13 +7,14 @@ import Classes from './Classes';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 const adminRoles = new Set(['super_admin', 'vendor_admin', 'admin', 'owner']);
-const emptyScope = { academic_session_id: '', year_of_study: '' };
+const emptyScope = { academic_session_id: '', program_id: '', year_of_study: '' };
 const emptyBranchScope = { academic_session_id: '', program_id: '' };
 
 export default function InstitutionAccess({ section = 'overview' }) {
   const { user } = useAuth();
   const isInstitutionAdmin = adminRoles.has(user?.role);
   const isYearAdmin = user?.role === 'year_admin';
+  const isBranchAdmin = user?.role === 'branch_admin';
   const activeSection = isYearAdmin ? 'overview' : section;
   const [data, setData] = useState({ scopes: [], branch_scopes: [], classes: [], faculty: [], assignments: [], timetable: [], institution_holidays: [] });
   const [config, setConfig] = useState({ sessions: [], programs: [] });
@@ -28,7 +29,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
 
   const load = async () => {
     const requests = [axios.get(`${API_URL}/academic/access`)];
-    if (isInstitutionAdmin) requests.push(axios.get(`${API_URL}/academic/config`));
+    if (isInstitutionAdmin || isBranchAdmin) requests.push(axios.get(`${API_URL}/academic/config`));
     const [access, academic] = await Promise.all(requests);
     setData({
       scopes: access.data?.scopes || [], branch_scopes: access.data?.branch_scopes || [], classes: access.data?.classes || [],
@@ -68,7 +69,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
     try {
       const scopes = yearAdmin.scopes.map(scope => ({
           academic_session_id: Number(scope.academic_session_id),
-          program_id: null,
+          program_id: Number(scope.program_id),
           year_of_study: Number(scope.year_of_study),
       }));
       if (editingUsername) {
@@ -151,6 +152,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
       username, password: '',
       scopes: scopes.map(scope => ({
         academic_session_id: String(scope.academic_session_id),
+        program_id: String(scope.program_id),
         year_of_study: String(scope.year_of_study),
       })),
     });
@@ -163,7 +165,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
     overview: {
       title: isYearAdmin ? 'Year Administration' : 'Institution Overview',
       description: isYearAdmin
-        ? 'Monitor your assigned year across every branch and prepare promotion queues.'
+        ? 'Monitor your assigned year inside its branch and prepare promotion queues for Branch Admin review.'
         : 'Monitor the institution structure and delegated academic administration.',
     },
     structure: {
@@ -172,7 +174,9 @@ export default function InstitutionAccess({ section = 'overview' }) {
     },
     admins: {
       title: 'Administrator Access',
-      description: 'Create Year Administrators and Branch Administrators, then control their assigned scope.',
+      description: isBranchAdmin
+        ? 'Create Year Administrators only for the academic years inside your assigned branch.'
+        : 'Create Branch Administrators and assign the branches they manage.',
     },
     holidays: {
       title: 'College Holidays',
@@ -227,9 +231,10 @@ export default function InstitutionAccess({ section = 'overview' }) {
 
       <section className={card}>
         <h2 className="font-bold text-slate-800">Responsibility boundaries</h2>
-        <div className="mt-4 grid gap-3 md:grid-cols-2">
-          <div className="rounded-lg border border-indigo-100 bg-indigo-50 p-4"><strong className="text-sm text-indigo-900">College Admin</strong><p className="mt-1 text-xs leading-5 text-indigo-800">Academic structure, administrator access, college-wide holidays, monitoring and final promotion approval.</p></div>
-          <div className="rounded-lg border border-violet-100 bg-violet-50 p-4"><strong className="text-sm text-violet-900">Branch Admin</strong><p className="mt-1 text-xs leading-5 text-violet-800">Subjects, faculty registration and mapping, branch exams, academic calendar and year-wise timetables.</p></div>
+        <div className="mt-4 grid gap-3 md:grid-cols-3">
+          <div className="rounded-lg border border-indigo-100 bg-indigo-50 p-4"><strong className="text-sm text-indigo-900">College Admin</strong><p className="mt-1 text-xs leading-5 text-indigo-800">Creates Branch Admins, monitors the institution and performs final promotion approval.</p></div>
+          <div className="rounded-lg border border-violet-100 bg-violet-50 p-4"><strong className="text-sm text-violet-900">Branch Admin</strong><p className="mt-1 text-xs leading-5 text-violet-800">Creates Year Admins for the assigned branch and reviews year-level submissions before sending them to College Admin.</p></div>
+          <div className="rounded-lg border border-sky-100 bg-sky-50 p-4"><strong className="text-sm text-sky-900">Year Admin</strong><p className="mt-1 text-xs leading-5 text-sky-800">Works only within the assigned branch and year, then submits year-level data to Branch Admin.</p></div>
         </div>
       </section>
     </>}
@@ -244,12 +249,12 @@ export default function InstitutionAccess({ section = 'overview' }) {
 
     {isYearAdmin && <section className={card}>
       <div className="mb-3 flex items-center gap-2"><GraduationCap size={20} className="text-indigo-600"/><h2 className="font-bold text-slate-800">Assigned years and branches</h2></div>
-      <div className="flex flex-wrap gap-2">{data.scopes.map(scope => <span key={scope.id} className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">{scope.session_code} · All branches · Year {scope.year_of_study}</span>)}</div>
+      <div className="flex flex-wrap gap-2">{data.scopes.map(scope => <span key={scope.id} className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">{scope.session_code} · {scope.program_code} · Year {scope.year_of_study}</span>)}</div>
       <div className="mt-4 grid gap-3 sm:grid-cols-3"><div className="rounded-lg bg-slate-50 p-3"><strong className="text-xl text-slate-800">{data.classes.length}</strong><p className="text-xs text-slate-500">Classes in scope</p></div><div className="rounded-lg bg-slate-50 p-3"><strong className="text-xl text-slate-800">{data.assignments.length}</strong><p className="text-xs text-slate-500">Faculty assignments</p></div><div className="rounded-lg bg-slate-50 p-3"><strong className="text-xl text-slate-800">{data.timetable?.length || 0}</strong><p className="text-xs text-slate-500">Timetable periods</p></div></div>
     </section>}
 
-    {isInstitutionAdmin && activeSection === 'admins' && <div className="grid gap-5 xl:grid-cols-2">
-      <form onSubmit={saveYearAdmin} className={card}>
+    {(isInstitutionAdmin || isBranchAdmin) && activeSection === 'admins' && <div className="grid gap-5">
+      {isBranchAdmin && <form onSubmit={saveYearAdmin} className={card}>
         <div className="mb-4 flex items-center gap-2"><ShieldCheck className="text-indigo-600" size={20}/><h2 className="font-bold text-slate-800">{editingUsername ? 'Edit Year Admin' : 'Create Year Admin'}</h2></div>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-medium text-slate-600">Login email<input required type="email" className={input} value={yearAdmin.username} onChange={e => setYearAdmin(v => ({ ...v, username: e.target.value }))}/>{editingUsername && <span className="mt-1 block text-[11px] font-normal text-slate-500">Changing this email signs the administrator out of existing sessions.</span>}</label>
@@ -257,19 +262,21 @@ export default function InstitutionAccess({ section = 'overview' }) {
         </div>
         <div className="mt-4 space-y-3">
           {yearAdmin.scopes.map((scope, index) => {
-            const maximumYears = Math.max(1, ...config.programs.filter(p => p.is_active).map(p => Number(p.duration_years || 1)));
+            const selectedProgram = config.programs.find(program => String(program.id) === String(scope.program_id));
+            const maximumYears = Number(selectedProgram?.duration_years || 1);
             const years = Array.from({ length: maximumYears }, (_, i) => i + 1);
-            return <div key={index} className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-[1fr_120px_auto]">
-              <SearchableSelect required className={input} value={scope.academic_session_id} onChange={e => setScope(index, 'academic_session_id', e.target.value)}><option value="">Session</option>{config.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</SearchableSelect>
+            return <div key={index} className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-[1fr_1fr_120px_auto]">
+              <SearchableSelect required className={input} value={scope.academic_session_id} onChange={e => setScope(index, 'academic_session_id', e.target.value)}><option value="">Academic session</option>{config.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</SearchableSelect>
+              <SearchableSelect required className={input} value={scope.program_id} onChange={e => setScope(index, 'program_id', e.target.value)}><option value="">Branch / program</option>{config.programs.filter(p => p.is_active).map(p => <option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</SearchableSelect>
               <SearchableSelect required className={input} value={scope.year_of_study} onChange={e => setScope(index, 'year_of_study', e.target.value)}><option value="">Year</option>{years.map(y => <option key={y} value={y}>Year {y}</option>)}</SearchableSelect>
               {yearAdmin.scopes.length > 1 && <button type="button" aria-label="Remove scope" onClick={() => setYearAdmin(v => ({ ...v, scopes: v.scopes.filter((_, i) => i !== index) }))} className="mt-1 text-red-500"><Trash2 size={18}/></button>}
             </div>;
           })}
         </div>
         <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => setYearAdmin(v => ({ ...v, scopes: [...v.scopes, { ...emptyScope }] }))} className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm"><Plus size={15}/>Add scope</button><button disabled={busy} className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{editingUsername ? 'Save administrator' : 'Create Year Admin'}</button>{editingUsername && <button type="button" onClick={() => { setEditingUsername(''); setYearAdmin({ username: '', password: '', scopes: [{ ...emptyScope }] }); }} className="rounded-lg border px-4 py-2 text-sm">Cancel</button>}</div>
-      </form>
+      </form>}
 
-      <form onSubmit={saveBranchAdmin} className={card}>
+      {isInstitutionAdmin && <form onSubmit={saveBranchAdmin} className={card}>
         <div className="mb-4 flex items-center gap-2"><ShieldCheck className="text-violet-600" size={20}/><h2 className="font-bold text-slate-800">{editingBranchUsername ? 'Edit Branch Admin' : 'Create Branch Admin'}</h2></div>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-medium text-slate-600">Login email<input required type="email" className={input} value={branchAdmin.username} onChange={e => setBranchAdmin(v => ({ ...v, username: e.target.value }))}/>{editingBranchUsername && <span className="mt-1 block text-[11px] font-normal text-slate-500">Changing this email signs the administrator out of existing sessions.</span>}</label>
@@ -281,11 +288,11 @@ export default function InstitutionAccess({ section = 'overview' }) {
           {branchAdmin.scopes.length > 1 && <button type="button" onClick={() => setBranchAdmin(v => ({ ...v, scopes: v.scopes.filter((_, i) => i !== index) }))} className="mt-1 text-red-500"><Trash2 size={18}/></button>}
         </div>)}</div>
         <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => setBranchAdmin(v => ({ ...v, scopes: [...v.scopes, { ...emptyBranchScope }] }))} className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm"><Plus size={15}/>Add branch</button><button disabled={busy} className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white">{editingBranchUsername ? 'Save administrator' : 'Create Branch Admin'}</button>{editingBranchUsername && <button type="button" onClick={() => { setEditingBranchUsername(''); setBranchAdmin({ username: '', password: '', scopes: [{ ...emptyBranchScope }] }); }} className="rounded-lg border px-4 py-2 text-sm">Cancel</button>}</div>
-      </form>
+      </form>}
 
     </div>}
 
-    {isInstitutionAdmin && activeSection === 'admins' && <section className={card}>
+    {isBranchAdmin && activeSection === 'admins' && <section className={card}>
       <div className="mb-3 flex items-center gap-2"><GraduationCap size={20} className="text-indigo-600"/><h2 className="font-bold text-slate-800">Year Admin scopes</h2></div>
       {yearAdmins.length === 0 ? <p className="text-sm text-slate-500">No Year Admins configured yet.</p> : <div className="grid gap-3 md:grid-cols-2">{yearAdmins.map(([username, scopes]) => <div key={username} className="rounded-lg border p-3"><div className="flex justify-between gap-3"><strong className="text-sm text-slate-800">{username}</strong><div className="flex items-center gap-3"><button onClick={() => editYearAdmin(username, scopes)} className="text-xs font-semibold text-indigo-600">Edit email &amp; scopes</button><button onClick={() => removeYearAdmin(username)} className="text-red-500"><Trash2 size={16}/></button></div></div><div className="mt-2 flex flex-wrap gap-1">{scopes.map(s => <span key={s.id} className="rounded-full bg-indigo-50 px-2 py-1 text-xs text-indigo-700">{s.session_code} · {s.program_code || 'All programs'} · Year {s.year_of_study}</span>)}</div></div>)}</div>}
     </section>}

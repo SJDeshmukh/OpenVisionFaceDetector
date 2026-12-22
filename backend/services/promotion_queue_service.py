@@ -15,7 +15,7 @@ from services.academic_lifecycle_service import AcademicLifecycleError, enroll_s
 
 PROMOTION_ROLES = {"super_admin", "vendor_admin", "admin", "owner", "year_admin", "branch_admin"}
 COLLEGE_ADMIN_ROLES = {"super_admin", "vendor_admin", "admin", "owner"}
-OPEN_STATUSES = {"DRAFT", "SUBMITTED", "APPLYING"}
+OPEN_STATUSES = {"DRAFT", "YEAR_SUBMITTED", "SUBMITTED", "APPLYING"}
 
 
 def _is_pg(conn):
@@ -125,7 +125,7 @@ def promotion_options(conn, vendor_id, username, role):
                       p.code AS program_code, p.name AS program_name
                FROM classes c JOIN academic_admin_scopes aas
                  ON aas.vendor_id = c.vendor_id AND aas.academic_session_id = c.academic_session_id
-                AND aas.year_of_study = c.year_of_study AND (aas.program_id IS NULL OR aas.program_id = c.program_id)
+                AND aas.year_of_study = c.year_of_study AND aas.program_id = c.program_id
                JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
                JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
                WHERE c.vendor_id = ? AND LOWER(aas.username) = LOWER(?) AND aas.is_active = 1
@@ -180,7 +180,7 @@ def promotion_options(conn, vendor_id, username, role):
         student_counts = {int(row[0]): int(row[1]) for row in (cursor.fetchall() or [])}
         cursor.execute(
             f"""SELECT source_class_id, COUNT(*) FROM academic_promotion_batches
-                WHERE vendor_id = ? AND status IN ('DRAFT', 'SUBMITTED', 'APPLYING')
+                WHERE vendor_id = ? AND status IN ('DRAFT', 'YEAR_SUBMITTED', 'SUBMITTED', 'APPLYING')
                   AND source_class_id IN ({marks}) GROUP BY source_class_id""",
             (vendor_id, *class_ids),
         )
@@ -273,7 +273,7 @@ def _batch_access_clause(role):
             " AND EXISTS (SELECT 1 FROM academic_admin_scopes aas WHERE aas.vendor_id = b.vendor_id "
             "AND LOWER(aas.username) = LOWER(?) AND aas.academic_session_id = b.source_session_id "
             "AND aas.year_of_study = b.source_year_of_study "
-            "AND (aas.program_id IS NULL OR aas.program_id = b.program_id) AND aas.is_active = 1)",
+            "AND aas.program_id = b.program_id AND aas.is_active = 1)",
             None,
         )
     if role == "branch_admin":
@@ -389,32 +389,51 @@ def update_promotion_selection(conn, vendor_id, batch_id, username, role, payloa
 
 def submit_promotion_batch(conn, vendor_id, batch_id, username, role):
     batch = _load_batch_for_actor(conn, vendor_id, batch_id, username, role)
-    if batch["status"] != "DRAFT":
-        raise AcademicLifecycleError("Only a draft promotion queue can be submitted", "PROMOTION_LOCKED", 409)
-    if not any(bool(item["selected"]) for item in batch["items"]):
+    current_status = batch["status"]
+    if current_status == "DRAFT" and role == "year_admin":
+        next_status = "YEAR_SUBMITTED"
+    elif current_status == "DRAFT" and (role == "branch_admin" or role in COLLEGE_ADMIN_ROLES):
+        next_status = "SUBMITTED"
+    elif current_status == "YEAR_SUBMITTED" and role == "branch_admin":
+        next_status = "SUBMITTED"
+    else:
+        raise AcademicLifecycleError("This promotion queue cannot be submitted at its current approval stage", "PROMOTION_LOCKED", 409)
+    if current_status == "DRAFT" and not any(bool(item["selected"]) for item in batch["items"]):
         raise AcademicLifecycleError("Select at least one student before submitting")
     cursor = conn.cursor()
-    cursor.execute(
-        """UPDATE academic_promotion_batches SET status = 'SUBMITTED', submitted_by = ?,
-                  submitted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-           WHERE id = ? AND vendor_id = ? AND status = 'DRAFT'""",
-        (username, batch_id, vendor_id),
-    )
+    if next_status == "YEAR_SUBMITTED":
+        cursor.execute(
+            """UPDATE academic_promotion_batches SET status = 'YEAR_SUBMITTED', submitted_by = ?,
+                      submitted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND vendor_id = ? AND status = 'DRAFT'""",
+            (username, batch_id, vendor_id),
+        )
+    else:
+        cursor.execute(
+            """UPDATE academic_promotion_batches SET status = 'SUBMITTED',
+                      submitted_by = COALESCE(submitted_by, ?), reviewed_by = ?,
+                      submitted_at = COALESCE(submitted_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND vendor_id = ? AND status = ?""",
+            (username, username, batch_id, vendor_id, current_status),
+        )
     if cursor.rowcount != 1:
         raise AcademicLifecycleError("Promotion queue changed; reload and try again", "PROMOTION_CONFLICT", 409)
     conn.commit()
+    return next_status
 
 
 def cancel_promotion_batch(conn, vendor_id, batch_id, username, role):
     batch = _load_batch_for_actor(conn, vendor_id, batch_id, username, role)
-    if batch["status"] not in {"DRAFT", "SUBMITTED"}:
+    if batch["status"] not in {"DRAFT", "YEAR_SUBMITTED", "SUBMITTED"}:
         raise AcademicLifecycleError("This promotion queue can no longer be cancelled", "PROMOTION_LOCKED", 409)
     if batch["status"] == "SUBMITTED" and role not in COLLEGE_ADMIN_ROLES:
         raise AcademicLifecycleError("Only the College Admin can cancel a submitted queue", "FORBIDDEN", 403)
+    if batch["status"] == "YEAR_SUBMITTED" and role != "branch_admin":
+        raise AcademicLifecycleError("Only the Branch Admin can reject a queue submitted by a Year Admin", "FORBIDDEN", 403)
     cursor = conn.cursor()
     cursor.execute(
         """UPDATE academic_promotion_batches SET status = 'CANCELLED', cancelled_at = CURRENT_TIMESTAMP,
-                  updated_at = CURRENT_TIMESTAMP WHERE id = ? AND vendor_id = ? AND status IN ('DRAFT', 'SUBMITTED')""",
+                  updated_at = CURRENT_TIMESTAMP WHERE id = ? AND vendor_id = ? AND status IN ('DRAFT', 'YEAR_SUBMITTED', 'SUBMITTED')""",
         (batch_id, vendor_id),
     )
     if cursor.rowcount != 1:
@@ -426,9 +445,9 @@ def cancel_promotion_batch(conn, vendor_id, batch_id, username, role):
 def apply_promotion_batch(conn, vendor_id, batch_id, reviewer):
     cursor = conn.cursor()
     cursor.execute(
-        """UPDATE academic_promotion_batches SET status = 'APPLYING', reviewed_by = ?,
+        """UPDATE academic_promotion_batches SET status = 'APPLYING',
                   updated_at = CURRENT_TIMESTAMP WHERE id = ? AND vendor_id = ? AND status = 'SUBMITTED'""",
-        (reviewer, batch_id, vendor_id),
+        (batch_id, vendor_id),
     )
     if cursor.rowcount != 1:
         raise AcademicLifecycleError("Only a submitted queue can be applied, or it is already processing", "PROMOTION_CONFLICT", 409)

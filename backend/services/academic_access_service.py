@@ -942,7 +942,36 @@ def _scope_values(conn, vendor_id, payload):
     return session_id, program_id, year
 
 
-def replace_year_admin_scopes(conn, vendor_id, username, scopes, actor):
+def _branch_admin_scope_contains(conn, vendor_id, username, session_id, program_id):
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT 1 FROM academic_branch_admin_scopes
+           WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
+             AND academic_session_id = ? AND program_id = ? AND is_active = 1
+           LIMIT 1""",
+        (vendor_id, username, session_id, program_id),
+    )
+    return bool(cursor.fetchone())
+
+
+def branch_admin_can_manage_year_admin(conn, vendor_id, branch_username, year_username):
+    """A Branch Admin may manage only Year Admins wholly contained in their branch scopes."""
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT academic_session_id, program_id FROM academic_admin_scopes
+           WHERE vendor_id = ? AND LOWER(username) = LOWER(?) AND is_active = 1""",
+        (vendor_id, year_username),
+    )
+    scopes = cursor.fetchall() or []
+    return bool(scopes) and all(
+        scope[1] is not None and _branch_admin_scope_contains(
+            conn, vendor_id, branch_username, int(scope[0]), int(scope[1])
+        )
+        for scope in scopes
+    )
+
+
+def replace_year_admin_scopes(conn, vendor_id, username, scopes, actor, actor_role=None):
     if not isinstance(scopes, list) or not scopes:
         raise AcademicLifecycleError("At least one academic scope is required")
     normalized = []
@@ -950,13 +979,18 @@ def replace_year_admin_scopes(conn, vendor_id, username, scopes, actor):
     for scope in scopes:
         if not isinstance(scope, dict):
             raise AcademicLifecycleError("Each academic scope must be an object")
-        session_id, _program_id, year = _scope_values(conn, vendor_id, {**scope, "program_id": None})
-        cursor = conn.cursor()
-        cursor.execute("SELECT COALESCE(MAX(duration_years), 0) FROM academic_programs WHERE vendor_id = ? AND is_active = 1", (vendor_id,))
-        maximum_year = int(cursor.fetchone()[0] or 0)
-        if maximum_year < 1 or year > maximum_year:
-            raise AcademicLifecycleError(f"Year of study must be between 1 and {maximum_year or 1}")
-        values = (session_id, None, year)
+        session_id, program_id, year = _scope_values(conn, vendor_id, scope)
+        if program_id is None:
+            raise AcademicLifecycleError("Session, branch/program and year are required")
+        if str(actor_role or "").lower() == "branch_admin" and not _branch_admin_scope_contains(
+            conn, vendor_id, actor, session_id, program_id
+        ):
+            raise AcademicLifecycleError(
+                "Year Admin scope must belong to one of your assigned branches",
+                "FORBIDDEN",
+                403,
+            )
+        values = (session_id, program_id, year)
         if values not in seen:
             normalized.append(values)
             seen.add(values)
@@ -1091,7 +1125,7 @@ def class_in_year_admin_scope(conn, vendor_id, username, class_id):
            JOIN academic_admin_scopes s
              ON s.vendor_id = c.vendor_id AND s.academic_session_id = c.academic_session_id
             AND s.year_of_study = c.year_of_study
-            AND (s.program_id IS NULL OR s.program_id = c.program_id)
+            AND s.program_id = c.program_id
            WHERE c.id = ? AND c.vendor_id = ? AND LOWER(s.username) = LOWER(?)
              AND s.is_active = 1 LIMIT 1""",
         (class_id, vendor_id, username),
@@ -1341,6 +1375,23 @@ def list_academic_access(conn, vendor_id, username, role):
                ORDER BY ses.start_date DESC, s.year_of_study, p.code""",
             (vendor_id, username),
         )
+    elif role == "branch_admin":
+        cursor.execute(
+            """SELECT DISTINCT s.id, s.username, s.academic_session_id, s.program_id,
+                      s.year_of_study, s.is_active, ses.code AS session_code,
+                      p.code AS program_code, p.name AS program_name
+               FROM academic_admin_scopes s
+               JOIN academic_branch_admin_scopes bas
+                 ON bas.vendor_id = s.vendor_id
+                AND bas.academic_session_id = s.academic_session_id
+                AND bas.program_id = s.program_id
+                AND LOWER(bas.username) = LOWER(?) AND bas.is_active = 1
+               JOIN academic_sessions ses ON ses.id = s.academic_session_id AND ses.vendor_id = s.vendor_id
+               JOIN academic_programs p ON p.id = s.program_id AND p.vendor_id = s.vendor_id
+               WHERE s.vendor_id = ? AND s.is_active = 1
+               ORDER BY s.username, ses.start_date DESC, s.year_of_study, p.code""",
+            (username, vendor_id),
+        )
     elif role in INSTITUTION_ADMIN_ROLES:
         cursor.execute(
             """SELECT s.id, s.username, s.academic_session_id, s.program_id,
@@ -1353,7 +1404,7 @@ def list_academic_access(conn, vendor_id, username, role):
             (vendor_id,),
         )
     scope_cols = ["id", "username", "academic_session_id", "program_id", "year_of_study", "is_active", "session_code", "program_code", "program_name"]
-    scopes = [] if role == "branch_admin" else [_dict(row, scope_cols) for row in (cursor.fetchall() or [])]
+    scopes = [_dict(row, scope_cols) for row in (cursor.fetchall() or [])]
 
     if role == "branch_admin":
         cursor.execute(
@@ -1389,7 +1440,7 @@ def list_academic_access(conn, vendor_id, username, role):
                FROM classes c JOIN academic_admin_scopes s
                  ON s.vendor_id = c.vendor_id AND s.academic_session_id = c.academic_session_id
                 AND s.year_of_study = c.year_of_study
-                AND (s.program_id IS NULL OR s.program_id = c.program_id)
+                AND s.program_id = c.program_id
                LEFT JOIN academic_sessions ses ON ses.id = c.academic_session_id
                LEFT JOIN academic_programs p ON p.id = c.program_id
                WHERE c.vendor_id = ? AND LOWER(s.username) = LOWER(?) AND s.is_active = 1

@@ -243,6 +243,7 @@ function App() {
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['branch_admin']} />}>
                 <Route path="/branch-workspace" element={<Navigate to="/branch-classes" replace />} />
+                <Route path="/branch-year-admins" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="admins" /></FeatureRoute>} />
                 <Route path="/branch-classes" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><Classes branchSetup /></FeatureRoute>} />
                 <Route path="/branch-students" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchStudents /></FeatureRoute>} />
                 <Route path="/branch-practicals" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><PracticalGroups /></FeatureRoute>} />

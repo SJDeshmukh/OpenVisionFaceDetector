@@ -38,6 +38,7 @@ from services.academic_access_service import (
     rename_academic_admin,
     replace_branch_admin_scopes,
     replace_year_admin_scopes,
+    branch_admin_can_manage_year_admin,
     branch_admin_can_access_student,
     class_in_branch_admin_scope,
     save_timetable_entry,
@@ -224,7 +225,7 @@ def academic_access_list():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_year_admin_create():
-    role_error = _institution_admin_error()
+    role_error = _branch_admin_error()
     if role_error:
         return role_error
     data = request.get_json(silent=True) or {}
@@ -250,7 +251,7 @@ def academic_year_admin_create():
                VALUES (?, ?, NULL, 'year_admin', ?, 0, 1)""",
             (username, hash_password(password), g.vendor_id),
         )
-        replace_year_admin_scopes(conn, g.vendor_id, username, data.get("scopes"), g.username)
+        replace_year_admin_scopes(conn, g.vendor_id, username, data.get("scopes"), g.username, g.user_role)
         conn.commit()
         log_audit("year_admin_created", {"username": username, "scope_count": len(data.get("scopes") or [])}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True, "username": username}), 201
@@ -265,7 +266,7 @@ def academic_year_admin_create():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_year_admin_scope_update(username):
-    role_error = _institution_admin_error()
+    role_error = _branch_admin_error()
     if role_error:
         return role_error
     conn = get_db_connection()
@@ -276,8 +277,10 @@ def academic_year_admin_scope_update(username):
         if not is_valid_login_email(new_username):
             return jsonify({"error": "A valid Year Admin email is required"}), 400
         ensure_academic_access_tables(conn)
+        if not branch_admin_can_manage_year_admin(conn, g.vendor_id, g.username, normalized):
+            return jsonify({"error": "Year Admin is outside your assigned branch", "code": "FORBIDDEN"}), 403
         new_username = rename_academic_admin(conn, g.vendor_id, normalized, new_username, "year_admin")
-        replace_year_admin_scopes(conn, g.vendor_id, new_username, data.get("scopes"), g.username)
+        replace_year_admin_scopes(conn, g.vendor_id, new_username, data.get("scopes"), g.username, g.user_role)
         conn.commit()
         log_audit("year_admin_updated", {"previous_username": normalized, "username": new_username}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True, "username": new_username})
@@ -292,24 +295,16 @@ def academic_year_admin_scope_update(username):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_year_admin_delete(username):
-    role_error = _institution_admin_error()
+    role_error = _branch_admin_error()
     if role_error:
         return role_error
     conn = get_db_connection()
     try:
         ensure_academic_access_tables(conn)
         normalized = normalize_login_email(username)
+        if not branch_admin_can_manage_year_admin(conn, g.vendor_id, g.username, normalized):
+            return jsonify({"error": "Year Admin is outside your assigned branch", "code": "FORBIDDEN"}), 403
         cursor = conn.cursor()
-        cursor.execute(
-            "SELECT id, class_id, academic_session_id FROM student_enrollments "
-            "WHERE vendor_id = ? AND person_id = ? AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1",
-            (g.vendor_id, person_id),
-        )
-        current = cursor.fetchone()
-        if not current:
-            raise AcademicLifecycleError("The student has no active enrollment to transfer", "ACTIVE_ENROLLMENT_NOT_FOUND", 409)
-        if int(current[1]) == class_id:
-            raise AcademicLifecycleError("Select a different target class", "TRANSFER_TARGET_UNCHANGED", 409)
         cursor.execute(
             "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) = 'year_admin'",
             (normalized, g.vendor_id),
@@ -767,9 +762,9 @@ def academic_promotion_queue_submit(batch_id):
     conn = get_db_connection()
     try:
         ensure_promotion_queue_tables(conn)
-        submit_promotion_batch(conn, g.vendor_id, batch_id, g.username, g.user_role)
-        log_audit("promotion_queue_submitted", {"batch_id": batch_id}, target_vendor_id=g.vendor_id)
-        return jsonify({"success": True})
+        status = submit_promotion_batch(conn, g.vendor_id, batch_id, g.username, g.user_role)
+        log_audit("promotion_queue_submitted", {"batch_id": batch_id, "status": status}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "status": status})
     except Exception as exc:
         conn.rollback()
         return _error(exc)
@@ -1109,6 +1104,16 @@ def transfer_student_enrollment():
                 return jsonify({"error": "The target class is outside your assigned branch", "code": "FORBIDDEN"}), 403
 
         cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, class_id, academic_session_id FROM student_enrollments "
+            "WHERE vendor_id = ? AND person_id = ? AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1",
+            (g.vendor_id, person_id),
+        )
+        current = cursor.fetchone()
+        if not current:
+            raise AcademicLifecycleError("The student has no active enrollment to transfer", "ACTIVE_ENROLLMENT_NOT_FOUND", 409)
+        if current[1] is not None and int(current[1]) == class_id:
+            raise AcademicLifecycleError("Select a different target class", "TRANSFER_TARGET_UNCHANGED", 409)
         cursor.execute(
             "SELECT c.academic_session_id, c.program_id, c.year_of_study, c.semester, c.division "
             "FROM classes c WHERE c.id = ? AND c.vendor_id = ? AND COALESCE(c.status, 'ACTIVE') = 'ACTIVE'",
