@@ -35,6 +35,7 @@ from services.academic_access_service import (
     list_resolved_academic_schedule,
     remove_faculty_assignment,
     remove_faculty_scope_assignment,
+    rename_academic_admin,
     replace_branch_admin_scopes,
     replace_year_admin_scopes,
     save_timetable_entry,
@@ -268,11 +269,16 @@ def academic_year_admin_scope_update(username):
     conn = get_db_connection()
     try:
         normalized = normalize_login_email(username)
+        data = request.get_json(silent=True) or {}
+        new_username = normalize_login_email(data.get("username") or normalized)
+        if not is_valid_login_email(new_username):
+            return jsonify({"error": "A valid Year Admin email is required"}), 400
         ensure_academic_access_tables(conn)
-        replace_year_admin_scopes(conn, g.vendor_id, normalized, (request.get_json(silent=True) or {}).get("scopes"), g.username)
+        new_username = rename_academic_admin(conn, g.vendor_id, normalized, new_username, "year_admin")
+        replace_year_admin_scopes(conn, g.vendor_id, new_username, data.get("scopes"), g.username)
         conn.commit()
-        log_audit("year_admin_scopes_updated", {"username": normalized}, target_vendor_id=g.vendor_id)
-        return jsonify({"success": True})
+        log_audit("year_admin_updated", {"previous_username": normalized, "username": new_username}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "username": new_username})
     except Exception as exc:
         conn.rollback()
         return _error(exc)
@@ -362,11 +368,16 @@ def academic_branch_admin_scope_update(username):
     conn = get_db_connection()
     try:
         normalized = normalize_login_email(username)
+        data = request.get_json(silent=True) or {}
+        new_username = normalize_login_email(data.get("username") or normalized)
+        if not is_valid_login_email(new_username):
+            return jsonify({"error": "A valid Branch Admin email is required"}), 400
         ensure_academic_access_tables(conn)
-        replace_branch_admin_scopes(conn, g.vendor_id, normalized, (request.get_json(silent=True) or {}).get("scopes"), g.username)
+        new_username = rename_academic_admin(conn, g.vendor_id, normalized, new_username, "branch_admin")
+        replace_branch_admin_scopes(conn, g.vendor_id, new_username, data.get("scopes"), g.username)
         conn.commit()
-        log_audit("branch_admin_scopes_updated", {"username": normalized}, target_vendor_id=g.vendor_id)
-        return jsonify({"success": True})
+        log_audit("branch_admin_updated", {"previous_username": normalized, "username": new_username}, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "username": new_username})
     except Exception as exc:
         conn.rollback()
         return _error(exc)

@@ -949,6 +949,62 @@ def replace_branch_admin_scopes(conn, vendor_id, username, scopes, actor):
     return normalized
 
 
+def rename_academic_admin(conn, vendor_id, current_username, new_username, expected_role):
+    """Rename a scoped administrator while preserving their academic scopes."""
+    role = str(expected_role or "").strip().lower()
+    if role not in {"year_admin", "branch_admin"}:
+        raise AcademicLifecycleError("Unsupported academic administrator role")
+    current = str(current_username or "").strip().lower()
+    replacement = str(new_username or "").strip().lower()
+    if not current or not replacement:
+        raise AcademicLifecycleError("Current and new login emails are required")
+    if current == replacement:
+        return replacement
+
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT password, password_plain, person_id, has_set_password, force_password_change
+             FROM system_users
+            WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) = ?""",
+        (current, vendor_id, role),
+    )
+    account = cursor.fetchone()
+    if not account:
+        label = "Year Admin" if role == "year_admin" else "Branch Admin"
+        raise AcademicLifecycleError(f"{label} account not found", "ADMIN_NOT_FOUND", 404)
+    cursor.execute("SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?)", (replacement,))
+    if cursor.fetchone():
+        raise AcademicLifecycleError("Email address is already registered", "EMAIL_ALREADY_REGISTERED", 409)
+
+    # Older deployments do not have ON UPDATE CASCADE on academic scope keys.
+    # Create the replacement identity first, move its references, then remove the old identity.
+    cursor.execute(
+        """INSERT INTO system_users
+           (username, password, password_plain, role, vendor_id, person_id,
+            has_set_password, force_password_change)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (replacement, account[0], account[1], role, vendor_id, account[2], account[3], account[4]),
+    )
+    scope_table = "academic_admin_scopes" if role == "year_admin" else "academic_branch_admin_scopes"
+    cursor.execute(
+        f"UPDATE {scope_table} SET username = ?, updated_at = CURRENT_TIMESTAMP "
+        "WHERE vendor_id = ? AND LOWER(username) = LOWER(?)",
+        (replacement, vendor_id, current),
+    )
+    cursor.execute(
+        "UPDATE external_auth_identities SET username = ?, email = ? "
+        "WHERE vendor_id = ? AND LOWER(username) = LOWER(?)",
+        (replacement, replacement, vendor_id, current),
+    )
+    cursor.execute("DELETE FROM active_sessions WHERE vendor_id = ? AND LOWER(username) = LOWER(?)", (vendor_id, current))
+    cursor.execute("DELETE FROM login_email_challenges WHERE vendor_id = ? AND LOWER(username) = LOWER(?)", (vendor_id, current))
+    cursor.execute(
+        "DELETE FROM system_users WHERE vendor_id = ? AND LOWER(username) = LOWER(?) AND LOWER(role) = ?",
+        (vendor_id, current, role),
+    )
+    return replacement
+
+
 def class_in_year_admin_scope(conn, vendor_id, username, class_id):
     cursor = conn.cursor()
     cursor.execute(

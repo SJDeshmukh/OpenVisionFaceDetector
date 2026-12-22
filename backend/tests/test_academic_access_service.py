@@ -25,6 +25,7 @@ from services.academic_access_service import (
     list_academic_access,
     list_resolved_academic_schedule,
     remove_faculty_assignment,
+    rename_academic_admin,
     replace_branch_admin_scopes,
     replace_year_admin_scopes,
     save_timetable_entry,
@@ -43,9 +44,18 @@ def access_db():
     conn.executescript(
         """
         CREATE TABLE system_users (
-            username TEXT PRIMARY KEY, password TEXT, role TEXT, vendor_id INTEGER,
+            username TEXT PRIMARY KEY, password TEXT, password_plain TEXT, role TEXT, vendor_id INTEGER,
             person_id INTEGER, has_set_password INTEGER DEFAULT 0,
             force_password_change INTEGER DEFAULT 0
+        );
+        CREATE TABLE external_auth_identities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, email TEXT, vendor_id INTEGER
+        );
+        CREATE TABLE active_sessions (
+            token TEXT PRIMARY KEY, username TEXT, vendor_id INTEGER
+        );
+        CREATE TABLE login_email_challenges (
+            id TEXT PRIMARY KEY, username TEXT, vendor_id INTEGER
         );
         CREATE TABLE faces (
             id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL,
@@ -118,6 +128,46 @@ def test_year_admin_scope_filters_classes(access_db):
     result = list_academic_access(access_db, 8, "year1@example.edu", "year_admin")
     assert [item["id"] for item in result["classes"]] == [allowed]
     assert result["scopes"][0]["program_code"] is None
+
+
+def test_academic_admin_email_can_change_without_losing_scope(access_db):
+    session, program, _, allowed, _ = _structure(access_db)
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    access_db.execute(
+        "INSERT INTO active_sessions (token, username, vendor_id) VALUES ('old-token', 'branch@example.edu', 8)"
+    )
+    access_db.execute(
+        "INSERT INTO login_email_challenges (id, username, vendor_id) VALUES ('challenge', 'branch@example.edu', 8)"
+    )
+    access_db.execute(
+        "INSERT INTO external_auth_identities (username, email, vendor_id) VALUES ('branch@example.edu', 'branch@example.edu', 8)"
+    )
+
+    renamed = rename_academic_admin(
+        access_db, 8, "branch@example.edu", "new.branch@example.edu", "branch_admin"
+    )
+    access_db.commit()
+
+    assert renamed == "new.branch@example.edu"
+    assert class_in_branch_admin_scope(access_db, 8, renamed, allowed)
+    assert access_db.execute(
+        "SELECT 1 FROM system_users WHERE username = 'branch@example.edu'"
+    ).fetchone() is None
+    assert access_db.execute(
+        "SELECT email FROM external_auth_identities WHERE username = ?", (renamed,)
+    ).fetchone()[0] == renamed
+    assert access_db.execute("SELECT COUNT(*) FROM active_sessions").fetchone()[0] == 0
+    assert access_db.execute("SELECT COUNT(*) FROM login_email_challenges").fetchone()[0] == 0
+
+
+def test_academic_admin_email_rejects_existing_identity(access_db):
+    with pytest.raises(AcademicLifecycleError) as duplicate:
+        rename_academic_admin(
+            access_db, 8, "branch@example.edu", "year1@example.edu", "branch_admin"
+        )
+    assert duplicate.value.status == 409
 
 
 def test_scope_rejects_wrong_tenant_and_invalid_year(access_db):
