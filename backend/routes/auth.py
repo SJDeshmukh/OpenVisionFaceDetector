@@ -29,6 +29,12 @@ import logging
 import time
 import hashlib
 from db_factory import get_table_columns
+from services.display_id_service import acquire_vendor_mutation_locks
+from services.subscription_capacity_service import (
+    STAFF_ROLES,
+    SubscriptionCapacityError,
+    assert_capacity,
+)
 from utils import error_logger
 
 logger = logging.getLogger(__name__)
@@ -1253,9 +1259,12 @@ def register_user():
     conn = get_db_connection()
     c = conn.cursor()
     try:
+        acquire_vendor_mutation_locks(conn, [target_vendor_id])
         c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (username,))
         if c.fetchone():
             return jsonify({"error": "Email address is already registered"}), 409
+        if role in STAFF_ROLES:
+            assert_capacity(conn, target_vendor_id, "staff_users")
         c.execute(
             "INSERT INTO system_users (username, password, password_plain, role, vendor_id) VALUES (?, ?, NULL, ?, ?)",
             (username, hash_password(password), role, target_vendor_id),
@@ -1265,6 +1274,9 @@ def register_user():
     except sqlite3.IntegrityError:
         conn.rollback()
         return jsonify({"error": "Email address is already registered"}), 409
+    except SubscriptionCapacityError as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc), "code": exc.code, "resource": exc.resource}), exc.status
     except Exception as e:
         conn.rollback()
         logger.exception("System access registration failed for vendor %s", target_vendor_id)

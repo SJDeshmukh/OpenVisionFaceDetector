@@ -32,6 +32,8 @@ from services.attendance_ingestion_service import (
     LegacyAttendanceEvent,
 )
 from services.academic_report_service import academic_report_dates, lecture_matches_academic_class
+from services.subscription_capacity_service import SubscriptionCapacityError, assert_face_profile_capacity
+from services.display_id_service import acquire_vendor_mutation_locks
 from domain.attendance import AttendanceEventSource
 from services.academic_access_service import (
     INSTITUTION_ADMIN_ROLES,
@@ -2313,6 +2315,7 @@ def faculty_save_embedding():
     is_pg  = getattr(conn, "_is_pg", False)
 
     try:
+        acquire_vendor_mutation_locks(conn, [vendor_id])
         if g.user_role == "faculty" and not faculty_can_access_student(
             conn, vendor_id, g.username, person_id,
         ):
@@ -2329,6 +2332,7 @@ def faculty_save_embedding():
         vec_blob = emb.tobytes()
         dim      = int(emb.size)
         now      = datetime.now().isoformat()
+        assert_face_profile_capacity(conn, vendor_id, person_id)
 
         if is_pg:
             c.execute(
@@ -2356,6 +2360,12 @@ def faculty_save_embedding():
             )
 
         conn.commit()
+    except SubscriptionCapacityError as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return jsonify({"error": str(exc), "code": exc.code, "resource": exc.resource}), exc.status
     except Exception as exc:
         try:
             conn.rollback()

@@ -25,6 +25,8 @@ from services.auth_service import require_auth
 from services.academic_access_service import faculty_can_access_class, faculty_can_access_student
 from utils import require_feature
 from services.person_scope_service import class_scope_matches, person_type_for, vendor_vertical
+from services.subscription_capacity_service import SubscriptionCapacityError, assert_face_profile_capacity
+from services.display_id_service import acquire_vendor_mutation_locks
 from middleware.validation import validate_request
 from schemas import (
     ClassBatchStartSchema, ClassBatchAddSchema, 
@@ -267,6 +269,7 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
     import sqlite3
     conn.row_factory = sqlite3.Row
     c = conn.cursor()
+    acquire_vendor_mutation_locks(conn, [vendor_id])
     c.execute(
         "SELECT class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
@@ -457,6 +460,7 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 observation_hash = hashlib.sha256(observation_key).hexdigest()[:32]
                 observation_source = f"manual_classroom:{observation_hash}"
                 legacy_observation_source = f"bulk_aug:{observation_hash}"
+                assert_face_profile_capacity(conn, vendor_id, int(person_id))
                 c.execute(
                     """SELECT id, person_id, status FROM person_embeddings
                        WHERE vendor_id = ? AND source IN (?, ?) LIMIT 1""",
@@ -590,6 +594,10 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
             conn.rollback()
             conn.close()
             return jsonify({"error": str(exc)}), 400
+        except SubscriptionCapacityError as exc:
+            conn.rollback()
+            conn.close()
+            return jsonify({"error": str(exc), "code": exc.code, "resource": exc.resource}), exc.status
         except Exception as exc:
             logger.exception("Failed to commit class batch assignment")
             conn.rollback()

@@ -7,6 +7,8 @@ from flask import Blueprint, request, jsonify, g
 from utils import get_db_connection, cache_delete_vendor_prefix
 from services.auth_service import require_auth
 from services.person_scope_service import is_student_vertical, parse_custom_data, vendor_vertical
+from services.display_id_service import acquire_vendor_mutation_locks
+from services.subscription_capacity_service import assert_face_profile_capacity
 from middleware.validation import validate_request
 from schemas import (
     RegistrationBatchStartSchema, RegistrationBatchAddSchema, 
@@ -126,6 +128,7 @@ def registration_batch_commit(valid_data: RegistrationBatchCommitSchema):
     import sqlite3
     conn.row_factory = sqlite3.Row
     c = conn.cursor()
+    acquire_vendor_mutation_locks(conn, [vendor_id])
 
     c.execute("SELECT id FROM registration_batches WHERE id = ? AND vendor_id = ?", (bid, vendor_id))
     if not c.fetchone():
@@ -274,6 +277,7 @@ def registration_batch_commit(valid_data: RegistrationBatchCommitSchema):
                         all_embs.append(emb_n)
             
             if all_embs:
+                assert_face_profile_capacity(conn, vendor_id, person_id)
                 # Replace embeddings for this person
                 c.execute("DELETE FROM person_embeddings WHERE person_id = ? AND vendor_id = ?", (person_id, vendor_id))
                 

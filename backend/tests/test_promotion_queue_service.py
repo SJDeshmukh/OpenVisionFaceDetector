@@ -39,7 +39,12 @@ def promotion_db():
         );
         CREATE TABLE faces (
             id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL,
-            name TEXT, phone TEXT, designation TEXT, custom_data TEXT DEFAULT '{}', department TEXT
+            name TEXT, phone TEXT, designation TEXT, custom_data TEXT DEFAULT '{}', department TEXT,
+            student_status TEXT DEFAULT 'active', login_enabled INTEGER DEFAULT 1,
+            exit_date DATE, exit_reason TEXT, status_updated_at TIMESTAMP, status_updated_by TEXT
+        );
+        CREATE TABLE active_sessions (
+            token TEXT PRIMARY KEY, username TEXT, vendor_id INTEGER, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE classes (
             id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, class_year TEXT,
@@ -56,6 +61,10 @@ def promotion_db():
             ('outsider@example.edu', 'faculty', 8);
         INSERT INTO faces (vendor_id, name) VALUES
             (8, 'Student One'), (8, 'Student Two'), (8, 'Existing Next Year');
+        INSERT INTO system_users (username, role, vendor_id, person_id)
+            VALUES ('student.one@example.edu', 'student', 8, 1);
+        INSERT INTO active_sessions (token, username, vendor_id)
+            VALUES ('student-session', 'student.one@example.edu', 8);
         """
     )
     ensure_promotion_queue_tables(conn)
@@ -159,6 +168,7 @@ def test_promotion_options_explain_student_and_open_queue_availability(promotion
     source = next(item for item in before["classes"] if item["id"] == source_class)
     assert source["active_student_count"] == 2
     assert source["has_open_queue"] is False
+    assert source["duration_years"] == 4
 
     create_promotion_batch(conn, 8, "branch@example.edu", "branch_admin", {
         "source_class_id": source_class, "target_session_id": target_session,
@@ -215,7 +225,10 @@ def test_existing_target_enrollment_is_never_overwritten(promotion_db):
     submit_promotion_batch(conn, 8, batch_id, "branch@example.edu", "branch_admin")
 
     # Simulate a target-year enrollment created by another workflow after the
-    # queue was submitted. The source enrollment deliberately remains active.
+    # queue was submitted. Production prevents this with a unique index, so
+    # this test temporarily removes that guard to verify the service's own
+    # defensive check against legacy/corrupt data.
+    conn.execute("DROP INDEX uq_student_single_active_enrollment")
     conn.execute(
         """INSERT INTO student_enrollments
            (vendor_id, person_id, academic_session_id, program_id, class_id,
@@ -241,3 +254,32 @@ def test_existing_target_enrollment_is_never_overwritten(promotion_db):
     assert conn.execute(
         "SELECT status FROM academic_promotion_batches WHERE id = ?", (batch_id,)
     ).fetchone()[0] == "SUBMITTED"
+
+
+def test_final_year_approval_marks_profile_graduated_and_revokes_login(promotion_db):
+    conn, source_session, target_session, program, source_class = promotion_db
+    conn.execute("UPDATE academic_programs SET duration_years = 1 WHERE id = ?", (program,))
+    conn.commit()
+
+    batch_id = create_promotion_batch(conn, 8, "year@example.edu", "year_admin", {
+        "source_class_id": source_class, "target_session_id": target_session,
+    })
+    batch = list_promotion_batches(conn, 8, "year@example.edu", "year_admin")[0]
+    assert all(item["action"] == "GRADUATE" for item in batch["items"])
+
+    submit_promotion_batch(conn, 8, batch_id, "year@example.edu", "year_admin")
+    submit_promotion_batch(conn, 8, batch_id, "branch@example.edu", "branch_admin")
+    results = apply_promotion_batch(conn, 8, batch_id, "admin@example.edu")
+
+    assert all(result["status"] == "GRADUATED" for result in results)
+    assert conn.execute(
+        "SELECT status FROM student_enrollments WHERE person_id = 1 AND academic_session_id = ?",
+        (source_session,),
+    ).fetchone()[0] == "GRADUATED"
+    profile = conn.execute(
+        "SELECT student_status, login_enabled, exit_reason FROM faces WHERE id = 1"
+    ).fetchone()
+    assert tuple(profile) == ("graduated", 0, "Program completed")
+    assert conn.execute(
+        "SELECT COUNT(*) FROM active_sessions WHERE username = 'student.one@example.edu'"
+    ).fetchone()[0] == 0

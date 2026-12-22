@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import date, timedelta
 import json
 
+from services.subscription_capacity_service import table_columns
+
 from services.academic_access_service import (
     class_in_branch_admin_scope,
     class_in_year_admin_scope,
@@ -108,7 +110,7 @@ def promotion_options(conn, vendor_id, username, role):
             """SELECT c.id, c.label, c.class_year, c.division, c.branch, c.academic_session_id,
                       c.program_id, c.year_of_study, s.code AS session_code,
                       s.start_date AS session_start,
-                      p.code AS program_code, p.name AS program_name
+                      p.code AS program_code, p.name AS program_name, p.duration_years
                FROM classes c JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
                JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
                WHERE c.vendor_id = ?
@@ -122,7 +124,7 @@ def promotion_options(conn, vendor_id, username, role):
             """SELECT DISTINCT c.id, c.label, c.class_year, c.division, c.branch, c.academic_session_id,
                       c.program_id, c.year_of_study, s.code AS session_code,
                       s.start_date AS session_start,
-                      p.code AS program_code, p.name AS program_name
+                      p.code AS program_code, p.name AS program_name, p.duration_years
                FROM classes c JOIN academic_admin_scopes aas
                  ON aas.vendor_id = c.vendor_id AND aas.academic_session_id = c.academic_session_id
                 AND aas.year_of_study = c.year_of_study AND aas.program_id = c.program_id
@@ -138,7 +140,8 @@ def promotion_options(conn, vendor_id, username, role):
         cursor.execute(
             """SELECT DISTINCT c.id, c.label, c.class_year, c.division, c.branch, c.academic_session_id,
                       c.program_id, c.year_of_study, s.code AS session_code,
-                      s.start_date AS session_start, p.code AS program_code, p.name AS program_name
+                      s.start_date AS session_start, p.code AS program_code, p.name AS program_name,
+                      p.duration_years
                FROM classes c JOIN academic_branch_admin_scopes bas
                  ON bas.vendor_id = c.vendor_id AND bas.academic_session_id = c.academic_session_id
                 AND bas.program_id = c.program_id
@@ -155,7 +158,7 @@ def promotion_options(conn, vendor_id, username, role):
             """SELECT DISTINCT c.id, c.label, c.class_year, c.division, c.branch, c.academic_session_id,
                       c.program_id, c.year_of_study, s.code AS session_code,
                       s.start_date AS session_start,
-                      p.code AS program_code, p.name AS program_name
+                      p.code AS program_code, p.name AS program_name, p.duration_years
                FROM classes c JOIN faculty_academic_assignments faa
                  ON faa.vendor_id = c.vendor_id AND faa.class_id = c.id
                JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
@@ -166,7 +169,7 @@ def promotion_options(conn, vendor_id, username, role):
                ORDER BY s.code DESC, p.name, c.year_of_study, c.division""",
             (vendor_id, username),
         )
-    columns = ["id", "label", "class_year", "division", "branch", "academic_session_id", "program_id", "year_of_study", "session_code", "session_start", "program_code", "program_name"]
+    columns = ["id", "label", "class_year", "division", "branch", "academic_session_id", "program_id", "year_of_study", "session_code", "session_start", "program_code", "program_name", "duration_years"]
     classes = [_dict(row, columns) for row in (cursor.fetchall() or [])]
     if classes:
         class_ids = [int(item["id"]) for item in classes]
@@ -512,7 +515,42 @@ def apply_promotion_batch(conn, vendor_id, batch_id, reviewer):
                 (vendor_id, item["person_id"], item["source_enrollment_id"],
                  json.dumps({"status": "ACTIVE"}), json.dumps({"status": "GRADUATED", "effective_to": end_date.isoformat()}), reviewer),
             )
-            results.append({"person_id": item["person_id"], "action": "graduate"})
+            face_columns = set(table_columns(conn, "faces"))
+            assignments = []
+            params = []
+            if "student_status" in face_columns:
+                assignments.append("student_status = ?")
+                params.append("graduated")
+            if "login_enabled" in face_columns:
+                assignments.append("login_enabled = 0")
+            if "exit_date" in face_columns:
+                assignments.append("exit_date = ?")
+                params.append(end_date.isoformat())
+            if "exit_reason" in face_columns:
+                assignments.append("exit_reason = ?")
+                params.append(item["reason"] or "Program completed")
+            if "status_updated_at" in face_columns:
+                assignments.append("status_updated_at = CURRENT_TIMESTAMP")
+            if "status_updated_by" in face_columns:
+                assignments.append("status_updated_by = ?")
+                params.append(reviewer)
+            if assignments:
+                cursor.execute(
+                    f"UPDATE faces SET {', '.join(assignments)} WHERE id = ? AND vendor_id = ?",
+                    (*params, item["person_id"], vendor_id),
+                )
+            if {"active_sessions", "system_users"}.issubset({
+                table for table in ("active_sessions", "system_users")
+                if table_columns(conn, table)
+            }):
+                cursor.execute(
+                    """DELETE FROM active_sessions WHERE vendor_id = ? AND LOWER(username) IN (
+                           SELECT LOWER(username) FROM system_users
+                           WHERE vendor_id = ? AND person_id = ?
+                       )""",
+                    (vendor_id, vendor_id, item["person_id"]),
+                )
+            results.append({"person_id": item["person_id"], "action": "graduate", "status": "GRADUATED"})
             continue
         next_year = int(item["year_of_study"]) + 1
         next_semester = (((next_year - 1) * int(details["semesters_per_year"])) + 1) if details["structure"] == "SEMESTER" else None

@@ -108,6 +108,9 @@ if celery:
         end_date = payload.get("end_date") or (date.today() + timedelta(days=14)).isoformat()
         max_users = payload.get("max_users") or 5
         max_employees = payload.get("max_employees") or 50
+        max_staff_users = payload.get("max_staff_users")
+        max_active_students = payload.get("max_active_students")
+        max_face_profiles = payload.get("max_face_profiles")
         max_mobile_devices = payload.get("max_mobile_devices") or max_users
         try:
             max_web_sessions = int(payload.get("max_web_sessions") or 1)
@@ -121,9 +124,9 @@ if celery:
         features_json = json.dumps(features)
         try:
             # Use INSERT OR IGNORE for all three to ensure task is re-runnable/robust
-            c2.execute("""INSERT OR IGNORE INTO subscriptions (vendor_id, plan_type, start_date, end_date, max_users, max_employees, max_mobile_devices, max_web_sessions, cost_per_user, cost_per_employee, setup_fee, features)
-                          VALUES (?, 'custom', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
-                       (vendor_id, start_date, end_date, max_users, max_employees, max_mobile_devices, max_web_sessions, cost_per_user, cost_per_employee, features_json))
+            c2.execute("""INSERT OR IGNORE INTO subscriptions (vendor_id, plan_type, start_date, end_date, max_users, max_employees, max_staff_users, max_active_students, max_face_profiles, max_mobile_devices, max_web_sessions, cost_per_user, cost_per_employee, setup_fee, features)
+                          VALUES (?, 'custom', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                       (vendor_id, start_date, end_date, max_users, max_employees, max_staff_users, max_active_students, max_face_profiles, max_mobile_devices, max_web_sessions, cost_per_user, cost_per_employee, features_json))
             
             c2.execute("""INSERT OR IGNORE INTO system_users (username, password, role, vendor_id)
                           VALUES (?, ?, 'vendor_admin', ?)""",

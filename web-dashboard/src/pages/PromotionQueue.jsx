@@ -35,6 +35,7 @@ export default function PromotionQueue() {
     () => options.classes.find(item => String(item.id) === String(form.source_class_id)),
     [options.classes, form.source_class_id],
   );
+  const selectedClassFinalYear = selectedClass && Number(selectedClass.year_of_study) >= Number(selectedClass.duration_years);
   const targetSessions = options.sessions.filter(
     session => String(session.id) !== String(selectedClass?.academic_session_id) &&
       (!selectedClass?.session_start || new Date(session.start_date) > new Date(selectedClass.session_start)),
@@ -61,7 +62,9 @@ export default function PromotionQueue() {
       });
       setForm({ source_class_id: '', target_session_id: '' });
       setExpanded(data.id);
-      setMessage('Promotion queue created. All students are selected by default.');
+      setMessage(selectedClassFinalYear
+        ? 'Graduation queue created. Final-year students are selected by default.'
+        : 'Promotion queue created. All students are selected by default.');
       await load();
     } catch (error) { setMessage(error.response?.data?.error || 'Unable to create promotion queue.'); }
     finally { setBusy(false); }
@@ -113,14 +116,16 @@ export default function PromotionQueue() {
   };
 
   const apply = async batch => {
+    const graduationCount = batch.items.filter(item => item.selected && item.action === 'GRADUATE').length;
+    const promotionCount = batch.items.filter(item => item.selected && item.action !== 'GRADUATE').length;
     if (!(await confirmDialog(
-      `Apply promotion for ${batch.selected_count} selected students? Existing students in the target year will not be replaced.`,
-      { title: 'Apply approved promotions?', confirmLabel: 'Apply promotions' },
+      `Apply ${promotionCount} promotion${promotionCount === 1 ? '' : 's'} and mark ${graduationCount} final-year student${graduationCount === 1 ? '' : 's'} as graduated? Existing target-year records will not be replaced.`,
+      { title: 'Apply approved academic outcomes?', confirmLabel: 'Approve and apply' },
     ))) return;
     setBusy(true); setMessage('');
     try {
       await axios.post(`${API_URL}/academic/promotion-queue/${batch.id}/apply`);
-      setMessage('Promotions applied successfully. Deselected students remain unchanged.');
+      setMessage('Academic outcomes applied. Graduates are now archived under Students → Graduated with their history retained and login disabled.');
       await load();
     } catch (error) { setMessage(error.response?.data?.error || 'Unable to apply promotions.'); }
     finally { setBusy(false); }
@@ -168,6 +173,7 @@ export default function PromotionQueue() {
       </div>
       {options.classes.length === 0 && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">No eligible source classes are available. The College Admin must first configure an active session, branch, year/division and student enrolments.</p>}
       {selectedClass && targetSessions.length === 0 && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">No later academic session is configured. Ask the College Admin to create the next session before preparing promotions.</p>}
+      {selectedClassFinalYear && <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800"><strong>Final-year completion:</strong> this queue will label selected students as Graduated. It will not create another year enrollment. Their attendance, face profile and enrollment history remain available.</div>}
       <p className="mt-3 text-xs text-slate-500">Creating a draft does not promote anyone. Students remain in their current enrolments until the queue is submitted and approved by the College Admin.</p>
     </form>
 
@@ -187,7 +193,7 @@ export default function PromotionQueue() {
         const selected = batch.items.filter(item => Boolean(item.selected)).length;
         return <article key={batch.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
           <button type="button" onClick={() => setExpanded(open ? null : batch.id)} className="flex w-full items-center justify-between gap-4 p-4 text-left">
-            <div><div className="flex flex-wrap items-center gap-2"><strong className="text-slate-800">{batch.program_code} · Year {batch.source_year_of_study} · {batch.class_label || batch.division}</strong><span className={`rounded-full px-2 py-1 text-[11px] font-bold ${statusStyle[batch.status] || statusStyle.DRAFT}`}>{batch.status}</span></div><p className="mt-1 text-xs text-slate-500">{batch.source_session_code} → {batch.target_session_code} · {batch.selected_count}/{batch.student_count} selected · Prepared by {batch.created_by}</p></div>
+            <div><div className="flex flex-wrap items-center gap-2"><strong className="text-slate-800">{batch.program_code} · Year {batch.source_year_of_study} · {batch.class_label || batch.division}</strong><span className={`rounded-full px-2 py-1 text-[11px] font-bold ${statusStyle[batch.status] || statusStyle.DRAFT}`}>{batch.status}</span>{batch.items.some(item => item.action === 'GRADUATE') && <span className="rounded-full bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-700">FINAL-YEAR GRADUATION</span>}</div><p className="mt-1 text-xs text-slate-500">{batch.source_session_code} → {batch.target_session_code} · {batch.selected_count}/{batch.student_count} selected · Prepared by {batch.created_by}</p></div>
             {open ? <ChevronUp size={18}/> : <ChevronDown size={18}/>}
           </button>
           {open && <div className="border-t p-4">

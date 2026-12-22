@@ -46,6 +46,12 @@ from services.person_scope_service import (
     requested_person_type,
     vendor_vertical,
 )
+from services.subscription_capacity_service import (
+    SubscriptionCapacityError,
+    capacity_snapshot,
+    normalize_optional_limit,
+    resource_capacity,
+)
 
 def trigger_model_download_if_needed(features):
     """Download model files when needed without loading them into server RAM."""
@@ -1017,6 +1023,10 @@ def get_vendors():
     except Exception:
         subs_cols = []
     max_web_select = "s.max_web_sessions" if "max_web_sessions" in subs_cols else "1 AS max_web_sessions"
+    academic_limit_select = ", ".join(
+        f"s.{field}" if field in subs_cols else f"NULL AS {field}"
+        for field in ("max_staff_users", "max_active_students", "max_face_profiles")
+    )
     xchat_select = ", ".join([
         "s.xchat_billing_mode" if "xchat_billing_mode" in subs_cols else "'payg' AS xchat_billing_mode",
         "s.xchat_token_limit" if "xchat_token_limit" in subs_cols else "0 AS xchat_token_limit",
@@ -1029,6 +1039,8 @@ def get_vendors():
 
     vendor_cols = get_table_columns(conn, "vendors")
     sys_user_cols = get_table_columns(conn, "system_users")
+    enrollment_cols = get_table_columns(conn, "student_enrollments")
+    embedding_cols = get_table_columns(conn, "person_embeddings")
     has_kiosk_username_col = "kiosk_username" in vendor_cols
     has_is_kiosk_col = "is_kiosk" in sys_user_cols
 
@@ -1049,13 +1061,16 @@ def get_vendors():
 
     query = f"""
         SELECT v.*, 
-               s.plan_type, s.start_date, s.end_date, s.max_users, s.max_employees, s.max_mobile_devices, {max_web_select}, s.cost_per_user, s.cost_per_employee, s.setup_fee, s.setup_fee_paid, s.features, {xchat_select},
+               s.plan_type, s.start_date, s.end_date, s.max_users, s.max_employees, s.max_mobile_devices, {max_web_select}, {academic_limit_select}, s.cost_per_user, s.cost_per_employee, s.setup_fee, s.setup_fee_paid, s.features, {xchat_select},
                ws.status AS whatsapp_status, ws.phone_number AS whatsapp_phone,
                (SELECT username FROM system_users WHERE vendor_id = v.id AND role = 'vendor_admin' LIMIT 1) as admin_username,
                NULL as admin_password,
                {user_user_select},
                NULL as user_password,
                (SELECT COUNT(*) FROM system_users WHERE vendor_id = v.id AND role = 'vendor_admin') as admin_count,
+               (SELECT COUNT(*) FROM system_users WHERE vendor_id = v.id AND LOWER(role) IN ('vendor_admin', 'admin', 'owner', 'branch_admin', 'year_admin', 'faculty', 'staff')) as staff_user_count,
+               {"(SELECT COUNT(DISTINCT person_id) FROM student_enrollments WHERE vendor_id = v.id AND status = 'ACTIVE')" if enrollment_cols else "0"} as active_student_count,
+               {"(SELECT COUNT(DISTINCT person_id) FROM person_embeddings WHERE vendor_id = v.id)" if embedding_cols else "0"} as face_profile_count,
                (SELECT COUNT(*) FROM vendor_devices WHERE vendor_id = v.id) as device_count,
                (SELECT COUNT(*) FROM faces WHERE vendor_id = v.id) as employee_count,
                (SELECT COUNT(*) FROM vendor_email_logs WHERE vendor_id = v.id AND status = 'sent') as email_count
@@ -1645,6 +1660,20 @@ def create_vendor():
     except (TypeError, ValueError) as exc:
         return jsonify({"error": str(exc) or "Invalid XChat token limit"}), 400
     try:
+        for capacity_field in ("max_staff_users", "max_active_students", "max_face_profiles"):
+            data[capacity_field] = normalize_optional_limit(data.get(capacity_field))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    requested_owner_count = len({
+        normalize_login_email(owner.get("username"))
+        for owner in (data.get("owners") or [])
+        if isinstance(owner, dict) and normalize_login_email(owner.get("username"))
+    })
+    if data["max_staff_users"] is not None and 1 + requested_owner_count > data["max_staff_users"]:
+        return jsonify({
+            "error": "Staff login capacity must include the Vendor Admin and every Owner account"
+        }), 400
+    try:
         max_faces_per_frame = int(data.get("max_faces_per_frame") or 5)
         if not 1 <= max_faces_per_frame <= 10:
             raise ValueError
@@ -1729,6 +1758,10 @@ def create_vendor():
         if "grace_period_days" in subs_cols:
             s_cols.append("grace_period_days")
             s_vals.append(0)
+        for capacity_field in ("max_staff_users", "max_active_students", "max_face_profiles"):
+            if capacity_field in subs_cols:
+                s_cols.append(capacity_field)
+                s_vals.append(data.get(capacity_field))
         for field, default in (
             ('xchat_billing_mode', 'payg'), ('xchat_token_limit', 0),
             ('xchat_tokens_used', 0), ('xchat_tokens_billed', 0),
@@ -1955,6 +1988,11 @@ def get_vendor_subscription_admin(vendor_id):
         
         # Convert row to dict
         sub_dict = dict(sub)
+        try:
+            from services.subscription_capacity_service import capacity_snapshot
+            sub_dict["capacity"] = capacity_snapshot(conn, vendor_id)
+        except Exception:
+            logger.exception("Unable to calculate capacity usage for vendor %s", vendor_id)
         return jsonify(sub_dict)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -1987,6 +2025,12 @@ def update_vendor_subscription(vendor_id):
             data['xchat_price_per_1k_tokens'] = rate
         except (TypeError, ValueError):
             return jsonify({"error": "xchat_price_per_1k_tokens must be a non-negative number"}), 400
+    try:
+        for capacity_field in ("max_staff_users", "max_active_students", "max_face_profiles"):
+            if capacity_field in data:
+                data[capacity_field] = normalize_optional_limit(data.get(capacity_field))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     
     conn = get_db_connection()
     c = conn.cursor()
@@ -2041,6 +2085,10 @@ def update_vendor_subscription(vendor_id):
             if "max_web_sessions" in subs_cols:
                 cols.insert(7, "max_web_sessions")
                 vals.insert(7, max_web_sessions)
+            for capacity_field in ("max_staff_users", "max_active_students", "max_face_profiles"):
+                if capacity_field in subs_cols:
+                    cols.append(capacity_field)
+                    vals.append(data.get(capacity_field))
             for field, default in (
                 ('xchat_billing_mode', 'payg'), ('xchat_token_limit', 0),
                 ('xchat_tokens_used', 0), ('xchat_tokens_billed', 0),
@@ -2057,7 +2105,7 @@ def update_vendor_subscription(vendor_id):
         query = "UPDATE subscriptions SET "
         params = []
         
-        fields = ['start_date', 'end_date', 'plan_type', 'max_users', 'max_employees', 'max_mobile_devices', 'max_web_sessions', 'cost_per_user', 'cost_per_employee', 'setup_fee', 'setup_fee_paid', 'xchat_billing_mode', 'xchat_token_limit', 'xchat_tokens_used', 'xchat_price_per_1k_tokens']
+        fields = ['start_date', 'end_date', 'plan_type', 'max_users', 'max_employees', 'max_mobile_devices', 'max_web_sessions', 'max_staff_users', 'max_active_students', 'max_face_profiles', 'cost_per_user', 'cost_per_employee', 'setup_fee', 'setup_fee_paid', 'xchat_billing_mode', 'xchat_token_limit', 'xchat_tokens_used', 'xchat_price_per_1k_tokens']
         
         # Handle aliases or logic
         if 'features' in data:
@@ -2378,6 +2426,8 @@ def update_vendor_details(vendor_id):
     c = conn.cursor()
     
     try:
+        from services.display_id_service import acquire_vendor_mutation_locks
+        acquire_vendor_mutation_locks(conn, [vendor_id])
         # Check if vendor exists
         c.execute("SELECT id FROM vendors WHERE id = ?", (vendor_id,))
         if not c.fetchone():
@@ -2660,6 +2710,16 @@ def update_vendor_details(vendor_id):
                 (row[0] if not hasattr(row, "keys") else row["username"])
                 for row in c.fetchall()
             }
+            desired_owner_usernames = {
+                normalize_login_email(owner.get("username"))
+                for owner in owners if isinstance(owner, dict) and normalize_login_email(owner.get("username"))
+            }
+            staff_capacity = resource_capacity(conn, vendor_id, "staff_users")
+            projected_staff = staff_capacity["used"] - len(current_owners) + len(desired_owner_usernames)
+            if staff_capacity["limit"] is not None and projected_staff > staff_capacity["limit"]:
+                raise SubscriptionCapacityError(
+                    "staff_users", staff_capacity["limit"], staff_capacity["used"]
+                )
             
             new_owner_usernames = set()
             for owner_data in owners:
@@ -2728,6 +2788,9 @@ def update_vendor_details(vendor_id):
 
         return jsonify({"success": True})
         
+    except SubscriptionCapacityError as e:
+        conn.rollback()
+        return jsonify({"error": str(e), "code": e.code, "resource": e.resource}), e.status
     except ValueError as e:
         conn.rollback()
         return jsonify({"error": str(e)}), 400
@@ -3940,13 +4003,14 @@ def restore_vendor():
         c.execute("SELECT row_json FROM archive_objects WHERE table_name='subscriptions' AND vendor_id = ?", (target_vendor_id,))
         for (row_json,) in c.fetchall():
             obj = json.loads(row_json)
-            sql = """INSERT INTO subscriptions (vendor_id, plan_type, start_date, end_date, max_users, max_employees, max_mobile_devices, cost_per_user, cost_per_employee, setup_fee, features, max_web_sessions, xchat_billing_mode, xchat_token_limit, xchat_tokens_used, xchat_input_tokens, xchat_output_tokens, xchat_tokens_billed, xchat_price_per_1k_tokens)
-                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""" if is_pg else \
-                  """INSERT INTO subscriptions (vendor_id, plan_type, start_date, end_date, max_users, max_employees, max_mobile_devices, cost_per_user, cost_per_employee, setup_fee, features, max_web_sessions, xchat_billing_mode, xchat_token_limit, xchat_tokens_used, xchat_input_tokens, xchat_output_tokens, xchat_tokens_billed, xchat_price_per_1k_tokens)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+            sql = """INSERT INTO subscriptions (vendor_id, plan_type, start_date, end_date, max_users, max_employees, max_staff_users, max_active_students, max_face_profiles, max_mobile_devices, cost_per_user, cost_per_employee, setup_fee, features, max_web_sessions, xchat_billing_mode, xchat_token_limit, xchat_tokens_used, xchat_input_tokens, xchat_output_tokens, xchat_tokens_billed, xchat_price_per_1k_tokens)
+                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""" if is_pg else \
+                  """INSERT INTO subscriptions (vendor_id, plan_type, start_date, end_date, max_users, max_employees, max_staff_users, max_active_students, max_face_profiles, max_mobile_devices, cost_per_user, cost_per_employee, setup_fee, features, max_web_sessions, xchat_billing_mode, xchat_token_limit, xchat_tokens_used, xchat_input_tokens, xchat_output_tokens, xchat_tokens_billed, xchat_price_per_1k_tokens)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
             c.execute(sql, (
                 new_vendor_id, obj.get("plan_type") or "custom", obj.get("start_date"), obj.get("end_date"),
-                obj.get("max_users"), obj.get("max_employees"), obj.get("max_mobile_devices"),
+                obj.get("max_users"), obj.get("max_employees"), obj.get("max_staff_users"),
+                obj.get("max_active_students"), obj.get("max_face_profiles"), obj.get("max_mobile_devices"),
                 obj.get("cost_per_user"), obj.get("cost_per_employee"), obj.get("setup_fee") or 0, 
                 obj.get("features"), obj.get("max_web_sessions") or 1,
                 obj.get("xchat_billing_mode") or "payg", obj.get("xchat_token_limit") or 0,
@@ -4249,7 +4313,7 @@ def update_subscription():
         c.execute("SELECT id FROM subscriptions WHERE vendor_id = ?", (vendor_id,))
         exists = c.fetchone()
         
-        fields = ["plan_type", "max_users", "max_employees", "max_mobile_devices", "start_date", "end_date", "grace_period_days", "status", "cost_per_user", "cost_per_employee", "setup_fee", "setup_fee_paid"]
+        fields = ["plan_type", "max_users", "max_employees", "max_staff_users", "max_active_students", "max_face_profiles", "max_mobile_devices", "start_date", "end_date", "grace_period_days", "status", "cost_per_user", "cost_per_employee", "setup_fee", "setup_fee_paid"]
         updates = []
         params = []
         
@@ -4592,10 +4656,11 @@ def portable_import_vendor():
             
             # 2. Restore Subscription
             if s_data:
-                c.execute("""INSERT INTO subscriptions (vendor_id, plan_type, start_date, end_date, status, max_users, max_employees, cost_per_user, setup_fee, setup_fee_paid, max_mobile_devices, cost_per_employee, grace_period_days, max_web_sessions, features, xchat_billing_mode, xchat_token_limit, xchat_tokens_used, xchat_input_tokens, xchat_output_tokens, xchat_tokens_billed, xchat_price_per_1k_tokens)
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                c.execute("""INSERT INTO subscriptions (vendor_id, plan_type, start_date, end_date, status, max_users, max_employees, max_staff_users, max_active_students, max_face_profiles, cost_per_user, setup_fee, setup_fee_paid, max_mobile_devices, cost_per_employee, grace_period_days, max_web_sessions, features, xchat_billing_mode, xchat_token_limit, xchat_tokens_used, xchat_input_tokens, xchat_output_tokens, xchat_tokens_billed, xchat_price_per_1k_tokens)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                           (new_vendor_id, s_data.get("plan_type"), s_data.get("start_date"), s_data.get("end_date"), s_data.get("status"),
-                           s_data.get("max_users"), s_data.get("max_employees"), s_data.get("cost_per_user"), s_data.get("setup_fee"), s_data.get("setup_fee_paid"),
+                           s_data.get("max_users"), s_data.get("max_employees"), s_data.get("max_staff_users"), s_data.get("max_active_students"), s_data.get("max_face_profiles"),
+                           s_data.get("cost_per_user"), s_data.get("setup_fee"), s_data.get("setup_fee_paid"),
                            s_data.get("max_mobile_devices"), s_data.get("cost_per_employee"), s_data.get("grace_period_days"), s_data.get("max_web_sessions"), s_data.get("features"),
                            s_data.get("xchat_billing_mode") or "payg", s_data.get("xchat_token_limit") or 0,
                            s_data.get("xchat_tokens_used") or 0, s_data.get("xchat_input_tokens") or 0,

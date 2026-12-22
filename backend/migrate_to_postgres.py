@@ -170,7 +170,7 @@ def run_safe_migration():
          None, 'id'),
         ('system_users', ['username', 'password', 'role', 'vendor_id'], None, 'username'),
         ('subscriptions', 
-         ['id', 'vendor_id', 'plan_type', 'start_date', 'end_date', 'status', 'grace_period_days', 'max_users', 'cost_per_user', 'setup_fee', 'setup_fee_paid', 'max_mobile_devices', 'max_employees', 'cost_per_employee'], 
+         ['id', 'vendor_id', 'plan_type', 'start_date', 'end_date', 'status', 'grace_period_days', 'max_users', 'cost_per_user', 'setup_fee', 'setup_fee_paid', 'max_mobile_devices', 'max_employees', 'max_staff_users', 'max_active_students', 'max_face_profiles', 'cost_per_employee'],
          None, 'id'),
         ('active_sessions', ['token', 'username', 'vendor_id', 'device_id', 'platform', 'last_active', 'created_at'], None, 'token'),
         ('vendor_devices', ['id', 'vendor_id', 'device_id', 'device_name', 'registered_at', 'last_login_at'], None, 'id'),

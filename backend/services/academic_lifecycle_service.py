@@ -13,6 +13,8 @@ import re
 import threading
 
 from services.person_scope_service import parse_custom_data
+from services.display_id_service import acquire_vendor_mutation_locks
+from services.subscription_capacity_service import assert_capacity, table_columns
 
 
 SESSION_STATUSES = {"PLANNED", "ACTIVE", "CLOSED"}
@@ -666,7 +668,7 @@ def _audit(cursor, vendor_id, person_id, enrollment_id, action, previous, new, a
     )
 
 
-def _sync_face_scope(cursor, vendor_id, person_id, enrollment):
+def _sync_face_scope(conn, cursor, vendor_id, person_id, enrollment):
     cursor.execute("SELECT custom_data FROM faces WHERE id = ? AND vendor_id = ?", (person_id, vendor_id))
     row = cursor.fetchone()
     if not row:
@@ -692,12 +694,28 @@ def _sync_face_scope(cursor, vendor_id, person_id, enrollment):
         "UPDATE faces SET custom_data = ?, department = ? WHERE id = ? AND vendor_id = ?",
         (json.dumps(custom, separators=(",", ":")), custom["department"], person_id, vendor_id),
     )
+    face_columns = set(table_columns(conn, "faces"))
+    if {"student_status", "login_enabled"}.issubset(face_columns):
+        assignments = ["student_status = 'active'", "login_enabled = 1"]
+        if "exit_date" in face_columns:
+            assignments.append("exit_date = NULL")
+        if "exit_reason" in face_columns:
+            assignments.append("exit_reason = NULL")
+        if "status_updated_at" in face_columns:
+            assignments.append("status_updated_at = CURRENT_TIMESTAMP")
+        cursor.execute(
+            f"UPDATE faces SET {', '.join(assignments)} WHERE id = ? AND vendor_id = ?",
+            (person_id, vendor_id),
+        )
 
 
 def enroll_student(
     conn, vendor_id, person_id, payload, actor, source="MANUAL", *,
     ensure_schema=True, commit=True, previous_status=None, force_transition=False,
 ):
+    # A vendor-wide transaction lock makes the capacity check atomic even when
+    # two administrators enroll different students concurrently.
+    acquire_vendor_mutation_locks(conn, [vendor_id])
     scope = validate_enrollment_scope(conn, vendor_id, payload, ensure_schema=ensure_schema)
     cursor = conn.cursor()
     # Serialize enrollment changes for the same tenant/student.  This closes
@@ -741,7 +759,7 @@ def enroll_student(
             **existing, "class_id": class_id, "roll_number": scope["roll_number"],
             "program_code": scope["program"]["code"], "department_code": scope["program"].get("department_code") or scope["program"]["code"], "session_code": scope["session"]["code"],
         }
-        _sync_face_scope(cursor, vendor_id, person_id, result)
+        _sync_face_scope(conn, cursor, vendor_id, person_id, result)
         if commit:
             conn.commit()
         return result, "updated" if changed else "unchanged"
@@ -754,6 +772,8 @@ def enroll_student(
         (vendor_id, person_id),
     )
     active_rows = cursor.fetchall() or []
+    if not active_rows:
+        assert_capacity(conn, vendor_id, "active_students")
     active_columns = [
         "id", "academic_session_id", "program_id", "year_of_study", "semester", "division",
         "status", "effective_from", "effective_to",
@@ -803,7 +823,7 @@ def enroll_student(
         "program_code": scope["program"]["code"], "department_code": scope["program"].get("department_code") or scope["program"]["code"], "session_code": scope["session"]["code"],
     }
     _audit(cursor, vendor_id, person_id, enrollment_id, "CREATED", None, result, actor)
-    _sync_face_scope(cursor, vendor_id, person_id, result)
+    _sync_face_scope(conn, cursor, vendor_id, person_id, result)
     if commit:
         conn.commit()
     return result, "created"

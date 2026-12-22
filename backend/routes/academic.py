@@ -69,6 +69,8 @@ from services.practical_group_service import (
     save_practical_group,
 )
 from utils import log_audit, require_feature
+from services.display_id_service import acquire_vendor_mutation_locks
+from services.subscription_capacity_service import SubscriptionCapacityError, assert_capacity
 
 
 academic_bp = Blueprint("academic_bp", __name__)
@@ -86,6 +88,8 @@ def _manager_error():
 def _error(exc):
     if isinstance(exc, AcademicLifecycleError):
         return jsonify({"error": str(exc), "code": exc.code}), exc.status
+    if isinstance(exc, SubscriptionCapacityError):
+        return jsonify({"error": str(exc), "code": exc.code, "resource": exc.resource}), exc.status
     raise exc
 
 
@@ -240,12 +244,14 @@ def academic_year_admin_create():
         return jsonify({"error": "Password must be 128 characters or fewer"}), 400
     conn = get_db_connection()
     try:
+        acquire_vendor_mutation_locks(conn, [g.vendor_id])
         ensure_academic_access_tables(conn)
         cursor = conn.cursor()
         cursor.execute("SELECT vendor_id, role FROM system_users WHERE LOWER(username) = LOWER(?)", (username,))
         existing = cursor.fetchone()
         if existing:
             return jsonify({"error": "Email address is already registered"}), 409
+        assert_capacity(conn, g.vendor_id, "staff_users")
         cursor.execute(
             """INSERT INTO system_users
                (username, password, password_plain, role, vendor_id, has_set_password, force_password_change)
@@ -301,6 +307,7 @@ def academic_year_admin_delete(username):
         return role_error
     conn = get_db_connection()
     try:
+        acquire_vendor_mutation_locks(conn, [g.vendor_id])
         ensure_academic_access_tables(conn)
         normalized = normalize_login_email(username)
         if not branch_admin_can_manage_year_admin(conn, g.vendor_id, g.username, normalized):
@@ -344,11 +351,13 @@ def academic_branch_admin_create():
         return jsonify({"error": "Password must contain 8 to 128 characters"}), 400
     conn = get_db_connection()
     try:
+        acquire_vendor_mutation_locks(conn, [g.vendor_id])
         ensure_academic_access_tables(conn)
         cursor = conn.cursor()
         cursor.execute("SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?)", (username,))
         if cursor.fetchone():
             return jsonify({"error": "Email address is already registered"}), 409
+        assert_capacity(conn, g.vendor_id, "staff_users")
         cursor.execute(
             """INSERT INTO system_users
                (username, password, password_plain, role, vendor_id, has_set_password, force_password_change)
@@ -802,8 +811,14 @@ def academic_promotion_queue_apply(batch_id):
     try:
         ensure_promotion_queue_tables(conn)
         results = apply_promotion_batch(conn, g.vendor_id, batch_id, g.username)
+        graduated_count = sum(1 for item in results if item.get("action") == "graduate")
         log_audit(
-            "promotion_queue_applied", {"batch_id": batch_id, "student_count": len(results)},
+            "promotion_queue_applied", {
+                "batch_id": batch_id,
+                "student_count": len(results),
+                "promoted_count": len(results) - graduated_count,
+                "graduated_count": graduated_count,
+            },
             target_vendor_id=g.vendor_id,
         )
         return jsonify({"success": True, "results": results})

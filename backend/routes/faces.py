@@ -41,6 +41,11 @@ from services.display_id_service import (
     compact_vendor_display_ids,
     is_retryable_transaction_error,
 )
+from services.subscription_capacity_service import (
+    SubscriptionCapacityError,
+    assert_capacity,
+    assert_face_profile_capacity,
+)
 from services.person_image_cache_service import (
     PRIVATE_IMAGE_CACHE_CONTROL,
     PRIVATE_IMAGE_REDIRECT_CACHE_CONTROL,
@@ -1161,8 +1166,14 @@ def upload_face():
     try:
         if vendor_id:
             acquire_vendor_mutation_locks(conn, [vendor_id])
+        student_record_flow = is_student_vertical(vertical)
+        if vendor_id and server_bulk_embeddings:
+            if person_id:
+                assert_face_profile_capacity(conn, vendor_id, person_id)
+            else:
+                assert_capacity(conn, vendor_id, "face_profiles")
         # 2. Employee Limit Check & Operation
-        if not person_id and vendor_id:
+        if not person_id and vendor_id and not student_record_flow:
             # New mobile enrolments for a vendor share one sequence. Serialize
             # the limit check and MAX+1 allocation so concurrent devices cannot
             # assign the same display ID.
@@ -1615,6 +1626,12 @@ def upload_face():
         except Exception:
             pass
         return jsonify({"error": str(e)}), 409
+    except SubscriptionCapacityError as e:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return jsonify({"error": str(e), "code": e.code, "resource": e.resource}), e.status
     except Exception as e:
         try:
             conn.rollback()

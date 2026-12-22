@@ -212,6 +212,7 @@ const SuperAdminDashboard = () => {
     start_date: '', end_date: '',
     cost_per_user: '', cost_per_employee: '', // Explicit costs
     max_users: '', max_employees: '',
+    max_staff_users: '', max_active_students: '', max_face_profiles: '',
     max_web_sessions: '',
     xchat_billing_mode: 'payg', xchat_token_limit: '1000000', xchat_tokens_used: 0,
     xchat_input_tokens: 0, xchat_output_tokens: 0, xchat_tokens_billed: 0,
@@ -518,6 +519,11 @@ const SuperAdminDashboard = () => {
     const n = Number(value);
     if (!Number.isFinite(n) || n < 1) return fallback;
     return Math.floor(n);
+  };
+  const normalizeOptionalLimit = value => {
+    if (value == null || String(value).trim() === '') return null;
+    const parsed = Number.parseInt(value, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
   };
 
   // --- New Tab & Details State ---
@@ -1482,6 +1488,9 @@ const SuperAdminDashboard = () => {
           max_mobile_devices: normalizePositiveInt(liveMaxUsers, 1),
           max_employees: normalizePositiveInt(liveMaxEmployees, 1),
           max_web_sessions: normalizePositiveInt(liveMaxWeb, 1),
+          max_staff_users: normalizeOptionalLimit(newVendor.max_staff_users),
+          max_active_students: normalizeOptionalLimit(newVendor.max_active_students),
+          max_face_profiles: normalizeOptionalLimit(newVendor.max_face_profiles),
           plan_type: 'custom',
           features: newVendor.features,
           xchat_billing_mode: newVendor.xchat_billing_mode || 'payg',
@@ -1500,6 +1509,9 @@ const SuperAdminDashboard = () => {
             ...prev,
             max_users: sub.max_users != null ? String(sub.max_users) : prev.max_users,
             max_employees: sub.max_employees != null ? String(sub.max_employees) : prev.max_employees,
+            max_staff_users: sub.max_staff_users != null ? String(sub.max_staff_users) : '',
+            max_active_students: sub.max_active_students != null ? String(sub.max_active_students) : '',
+            max_face_profiles: sub.max_face_profiles != null ? String(sub.max_face_profiles) : '',
             max_web_sessions: sub.max_web_sessions != null ? String(sub.max_web_sessions) : prev.max_web_sessions,
             cost_per_user: sub.cost_per_user != null ? sub.cost_per_user : prev.cost_per_user,
             cost_per_employee: sub.cost_per_employee != null ? sub.cost_per_employee : prev.cost_per_employee,
@@ -1516,6 +1528,9 @@ const SuperAdminDashboard = () => {
             ...v,
             max_users: sub.max_users ?? v.max_users,
             max_employees: sub.max_employees ?? v.max_employees,
+            max_staff_users: sub.max_staff_users ?? null,
+            max_active_students: sub.max_active_students ?? null,
+            max_face_profiles: sub.max_face_profiles ?? null,
             max_web_sessions: sub.max_web_sessions ?? v.max_web_sessions,
             cost_per_user: sub.cost_per_user ?? v.cost_per_user,
             cost_per_employee: sub.cost_per_employee ?? v.cost_per_employee,
@@ -1552,6 +1567,9 @@ const SuperAdminDashboard = () => {
           max_mobile_devices: normalizePositiveInt(liveMaxUsers, 5),
           max_employees: normalizePositiveInt(liveMaxEmployees, 50),
           max_web_sessions: normalizePositiveInt(liveMaxWeb, 1),
+          max_staff_users: normalizeOptionalLimit(newVendor.max_staff_users),
+          max_active_students: normalizeOptionalLimit(newVendor.max_active_students),
+          max_face_profiles: normalizeOptionalLimit(newVendor.max_face_profiles),
           retention_days: normalizePositiveInt(newVendor.retention_days, 90),
           owners: newVendor.owners || []
         }, {
@@ -1597,6 +1615,7 @@ const SuperAdminDashboard = () => {
         start_date: '', end_date: '',
         cost_per_user: '', cost_per_employee: '',
         max_users: '', max_employees: '',
+        max_staff_users: '', max_active_students: '', max_face_profiles: '',
         max_web_sessions: '',
         xchat_billing_mode: 'payg', xchat_token_limit: '1000000', xchat_tokens_used: 0,
         xchat_input_tokens: 0, xchat_output_tokens: 0, xchat_tokens_billed: 0,
@@ -1641,6 +1660,9 @@ const SuperAdminDashboard = () => {
       cost_per_employee: vendor.cost_per_employee != null ? vendor.cost_per_employee : '',
       max_users: vendor.max_users != null ? String(vendor.max_users) : '',
       max_employees: vendor.max_employees != null ? String(vendor.max_employees) : '',
+      max_staff_users: vendor.max_staff_users != null ? String(vendor.max_staff_users) : '',
+      max_active_students: vendor.max_active_students != null ? String(vendor.max_active_students) : '',
+      max_face_profiles: vendor.max_face_profiles != null ? String(vendor.max_face_profiles) : '',
       max_web_sessions: String(normalizePositiveInt(vendor.max_web_sessions, 1)),
       xchat_billing_mode: vendor.xchat_billing_mode || 'payg',
       xchat_token_limit: String(vendor.xchat_token_limit != null ? vendor.xchat_token_limit : 0),
@@ -1696,6 +1718,9 @@ const SuperAdminDashboard = () => {
           cost_per_employee: sub.cost_per_employee != null ? sub.cost_per_employee : prev.cost_per_employee,
           max_users: sub.max_users != null ? String(sub.max_users) : prev.max_users,
           max_employees: sub.max_employees != null ? String(sub.max_employees) : prev.max_employees,
+          max_staff_users: sub.max_staff_users != null ? String(sub.max_staff_users) : '',
+          max_active_students: sub.max_active_students != null ? String(sub.max_active_students) : '',
+          max_face_profiles: sub.max_face_profiles != null ? String(sub.max_face_profiles) : '',
           max_web_sessions: sub.max_web_sessions != null ? String(sub.max_web_sessions) : prev.max_web_sessions,
           xchat_billing_mode: sub.xchat_billing_mode || prev.xchat_billing_mode,
           xchat_token_limit: String(sub.xchat_token_limit != null ? sub.xchat_token_limit : prev.xchat_token_limit),
@@ -1729,6 +1754,9 @@ const SuperAdminDashboard = () => {
             cost_per_employee: sub.cost_per_employee != null ? sub.cost_per_employee : prev.cost_per_employee,
             max_users: sub.max_users != null ? String(sub.max_users) : prev.max_users,
             max_employees: sub.max_employees != null ? String(sub.max_employees) : prev.max_employees,
+            max_staff_users: sub.max_staff_users != null ? String(sub.max_staff_users) : '',
+            max_active_students: sub.max_active_students != null ? String(sub.max_active_students) : '',
+            max_face_profiles: sub.max_face_profiles != null ? String(sub.max_face_profiles) : '',
             max_web_sessions: sub.max_web_sessions != null ? String(sub.max_web_sessions) : prev.max_web_sessions,
             xchat_billing_mode: sub.xchat_billing_mode || prev.xchat_billing_mode,
             xchat_token_limit: String(sub.xchat_token_limit != null ? sub.xchat_token_limit : prev.xchat_token_limit),
@@ -2292,6 +2320,7 @@ const SuperAdminDashboard = () => {
                   start_date: '', end_date: '',
                   cost_per_user: '', cost_per_employee: '',
                   max_users: '', max_employees: '',
+                  max_staff_users: '', max_active_students: '', max_face_profiles: '',
                   max_web_sessions: '',
                   xchat_billing_mode: 'payg', xchat_token_limit: '1000000', xchat_tokens_used: 0,
                   xchat_input_tokens: 0, xchat_output_tokens: 0, xchat_tokens_billed: 0,
@@ -4422,7 +4451,7 @@ const SuperAdminDashboard = () => {
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">
-                      Max Employees
+                      Max Workforce Employees
                       {serverSubEcho && (
                         <span className="ml-2 text-xs text-slate-500">(Saved: {serverSubEcho.max_employees})</span>
                       )}
@@ -4455,6 +4484,30 @@ const SuperAdminDashboard = () => {
                       min="1"
                       placeholder="Default: 1"
                     />
+                  </div>
+                  <div className="md:col-span-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-4">
+                    <div className="mb-3">
+                      <p className="text-sm font-bold text-slate-800">Academic capacity</p>
+                      <p className="mt-1 text-xs text-slate-500">These limits are independent. Leave a field blank for unlimited capacity. Bulk imports have no per-file row limit.</p>
+                    </div>
+                    <div className="grid gap-3 md:grid-cols-3">
+                      {[
+                        ['max_staff_users', 'Staff login accounts', serverSubEcho?.capacity?.staff_users?.used ?? editingVendor?.staff_user_count ?? 0],
+                        ['max_active_students', 'Active students', serverSubEcho?.capacity?.active_students?.used ?? editingVendor?.active_student_count ?? 0],
+                        ['max_face_profiles', 'Face profiles', serverSubEcho?.capacity?.face_profiles?.used ?? editingVendor?.face_profile_count ?? 0],
+                      ].map(([field, label, used]) => <label key={field} className="text-xs font-medium text-slate-600">
+                        <span className="flex items-center justify-between gap-2"><span>{label}</span><span className="font-normal text-slate-500">Used: {used}</span></span>
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={newVendor[field] ?? ''}
+                          onChange={event => setNewVendor(current => ({ ...current, [field]: event.target.value }))}
+                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white p-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                          placeholder="Unlimited"
+                        />
+                      </label>)}
+                    </div>
                   </div>
                   {(newVendor.features || []).includes('xchat_ai') && (
                     <div className="md:col-span-2 rounded-xl border border-violet-200 bg-white p-4">
@@ -5016,7 +5069,9 @@ const SuperAdminDashboard = () => {
                     setEditingVendor(null);
                     setNewVendor({
                       company_name: '', contact_person: '', phone: '', email: '',
-                      start_date: '', end_date: '', cost: '', max_users: '',
+                      start_date: '', end_date: '', cost: '', max_users: '', max_employees: '',
+                      max_staff_users: '', max_active_students: '', max_face_profiles: '',
+                      max_web_sessions: '',
                       admin_username: '', admin_password: '',
                       user_username: '', user_password: '',
                       vertical: '',

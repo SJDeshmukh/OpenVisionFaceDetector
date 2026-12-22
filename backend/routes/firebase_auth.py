@@ -30,6 +30,8 @@ from services.login_identity_service import (
     normalize_login_email,
 )
 from services.staff_navigation_service import load_staff_nav_items_for_features
+from services.display_id_service import acquire_vendor_mutation_locks
+from services.subscription_capacity_service import SubscriptionCapacityError, assert_capacity
 
 
 logger = logging.getLogger(__name__)
@@ -171,6 +173,8 @@ def _resolve_account(conn, identity):
             )
     elif staff_matches:
         staff = staff_matches[0]
+        acquire_vendor_mutation_locks(conn, [staff["vendor_id"]])
+        assert_capacity(conn, staff["vendor_id"], "staff_users")
         cursor.execute(
             """INSERT INTO system_users
                    (username, password, password_plain, role, vendor_id, person_id,
@@ -309,6 +313,9 @@ def google_login():
         except ValueError as exc:
             conn.rollback()
             return jsonify({"error": str(exc), "code": "GOOGLE_ACCOUNT_CONFLICT"}), 409
+        except SubscriptionCapacityError as exc:
+            conn.rollback()
+            return jsonify({"error": str(exc), "code": exc.code, "resource": exc.resource}), exc.status
 
         vendor_id = account.get("vendor_id")
         if not vendor_id:
