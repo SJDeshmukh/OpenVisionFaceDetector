@@ -34,6 +34,7 @@ from flask import Blueprint, request, jsonify, g
 
 attendance_class_bp = Blueprint('attendance_class_bp', __name__)
 logger = logging.getLogger(__name__)
+MAX_CLASS_BATCH_IMAGE_BYTES = 20 * 1024 * 1024
 
 
 def _faculty_scope_allowed(conn, class_year, division, branch):
@@ -118,19 +119,22 @@ def class_batch_add(valid_data: ClassBatchAddSchema):
     _t_upload_total = time.time()
     for idx, f in enumerate(files):
         _t_img = time.time()
-        raw = f.read()
+        raw = f.read(MAX_CLASS_BATCH_IMAGE_BYTES + 1)
+        if not raw or len(raw) > MAX_CLASS_BATCH_IMAGE_BYTES:
+            conn.rollback(); conn.close()
+            return jsonify({"error": "Each attendance image must be a non-empty file no larger than 20 MB"}), 413
         raw_kb = len(raw) / 1024
         # Ensure image is in a browser-supported format (convert HEIC/etc to JPEG)
         _t_decode = time.time()
         bgr = decode_image_to_bgr(raw)
-        if bgr is not None:
-            ok, buf = cv2.imencode('.jpg', bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            if ok:
-                img_b64 = 'data:image/jpeg;base64,' + base64.b64encode(buf).decode('ascii')
-            else:
-                img_b64 = 'data:image/jpeg;base64,' + base64.b64encode(raw).decode('ascii')
-        else:
-            img_b64 = 'data:image/jpeg;base64,' + base64.b64encode(raw).decode('ascii')
+        if bgr is None:
+            conn.rollback(); conn.close()
+            return jsonify({"error": f"{f.filename or 'Selected file'} is not a valid supported image"}), 400
+        ok, buf = cv2.imencode('.jpg', bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok:
+            conn.rollback(); conn.close()
+            return jsonify({"error": f"{f.filename or 'Selected file'} could not be prepared for processing"}), 400
+        img_b64 = 'data:image/jpeg;base64,' + base64.b64encode(buf).decode('ascii')
             
         _t_encode_done = time.time()
         item_id = uuid.uuid4().hex[:12]

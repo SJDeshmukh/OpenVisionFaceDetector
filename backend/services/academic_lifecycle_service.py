@@ -691,7 +691,7 @@ def _sync_face_scope(cursor, vendor_id, person_id, enrollment):
 
 def enroll_student(
     conn, vendor_id, person_id, payload, actor, source="MANUAL", *,
-    ensure_schema=True, commit=True, previous_status=None,
+    ensure_schema=True, commit=True, previous_status=None, force_transition=False,
 ):
     scope = validate_enrollment_scope(conn, vendor_id, payload, ensure_schema=ensure_schema)
     cursor = conn.cursor()
@@ -712,6 +712,8 @@ def enroll_student(
         "effective_to", "source", "change_reason",
     ]
     existing = _row_dict(cursor.fetchone(), columns)
+    if force_transition:
+        existing = None
     reason = str(payload.get("change_reason") or "Initial enrollment").strip()[:255]
     if existing:
         changed = existing.get("roll_number") != scope["roll_number"] or existing.get("class_id") != class_id

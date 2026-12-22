@@ -36,6 +36,20 @@ def test_backend_startup_is_not_coupled_to_whatsapp_gateway():
     assert "${WHATSAPP_SERVICE}" not in backend_unit
     assert "--threads 192" not in backend_unit
     assert "gunicorn_config.py" in backend_unit
+    assert "scripts/schema_control.py verify" in backend_unit
+
+
+def test_deployment_adopts_upgrades_and_verifies_database_before_restart():
+    source = SETUP.read_text(encoding="utf-8")
+
+    bootstrap = source.index('python -c "from database.bootstrap import bootstrap_db; bootstrap_db()"')
+    upgrade = source.index("python scripts/schema_control.py upgrade --adopt-existing")
+    verify = source.index("python scripts/schema_control.py verify")
+    service_install = source.index("Installing application-scoped systemd services")
+
+    assert bootstrap < upgrade < verify < service_install
+    assert source.count("scripts/schema_control.py verify") >= 5
+    assert 'env_set OPENVISION_RUNTIME_BOOTSTRAP "0"' in source
 
 
 def test_bare_setup_preserves_the_installed_database_name():

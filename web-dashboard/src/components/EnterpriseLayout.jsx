@@ -79,11 +79,13 @@ const branchAdminNavItems = [
   { name: 'Academic Reports', path: '/academic-reports', icon: FileText },
   { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
   { name: 'Bulk Attendance', path: '/bulk-image-attendance', icon: ClipboardList },
+  { name: 'Activity Log', path: '/audit-logs', icon: Shield },
 ];
 
 const yearAdminNavItems = [
   { name: 'Year Overview', path: '/institution-access', icon: UserCog },
   { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
+  { name: 'Activity Log', path: '/audit-logs', icon: Shield },
 ];
 
 const roleDisplayName = (user) => {
@@ -277,7 +279,9 @@ export const Sidebar = ({ isOpen, onClose }) => {
         { name: 'College Holidays', path: '/institution-holidays', icon: CalendarClock },
         { name: 'Academic Attendance', path: '/academic-attendance', icon: ClipboardList },
         { name: 'Academic Reports', path: '/academic-reports', icon: FileText },
+        { name: 'Students', path: '/students', icon: GraduationCap },
         { name: 'Parent WhatsApp', path: '/parent-whatsapp-notifications', icon: MessageCircle },
+        { name: 'Activity Log', path: '/audit-logs', icon: Shield },
       ];
       const sectionItems = institutionSections.filter(section => !navItems.some(item => item.path === section.path));
       const dashboardIndex = navItems.findIndex(item => item.path === '/dashboard');

@@ -18,7 +18,8 @@ const AuditLogs = () => {
 
   const fetchLogs = async () => {
     try {
-      const response = await axios.get(`${API_URL}/admin/audit-logs`, {
+      const endpoint = user?.role === 'super_admin' ? '/admin/audit-logs' : '/audit-logs';
+      const response = await axios.get(`${API_URL}${endpoint}`, {
         headers: { Authorization: `Bearer ${user?.token}` }
       });
       setLogs(response.data.logs || []);
@@ -41,13 +42,31 @@ const AuditLogs = () => {
   });
 
   const uniqueActions = [...new Set(logs.map(log => log.action))];
+  const actionHeading = (log) => {
+    if (log?.details && typeof log.details === 'object' && log.details.heading) return log.details.heading;
+    return String(log?.action || 'Activity recorded').replaceAll('_', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
+  };
+  const detailSummary = (details) => {
+    if (!details) return 'No additional details';
+    const parsed = typeof details === 'string' ? (() => { try { return JSON.parse(details); } catch { return { message: details }; } })() : details;
+    return Object.entries(parsed)
+      .filter(([key]) => !['heading', 'status'].includes(key))
+      .map(([key, value]) => `${key.replaceAll('_', ' ')}: ${value}`)
+      .join(' · ') || parsed.status || 'Completed';
+  };
+  const displayTimestamp = (value) => {
+    const raw = String(value || '');
+    const normalized = raw && !/[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? `${raw.replace(' ', 'T')}Z` : raw;
+    const parsed = new Date(normalized);
+    return Number.isNaN(parsed.getTime()) ? raw || '—' : parsed.toLocaleString();
+  };
 
   return (
     <div className="space-y-6 p-6">
       <div className="flex justify-between items-start">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">Audit Logs</h1>
-          <p className="text-slate-500">Immutable record of all administrative actions.</p>
+          <p className="text-slate-500">Timestamped history of administrative creates, edits, transfers and deletions.</p>
         </div>
       </div>
 
@@ -72,7 +91,7 @@ const AuditLogs = () => {
             >
                 <option value="all">All Actions</option>
                 {uniqueActions.map(action => (
-                    <option key={action} value={action}>{action}</option>
+                    <option key={action} value={action}>{actionHeading({ action })}</option>
                 ))}
             </SearchableSelect>
         </div>
@@ -101,7 +120,7 @@ const AuditLogs = () => {
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 font-mono">
                     <div className="flex items-center">
                         <Clock size={14} className="mr-2 text-slate-400" />
-                        {new Date(log.timestamp).toLocaleString()}
+                        {displayTimestamp(log.timestamp)}
                     </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-slate-900">
@@ -111,13 +130,13 @@ const AuditLogs = () => {
                     </div>
                     </td>
                     <td className="px-6 py-4 text-sm text-slate-700 font-semibold">
-                    {log.action}
+                    {actionHeading(log)}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">
                      {log.target_vendor_id ? `Vendor #${log.target_vendor_id}` : '-'}
                     </td>
                     <td className="px-6 py-4 text-sm text-slate-500 font-mono text-xs max-w-xs truncate">
-                        {typeof log.details === 'string' ? log.details : JSON.stringify(log.details)}
+                        {detailSummary(log.details)}
                     </td>
                 </tr>
                 ))

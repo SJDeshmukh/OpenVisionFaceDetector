@@ -5,7 +5,7 @@ import Webcam from 'react-webcam';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
-import { Upload, Check, Users, Camera, Loader2, Wand2, Cpu, BookOpen, Plus, Trash2, ChevronDown } from 'lucide-react';
+import { Upload, Check, Users, Camera, Loader2, Wand2, Cpu, BookOpen, Plus, Trash2, ChevronDown, Image as ImageIcon, X } from 'lucide-react';
 import modelManager from '../lib/model-manager';
 import { confirmDialog } from '../lib/dialogService';
 
@@ -53,7 +53,9 @@ const BulkImageAttendance = () => {
   // Default 0.675 in [0, 1] scale corresponds to AdaFace IR101 raw cosine >= 0.35
   const [simThreshold, setSimThreshold] = useState(0.675);
   const peopleById = useRef(null);
-  const [pendingFiles, setPendingFiles] = useState([]); // queued File objects to be scanned together
+  const [pendingFiles, setPendingFiles] = useState([]); // [{ id, file, previewUrl }]
+  const pendingFilesRef = useRef([]);
+  pendingFilesRef.current = pendingFiles;
   const [regenerating, setRegenerating] = useState({});
   const overridesRef = useRef(new Map()); // key: `${itemId}:${faceIndex}` -> dataURL
   const [useClientAI, setUseClientAI] = useState(false);
@@ -167,7 +169,7 @@ const BulkImageAttendance = () => {
 
     setShowWebcam(false);
     setZoomLevel(1);
-    onUploadImages([file]);
+    addFilesToPending([file]);
   };
 
   const handlePinchStart = (e) => {
@@ -541,10 +543,10 @@ const BulkImageAttendance = () => {
 
   const onUploadImages = async (files) => {
     const rawArr = Array.from(files || []).filter(f => f.type.startsWith('image/'));
-    if (rawArr.length === 0) return;
+    if (rawArr.length === 0) return false;
     if (!scopeSelected) {
       alert('Select class scope first');
-      return;
+      return false;
     }
 
     const operationEpoch = batchEpochRef.current;
@@ -620,18 +622,57 @@ const BulkImageAttendance = () => {
       if (id && operationEpoch === batchEpochRef.current) {
         await fetchBatchStatus(id, operationEpoch);
       }
+      return true;
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Detection failed');
+      return false;
     } finally {
       setLoading(false);
     }
   };
 
   const addFilesToPending = (files) => {
-    const rawArr = Array.from(files || []).filter(f => f.type.startsWith('image/'));
-    if (rawArr.length === 0) return;
-    setPendingFiles(prev => [...prev, ...rawArr]);
+    const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
+    const maxBytes = 20 * 1024 * 1024;
+    const selected = Array.from(files || []);
+    const accepted = selected.filter(file => allowedTypes.has(String(file.type || '').toLowerCase()) && file.size > 0 && file.size <= maxBytes);
+    const rejected = selected.length - accepted.length;
+    if (rejected > 0) {
+      alert(`${rejected} file${rejected === 1 ? '' : 's'} skipped. Use JPEG, PNG, WebP or HEIC images up to 20 MB each.`);
+    }
+    if (accepted.length === 0) return;
+    setPendingFiles(previous => {
+      const existing = new Set(previous.map(item => `${item.file.name}:${item.file.size}:${item.file.lastModified}`));
+      const additions = accepted
+        .filter(file => !existing.has(`${file.name}:${file.size}:${file.lastModified}`))
+        .map(file => ({
+          id: `${Date.now()}-${crypto.randomUUID?.() || Math.random().toString(36).slice(2)}`,
+          file,
+          previewUrl: URL.createObjectURL(file),
+        }));
+      return [...previous, ...additions];
+    });
   };
+
+  const removePendingFile = (id) => {
+    setPendingFiles(previous => {
+      const removed = previous.find(item => item.id === id);
+      if (removed) URL.revokeObjectURL(removed.previewUrl);
+      return previous.filter(item => item.id !== id);
+    });
+  };
+
+  const clearPendingFiles = () => {
+    setPendingFiles(previous => {
+      previous.forEach(item => URL.revokeObjectURL(item.previewUrl));
+      return [];
+    });
+  };
+
+  useEffect(() => () => {
+    pendingFilesRef.current.forEach(item => URL.revokeObjectURL(item.previewUrl));
+  }, []);
+
   const scanPendingFiles = async () => {
     if (pendingFiles.length === 0) {
       alert('Please add images to scan');
@@ -641,10 +682,12 @@ const BulkImageAttendance = () => {
       alert('Select class scope first');
       return;
     }
-    try {
-      await onUploadImages(pendingFiles);
-      setPendingFiles([]);
-    } catch (e) { }
+    const queued = [...pendingFiles];
+    const uploaded = await onUploadImages(queued.map(item => item.file));
+    if (!uploaded) return;
+    const uploadedIds = new Set(queued.map(item => item.id));
+    queued.forEach(item => URL.revokeObjectURL(item.previewUrl));
+    setPendingFiles(previous => previous.filter(item => !uploadedIds.has(item.id)));
   };
 
   const commitBatchAssignments = async ({ silent = false } = {}) => {
@@ -760,7 +803,7 @@ const BulkImageAttendance = () => {
       setFaces([]);
       setAssign({});
       setAssignmentSources({});
-      setPendingFiles([]);
+      clearPendingFiles();
       setFrameViews({});
       setFaceViews({});
       setRegenerating({});
@@ -1063,10 +1106,10 @@ const BulkImageAttendance = () => {
             title={!scopeSelected ? 'Select a class first' : !selectedLectureId ? 'Waiting for the attendance session and roster' : isProcessing ? 'Wait for the current images to finish processing' : 'Upload attendance images'}
             className={`inline-flex items-center gap-2 px-4 py-2 ${!canUpload ? 'bg-slate-200 text-slate-500 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer'} rounded-lg transition-colors`}
           >
-            <><Upload size={18} /><span>Upload Images</span></>
+            <><Upload size={18} /><span>Select Images</span></>
             <input
               type="file"
-              accept="image/*"
+              accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
               multiple
               className="hidden"
               disabled={!canUpload}
@@ -1076,20 +1119,6 @@ const BulkImageAttendance = () => {
               }}
             />
           </label>
-          <button
-            onClick={scanPendingFiles}
-            disabled={!scopeSelected || pendingFiles.length === 0 || !selectedLectureId || isProcessing || loading || isSavingAssignments}
-            className="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-2"
-            title={isSavingAssignments ? 'Wait for assignments to finish saving' : isProcessing ? 'Wait for current images to finish processing' : loading ? 'Uploading images…' : 'Queue images one-by-one, then press to scan'}
-          >
-            {isProcessing ? (
-              <><Loader2 size={16} className="animate-spin" /><span>Processing... ({batchItems.filter(i => i.status === 'done' || i.status === 'failed').length}/{batchItems.length})</span></>
-            ) : loading ? (
-              <><Loader2 size={16} className="animate-spin" /><span>Uploading...</span></>
-            ) : (
-              <span>Scan Attendance ({pendingFiles.length})</span>
-            )}
-          </button>
           <div className="text-sm font-medium flex items-center gap-2">
             {batchItems.some(i => i.status === 'processing' || i.status === 'pending') ? (
               <span className="flex items-center gap-2 text-amber-600 bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-200">
@@ -1147,6 +1176,49 @@ const BulkImageAttendance = () => {
           {/* Client-Side AI option disabled for now */}
         </div>
       </div>
+
+      {pendingFiles.length > 0 && (
+        <section className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm" aria-label="Selected images waiting to be processed">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-2 font-semibold text-slate-800"><ImageIcon size={18} className="text-indigo-600" />Selected Images ({pendingFiles.length})</h2>
+              <p className="mt-0.5 text-xs text-slate-500">Review the images below. Nothing is uploaded until you press Process Images.</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={clearPendingFiles} disabled={loading} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">
+                <Trash2 size={14} /> Clear
+              </button>
+              <button
+                type="button"
+                onClick={scanPendingFiles}
+                disabled={!scopeSelected || !selectedLectureId || isProcessing || loading || isSavingAssignments}
+                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                title="Upload and process the selected images"
+              >
+                {loading ? <><Loader2 size={16} className="animate-spin" />Uploading…</> : <><Cpu size={16} />Process {pendingFiles.length} Image{pendingFiles.length === 1 ? '' : 's'}</>}
+              </button>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
+            {pendingFiles.map((item, index) => (
+              <article key={item.id} className="group overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+                <div className="relative aspect-[4/3] bg-slate-100">
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-xs text-slate-400"><ImageIcon size={20} /><span>Preview unavailable</span></div>
+                  <img src={item.previewUrl} alt={`Selected attendance image ${index + 1}`} className="relative h-full w-full object-cover" onError={event => { event.currentTarget.style.display = 'none'; }} />
+                  <span className="absolute bottom-1.5 left-1.5 rounded bg-slate-950/75 px-1.5 py-0.5 text-[10px] font-medium text-white">{index + 1}</span>
+                  <button type="button" onClick={() => removePendingFile(item.id)} disabled={loading} aria-label={`Remove ${item.file.name}`} title="Remove image" className="absolute right-1.5 top-1.5 rounded-full bg-slate-950/75 p-1 text-white shadow hover:bg-rose-600 disabled:opacity-50">
+                    <X size={14} />
+                  </button>
+                </div>
+                <div className="p-2">
+                  <p className="truncate text-xs font-medium text-slate-700" title={item.file.name}>{item.file.name}</p>
+                  <p className="mt-0.5 text-[10px] text-slate-500">{(item.file.size / (1024 * 1024)).toFixed(1)} MB · Ready</p>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
 
       {batchItems.length > 0 && (
         <div className="space-y-6">

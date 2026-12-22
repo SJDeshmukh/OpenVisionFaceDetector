@@ -5,7 +5,7 @@ import threading
 import collections
 import redis
 from functools import wraps
-from flask import request, jsonify
+from flask import g, request, jsonify
 from origin_policy import get_allowed_web_origins
 
 # Redis setup
@@ -196,3 +196,58 @@ def setup_middleware(app):
         if request.method == 'OPTIONS':
             resp = app.make_default_options_response()
             return add_cors_headers(resp)
+
+    @app.after_request
+    def audit_authenticated_mutations(resp):
+        """Provide safe audit coverage for mutations without domain logging.
+
+        Domain routes should keep calling ``log_audit`` with richer identifiers.
+        This hook fills gaps only; it intentionally records route metadata and
+        never serializes request bodies, headers, query strings, or uploads.
+        """
+        if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+            return resp
+        if request.method == "OPTIONS" or getattr(g, "_domain_audit_logged", False):
+            return resp
+        username = getattr(g, "username", None)
+        vendor_id = getattr(g, "vendor_id", None)
+        if not username or not vendor_id:
+            return resp
+        endpoint = str(request.endpoint or "unknown")
+        # Authentication events have dedicated, deliberately minimal logging;
+        # never let this generic hook inspect or describe credential endpoints.
+        if endpoint.startswith(("auth_bp.", "firebase_auth_bp.")):
+            return resp
+        endpoint_name = endpoint.rsplit(".", 1)[-1]
+        resource = " ".join(part for part in endpoint_name.split("_") if part).strip() or "record"
+        heading_parts = resource.split()
+        if len(heading_parts) > 1 and heading_parts[0].lower() in {"create", "update", "delete", "remove", "save"}:
+            heading_parts = heading_parts[1:]
+        heading_resource = " ".join(heading_parts).title()
+        successful = 200 <= resp.status_code < 400
+        verb = {
+            "DELETE": "deleted",
+            "PUT": "updated",
+            "PATCH": "updated",
+            "POST": "saved",
+        }[request.method]
+        action = f"{resource}_{verb}".replace(" ", "_")
+        try:
+            from utils import log_audit
+            log_audit(
+                action,
+                {
+                    "heading": f"{heading_resource} {verb.title() if successful else 'Failed'}",
+                    "http_method": request.method,
+                    "route": request.url_rule.rule if request.url_rule else request.path,
+                    "response_status": resp.status_code,
+                },
+                target_vendor_id=vendor_id,
+                status="success" if successful else "failed",
+                actor=username,
+            )
+        except Exception:
+            # Auditing must never change the API response, but log_audit itself
+            # remains fail-safe and database-backed for normal operation.
+            pass
+        return resp

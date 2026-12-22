@@ -1,1 +1,21 @@
-Generic single-database configuration.
+OpenVision PostgreSQL schema control
+====================================
+
+Production schema changes are versioned here and applied before Gunicorn or
+Celery starts.  ``DATABASE_URL`` is read from the environment; credentials must
+never be committed to ``alembic.ini``.
+
+Deployment commands (run from ``backend``):
+
+    python scripts/schema_control.py upgrade --adopt-existing
+    python scripts/schema_control.py verify
+
+``--adopt-existing`` supports the one-time transition of an installation built
+by the historical schema bootstrap.  It refuses to stamp a database unless the
+known OpenVision core tables are present.  Normal service startup only runs
+``verify`` and fails closed when the database revision differs from the code.
+
+New schema work must be an Alembic revision.  Do not add request-time or worker-
+startup DDL.  Additive changes should use bounded transactions and preserve
+existing data.  Destructive changes require a reviewed backup and an explicit
+data migration.

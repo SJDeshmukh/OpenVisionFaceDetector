@@ -308,12 +308,14 @@ register_socket_handlers(socketio)
 # Ensure database is always accessed from the same location (backend directory)
 # Database utilities imported from utils
 
-# Database schema initialization and bootstrap
-# We run this on import so it executes under Gunicorn/Docker workers
-try:
-    bootstrap_db()
-except Exception as e:
-    print(f"Database bootstrap failed: {e}", flush=True)
+# Production deployments bootstrap and migrate once before services start.
+# The default remains enabled for local/legacy environments that have not yet
+# adopted deployment-managed migrations.
+if os.environ.get("OPENVISION_RUNTIME_BOOTSTRAP", "1").strip().lower() in {"1", "true", "yes"}:
+    try:
+        bootstrap_db()
+    except Exception as e:
+        print(f"Database bootstrap failed: {e}", flush=True)
 
 # Backward-compatible test/maintenance entry points. Schema initialization is
 # centralized in database.bootstrap; old scripts still import these names.
@@ -430,6 +432,9 @@ app.register_blueprint(academic_bp, url_prefix='/api')
 
 from routes.notification_center import notification_center_bp
 app.register_blueprint(notification_center_bp, url_prefix='/api')
+
+from routes.audit import audit_bp
+app.register_blueprint(audit_bp, url_prefix='/api')
 
 from routes.weather_theme import weather_theme_bp
 app.register_blueprint(weather_theme_bp, url_prefix='/api')

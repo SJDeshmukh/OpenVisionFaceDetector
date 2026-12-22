@@ -938,8 +938,15 @@ def postgres_available():
     except Exception:
         return False
 
-def ensure_audit_logs_table():
-    conn = get_db_connection()
+def ensure_audit_logs_table(conn=None):
+    """Ensure the shared audit table exists.
+
+    ``log_audit`` already owns a connection, while bootstrap callers do not.
+    Supporting both avoids the historical signature mismatch that caused audit
+    writes to be swallowed by ``log_audit``'s fail-safe exception handler.
+    """
+    owns_connection = conn is None
+    conn = conn or get_db_connection()
     c = conn.cursor()
     try:
         is_pg = getattr(conn, "_is_pg", False)
@@ -984,18 +991,24 @@ def ensure_audit_logs_table():
     except Exception:
         pass
     finally:
-        conn.close()
+        if owns_connection:
+            conn.close()
 
 def log_audit(action, details=None, target_vendor_id=None, status="success", actor=None):
+    conn = None
     try:
-        from flask import request
+        from flask import g, has_request_context, request
         from services.auth_service import verify_token
         
         conn = get_db_connection()
-        ensure_audit_logs_table(conn)
         c = conn.cursor()
         actor_username = actor
         actor_role = None
+
+        if has_request_context():
+            actor_username = actor_username or getattr(g, "username", None)
+            actor_role = getattr(g, "user_role", None)
+            target_vendor_id = target_vendor_id or getattr(g, "vendor_id", None)
         
         if not actor_username:
             try:
@@ -1013,8 +1026,8 @@ def log_audit(action, details=None, target_vendor_id=None, status="success", act
             actor_username = 'system'
 
         try:
-            ip = request.remote_addr
-        except:
+            ip = request.remote_addr if has_request_context() else '0.0.0.0'
+        except Exception:
             ip = '0.0.0.0'
 
         payload = {"status": status}
@@ -1027,10 +1040,14 @@ def log_audit(action, details=None, target_vendor_id=None, status="success", act
              (actor_username, actor_role, target_vendor_id, action, json.dumps(payload), ip))
         conn.commit()
         conn.close()
+        conn = None
+        if has_request_context():
+            g._domain_audit_logged = True
     except Exception:
         try:
-            conn.close()
-        except:
+            if conn is not None:
+                conn.close()
+        except Exception:
             pass
 
 def vendor_has_feature(vendor_id, feature_name):

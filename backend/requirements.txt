@@ -12,6 +12,7 @@ pillow-heif
 flask-sqlalchemy
 pydantic
 sqlalchemy
+alembic>=1.13,<2
 
 # Data processing
 numpy>=1.26,<2.0.0

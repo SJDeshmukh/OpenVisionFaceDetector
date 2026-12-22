@@ -257,6 +257,49 @@ def test_reupload_is_idempotent_and_new_session_preserves_history(academic_db):
     assert academic_db.execute("SELECT department FROM faces WHERE id = 1").fetchone()[0] == "CSE"
 
 
+def test_effective_dated_transfer_preserves_previous_enrollment(academic_db):
+    session_id = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
+    program_id = _program(academic_db)
+    original, _ = enroll_student(
+        academic_db, 8, 1,
+        {
+            "academic_session_id": session_id,
+            "program_id": program_id,
+            "year_of_study": 1,
+            "semester": 1,
+            "division": "A",
+            "effective_from": "2026-06-01",
+        },
+        "admin@example.com",
+    )
+
+    transferred, result = enroll_student(
+        academic_db, 8, 1,
+        {
+            "academic_session_id": session_id,
+            "program_id": program_id,
+            "year_of_study": 1,
+            "semester": 1,
+            "division": "B",
+            "effective_from": "2026-09-15",
+            "change_reason": "Approved division transfer",
+        },
+        "branch@example.com",
+        source="TRANSFER",
+        previous_status="TRANSFERRED",
+        force_transition=True,
+    )
+
+    assert result == "created"
+    assert transferred["id"] != original["id"]
+    history = list_enrollments(academic_db, 8, person_id=1)
+    assert {row["status"] for row in history} == {"ACTIVE", "TRANSFERRED"}
+    previous = next(row for row in history if row["status"] == "TRANSFERRED")
+    assert previous["effective_to"] == "2026-09-14"
+    assert resolve_enrollment(academic_db, 8, 1, "2026-08-01")["division"] == "A"
+    assert resolve_enrollment(academic_db, 8, 1, "2026-10-01")["division"] == "B"
+
+
 def test_enrollment_preserves_explicit_class_when_equivalent_rows_exist(academic_db):
     session_id = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
     program_id = _program(academic_db)

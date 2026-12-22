@@ -2006,11 +2006,19 @@ log "Initializing and validating the PostgreSQL schema"
 (
     cd "$SCRIPT_DIR/backend"
     export PYTHONPATH="$SCRIPT_DIR/backend:$SCRIPT_DIR"
-    python -c "from db_factory import init_schemas; init_schemas()"
+    python -c "from database.bootstrap import bootstrap_db; bootstrap_db()"
+    # Existing installations were created before Alembic became authoritative.
+    # Adopt only a recognized OpenVision schema, apply new revisions, then fail
+    # the deployment if the database is not exactly at the checked-in head.
+    python scripts/schema_control.py upgrade --adopt-existing
+    python scripts/schema_control.py verify
     if [ "$MIGRATE_SQLITE" = "1" ]; then
         python -c "import sys; from migrate_to_postgres import run_safe_migration; sys.exit(0 if run_safe_migration() else 1)"
     fi
 )
+# Schema changes and bootstrap backfills are deployment responsibilities.  This
+# prevents every Gunicorn worker and Celery import from attempting DDL at once.
+env_set OPENVISION_RUNTIME_BOOTSTRAP "0"
 PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -U openvision_app -d "$APP_DB_NAME" -tAc \
     "SELECT CASE WHEN to_regclass('public.vendors') IS NOT NULL THEN 1 ELSE 0 END" | grep -q 1 \
     || die "PostgreSQL schema validation failed: vendors table is missing"
@@ -2035,6 +2043,7 @@ Environment="PYTHONPATH=${SCRIPT_DIR}/backend:${SCRIPT_DIR}"
 EnvironmentFile=${ENV_FILE}
 # Keep request concurrency bounded on small instances. The checked-in config
 # permits explicit environment overrides without creating hundreds of threads.
+ExecStartPre=${SCRIPT_DIR}/backend/.venv/bin/python ${SCRIPT_DIR}/backend/scripts/schema_control.py verify
 ExecStart=${SCRIPT_DIR}/backend/.venv/bin/gunicorn --config ${SCRIPT_DIR}/backend/gunicorn_config.py app:app
 Restart=on-failure
 RestartSec=5
@@ -2067,6 +2076,7 @@ Environment="OPENBLAS_NUM_THREADS=1"
 Environment="FORCE_3D_ENGINE=1"
 Environment="PREWARM_AI_MODELS=1"
 EnvironmentFile=${ENV_FILE}
+ExecStartPre=${SCRIPT_DIR}/backend/.venv/bin/python ${SCRIPT_DIR}/backend/scripts/schema_control.py verify
 ExecStartPre=${SCRIPT_DIR}/backend/.venv/bin/python ${SCRIPT_DIR}/backend/scripts/declare_celery_topology.py
 ExecStart=${SCRIPT_DIR}/backend/.venv/bin/celery -A celery_app worker --loglevel=info --concurrency=1 --pool=threads --max-tasks-per-child=500 --prefetch-multiplier=1 -Q face_priority -n face@%H
 Restart=on-failure
@@ -2099,6 +2109,7 @@ Environment="MKL_NUM_THREADS=1"
 Environment="OPENBLAS_NUM_THREADS=1"
 Environment="PREWARM_AI_MODELS=0"
 EnvironmentFile=${ENV_FILE}
+ExecStartPre=${SCRIPT_DIR}/backend/.venv/bin/python ${SCRIPT_DIR}/backend/scripts/schema_control.py verify
 ExecStartPre=${SCRIPT_DIR}/backend/.venv/bin/python ${SCRIPT_DIR}/backend/scripts/declare_celery_topology.py
 ExecStart=${SCRIPT_DIR}/backend/.venv/bin/celery -A celery_app worker --loglevel=info --concurrency=4 --pool=threads --max-tasks-per-child=1000 --prefetch-multiplier=1 -Q notifications,reports,bulk_jobs,maintenance -n io@%H
 Restart=on-failure
@@ -2127,6 +2138,7 @@ WorkingDirectory=${SCRIPT_DIR}/backend
 Environment="PATH=${SCRIPT_DIR}/backend/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="PYTHONPATH=${SCRIPT_DIR}/backend:${SCRIPT_DIR}"
 EnvironmentFile=${ENV_FILE}
+ExecStartPre=${SCRIPT_DIR}/backend/.venv/bin/python ${SCRIPT_DIR}/backend/scripts/schema_control.py verify
 ExecStart=${SCRIPT_DIR}/backend/.venv/bin/celery -A celery_app.celery beat --loglevel=info --schedule=/tmp/openvision-celerybeat-schedule
 Restart=on-failure
 RestartSec=5

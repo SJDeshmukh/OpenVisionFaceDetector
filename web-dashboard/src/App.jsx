@@ -229,6 +229,11 @@ function App() {
                 <Route path="/institution-admins" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="admins" /></FeatureRoute>} />
                 <Route path="/institution-holidays" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="holidays" /></FeatureRoute>} />
                 <Route path="/parent-whatsapp-notifications" element={<FeatureRoute anyOf={['bulk_image_attendance']}><LectureParentNotifications /></FeatureRoute>} />
+                <Route path="/audit-logs" element={<AuditLogs />} />
+                <Route path="/students" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchStudents /></FeatureRoute>} />
+              </Route>
+              <Route element={<ProtectedRoute allowedRoles={['year_admin', 'branch_admin']} />}>
+                <Route path="/audit-logs" element={<AuditLogs />} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin', 'branch_admin', 'rector', 'hod', 'user', 'student', 'staff']} />}>
                 <Route path="/classes" element={<InstitutionClassesRoute><StaffNavigationRoute navKey="classes"><FeatureRoute anyOf={['classes', 'bulk_image_attendance']}><Classes /></FeatureRoute></StaffNavigationRoute></InstitutionClassesRoute>} />
