@@ -355,7 +355,7 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                     return jsonify({"error": "Automatic assignment is below the configured class threshold"}), 409
                 if current_decision != 'matched':
                     conn.close()
-                    return jsonify({"error": "Low-confidence or low-quality faces require manual confirmation"}), 409
+                    return jsonify({"error": "Faces below the configured threshold require manual confirmation"}), 409
             if assignment_source == 'manual_confirm' and not suggested_matches:
                 conn.close()
                 return jsonify({"error": "Manual confirmation must confirm the top recognition result"}), 400

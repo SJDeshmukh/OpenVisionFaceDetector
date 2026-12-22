@@ -11,9 +11,6 @@ from services.bulk_face_engine.config import (
     EMBEDDING_MODEL_VERSION,
 )
 
-HIGH_CONFIDENCE_BLUR_OVERRIDE_MARGIN = 0.08
-
-
 def normalize_embedding(value) -> np.ndarray:
     vector = np.asarray(value, dtype=np.float32).reshape(-1)
     if vector.size == 0 or not np.all(np.isfinite(vector)):
@@ -129,26 +126,16 @@ def classify_face_decision(
     threshold: float = DEFAULT_SIMILARITY_THRESHOLD_01,
 ) -> str:
     suggestions = suggestions if suggestions is not None else (face.get("suggestions") or [])
-    sharpness = face.get("sharpness")
-    pose_yaw = float(face.get("pose_yaw") or 0.0)
-    # A near-profile face is not safe to auto-map regardless of score.
-    if abs(pose_yaw) > 0.55:
-        return "rejected_quality"
     if not suggestions:
         return "unknown"
     top = suggestions[0]
     top_similarity = float(top.get("similarity", 0.0))
     if top_similarity < threshold:
         return "unknown"
-    # AdaFace is designed for low-resolution faces. Permit a very soft crop
-    # only when it clears the configured identity threshold by a safe margin.
-    # It remains visibly labelled as blurred for human review in the UI.
-    if sharpness is not None and float(sharpness) < 15.0:
-        if top_similarity < min(1.0, threshold + HIGH_CONFIDENCE_BLUR_OVERRIDE_MARGIN):
-            return "rejected_quality"
-    # The top-two margin remains useful review metadata, but it must not block
-    # a unique, above-threshold identity from being mapped. Duplicate use of
-    # the same identity inside one image is handled separately below.
+    # Similarity is authoritative for automatic mapping. Blur, pose, and the
+    # top-two margin remain visible review metadata, but do not override an
+    # above-threshold model result. Duplicate identities in one image are
+    # resolved separately by retaining only their strongest crop.
     return "matched"
 
 

@@ -31,9 +31,9 @@ test('the same student can map once in each different source image', () => {
   assert.deepEqual([...winners.keys()], [0, 1]);
 });
 
-test('a high-confidence blurred crop can win without admitting weak blurred crops', () => {
+test('the strongest above-threshold blurred crop wins', () => {
   const faces = [
-    { globalIndex: 0, itemId: 'photo', sharpness: 8, suggestions: [{ person_id: 11, similarity: .72 }] },
+    { globalIndex: 0, itemId: 'photo', sharpness: 8, suggestions: [{ person_id: 11, similarity: .68 }] },
     { globalIndex: 1, itemId: 'photo', sharpness: 8, suggestions: [{ person_id: 11, similarity: .781 }] },
   ];
 
@@ -42,10 +42,10 @@ test('a high-confidence blurred crop can win without admitting weak blurred crop
   assert.deepEqual([...winners.keys()], [1]);
 });
 
-test('an extreme side angle is never auto-mapped even at high confidence', () => {
+test('an above-threshold model result maps even when quality metadata warns', () => {
   const faces = [
     { globalIndex: 0, itemId: 'photo', sharpness: 100, pose_yaw: -.60, suggestions: [{ person_id: 11, similarity: .95 }] },
   ];
 
-  assert.equal(strongestUniqueAutoSuggestions(faces, .675).size, 0);
+  assert.equal(strongestUniqueAutoSuggestions(faces, .675).size, 1);
 });
