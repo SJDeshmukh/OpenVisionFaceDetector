@@ -37,6 +37,7 @@ from services.attendance_action_mode_service import (
 from services.academic_lifecycle_service import (
     AcademicLifecycleError,
     ensure_academic_class,
+    update_academic_class_configuration,
     validate_enrollment_scope,
 )
 
@@ -1071,7 +1072,11 @@ def update_class(cid: int):
             from services.academic_access_service import ensure_academic_access_tables
             ensure_academic_access_tables(conn)
             
-        c.execute("SELECT vendor_id, class_year, division, branch, academic_session_id FROM classes WHERE id = ?", (cid,))
+        c.execute(
+            "SELECT vendor_id, class_year, division, branch, academic_session_id, program_id, "
+            "year_of_study, semester, label FROM classes WHERE id = ?",
+            (cid,),
+        )
         row = c.fetchone()
         if not row or (vendor_id and int(row[0]) != int(vendor_id)):
             conn.close()
@@ -1087,11 +1092,35 @@ def update_class(cid: int):
                 conn.close()
                 return jsonify({"error": "This class is outside your assigned branch"}), 403
         old_year, old_division, old_branch = row[1], row[2], row[3]
-        if row[4] and any(key in data for key in ("class_year", "division", "branch", "academic_session_id", "program_id", "year_of_study", "semester")):
+        if row[4]:
+            result = update_academic_class_configuration(
+                conn, vendor_id, cid, data, g.username, commit=False, ensure_schema=False,
+            )
+            if 'mapped_subjects' in data:
+                mapped_subjects = data.get('mapped_subjects') or []
+                c.execute(
+                    "UPDATE classes SET mapped_subjects = ? WHERE id = ? AND vendor_id = ?",
+                    (json.dumps(mapped_subjects), cid, vendor_id),
+                )
+                from services.academic_access_service import sync_class_faculty_assignments
+                sync_class_faculty_assignments(conn, vendor_id, cid, mapped_subjects, g.username)
+            conn.commit()
             conn.close()
+            cache_delete_vendor_prefix(vendor_id)
+            if result["changed"]:
+                log_audit(
+                    "academic_class_configuration_updated",
+                    {"class_id": cid, "affected_students": result["affected_students"]},
+                    target_vendor_id=vendor_id,
+                    module="academic",
+                    before=result["before"],
+                    after=result["after"],
+                )
             return jsonify({
-                "error": "Academic scope is historical. Create the target class or use promotion instead of rewriting it."
-            }), 409
+                "ok": True,
+                "changed": result["changed"],
+                "affected_students": result["affected_students"],
+            })
         new_year = str(data.get('class_year', old_year) or '').strip()
         new_division = str(data.get('division', old_division) or '').strip()
         new_branch = str(data.get('branch', old_branch) or '').strip()
@@ -1157,6 +1186,12 @@ def update_class(cid: int):
             cache_delete_vendor_prefix(vendor_id)
         conn.close()
         return jsonify({"ok": True})
+    except AcademicLifecycleError as e:
+        try:
+            conn.rollback(); conn.close()
+        except Exception:
+            pass
+        return jsonify({"error": str(e), "code": e.code}), e.status
     except Exception as e:
         try:
             conn.rollback(); conn.close()

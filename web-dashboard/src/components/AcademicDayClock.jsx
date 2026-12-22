@@ -1,7 +1,7 @@
 import { Clock3, MapPin, UserRound } from 'lucide-react';
 
-const DAY_START_MINUTES = 7 * 60;
-const DAY_END_MINUTES = 19 * 60;
+const DEFAULT_DAY_START_MINUTES = 7 * 60;
+const DEFAULT_DAY_END_MINUTES = 19 * 60;
 const CLOCK_CENTRE = 170;
 const CLOCK_RADIUS = 112;
 const CLOCK_CIRCUMFERENCE = 2 * Math.PI * CLOCK_RADIUS;
@@ -56,14 +56,19 @@ const buildTimeline = (entries) => entries
 
 export default function AcademicDayClock({
   entries = [],
+  dayStart = '07:00',
+  dayEnd = '19:00',
   selectedEntryId = null,
   onSelectEntry,
   onSelectSlot,
   disabled = false,
 }) {
   const timeline = buildTimeline(entries);
-  const windowStart = Math.min(DAY_START_MINUTES, ...timeline.map((entry) => Math.floor(entry.start / 60) * 60));
-  const windowEnd = Math.max(DAY_END_MINUTES, ...timeline.map((entry) => Math.ceil(entry.end / 60) * 60));
+  const configuredStart = toMinutes(dayStart) ?? DEFAULT_DAY_START_MINUTES;
+  const configuredEndCandidate = toMinutes(dayEnd) ?? DEFAULT_DAY_END_MINUTES;
+  const configuredEnd = configuredEndCandidate > configuredStart ? configuredEndCandidate : DEFAULT_DAY_END_MINUTES;
+  const windowStart = Math.min(configuredStart, ...timeline.map((entry) => Math.floor(entry.start / 60) * 60));
+  const windowEnd = Math.max(configuredEnd, ...timeline.map((entry) => Math.ceil(entry.end / 60) * 60));
   const windowMinutes = Math.max(60, windowEnd - windowStart);
   const positionedEntries = timeline.map((entry, index) => ({
     ...entry,
@@ -129,7 +134,10 @@ export default function AcademicDayClock({
             <circle cx={CLOCK_CENTRE} cy={CLOCK_CENTRE} r={CLOCK_RADIUS} fill="none" stroke="#e2e8f0" strokeWidth="38" />
             {Array.from({ length: Math.floor(windowMinutes / 60) + 1 }, (_, index) => {
               const minute = windowStart + (index * 60);
-              if (minute > windowEnd) return null;
+              // The start and end of a circular scale share the same point.
+              // Render the start label only; the full range remains visible in
+              // the centre so labels such as 00:00/24:00 never overlap.
+              if (minute >= windowEnd) return null;
               const angle = ((minute - windowStart) / windowMinutes) * 360;
               const lineStart = polarPoint(angle, 132);
               const lineEnd = polarPoint(angle, index % 2 === 0 ? 143 : 139);
@@ -137,7 +145,7 @@ export default function AcademicDayClock({
               return (
                 <g key={minute}>
                   <line x1={lineStart.x} y1={lineStart.y} x2={lineEnd.x} y2={lineEnd.y} stroke="#94a3b8" strokeWidth={index % 2 === 0 ? 1.5 : 1} />
-                  {(index % 2 === 0 || index === 0 || minute === windowEnd) && (
+                  {(index % 2 === 0 || index === 0) && (
                     <text x={label.x} y={label.y} textAnchor="middle" dominantBaseline="middle" className="fill-slate-500 text-[9px] font-medium">
                       {toTime(minute).slice(0, 5)}
                     </text>

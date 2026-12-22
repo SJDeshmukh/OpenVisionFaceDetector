@@ -36,13 +36,14 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     if (!user?.vendor_id || !user?.username) return '';
     return `tapinx:academic-filters:v1:${encodeURIComponent(String(user.vendor_id))}:${encodeURIComponent(String(user.username).toLowerCase())}`;
   }, [user?.vendor_id, user?.username]);
-  const [data, setData] = useState({ branch_scopes: [], classes: [], faculty: [], assignments: [], scope_assignments: [], timetable: [], event_types: [], calendar_events: [], subjects: [] });
+  const [data, setData] = useState({ branch_scopes: [], classes: [], faculty: [], assignments: [], scope_assignments: [], timetable: [], timetable_settings: [], event_types: [], calendar_events: [], subjects: [] });
   const [dataLoaded, setDataLoaded] = useState(false);
   const [filtersHydrated, setFiltersHydrated] = useState(false);
   const [facultyLogin, setFacultyLogin] = useState({ username: '', password: '' });
   const [assignment, setAssignment] = useState({ faculty_username: '', branch_key: '', year_of_study: '', semester: '', subject_name: '' });
   const [subject, setSubject] = useState({ branch_key: '', year_of_study: '', semester: '', name: '' });
   const [entry, setEntry] = useState({ id: '', class_id: '', faculty_username: '', subject_name: '', weekday: '1', period_number: '1', start_time: '', end_time: '', room: '' });
+  const [academicDay, setAcademicDay] = useState({ day_start_time: '07:00', day_end_time: '19:00', teaching_weekdays: [1, 2, 3, 4, 5, 6, 7] });
   const [eventType, setEventType] = useState({ program_id: '', name: '', category: 'EXAM', attendance_mode: 'REQUIRED', color: '#7c3aed' });
   const [calendarEvent, setCalendarEvent] = useState({ class_id: '', event_type_id: '', event_date: '', period_number: '', start_time: '', end_time: '', faculty_username: '', subject_name: '', title: '', room: '', notes: '' });
   const [message, setMessage] = useState('');
@@ -53,7 +54,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     setData({
       branch_scopes: response.branch_scopes || [], classes: response.classes || [],
       faculty: response.faculty || [], assignments: response.assignments || [], scope_assignments: response.scope_assignments || [], timetable: response.timetable || [],
-      event_types: response.event_types || [], calendar_events: response.calendar_events || [], subjects: response.subjects || [],
+      timetable_settings: response.timetable_settings || [], event_types: response.event_types || [], calendar_events: response.calendar_events || [], subjects: response.subjects || [],
     });
     setDataLoaded(true);
   };
@@ -137,6 +138,15 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const selectedDayTimetable = useMemo(
     () => selectedClassTimetable.filter(item => String(item.weekday) === String(entry.weekday)),
     [selectedClassTimetable, entry.weekday],
+  );
+  const selectedTimetableSettings = useMemo(
+    () => data.timetable_settings.find(item => String(item.class_id) === String(entry.class_id)) || {
+      class_id: entry.class_id,
+      day_start_time: '07:00',
+      day_end_time: '19:00',
+      teaching_weekdays: [1, 2, 3, 4, 5, 6, 7],
+    },
+    [data.timetable_settings, entry.class_id],
   );
   const subjectBranchOptions = useMemo(
     () => data.branch_scopes.map(scope => ({
@@ -290,6 +300,23 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       };
     });
   }, [dataLoaded, filtersHydrated, data, subjectBranchOptions]);
+
+  useEffect(() => {
+    const teachingDays = Array.isArray(selectedTimetableSettings.teaching_weekdays)
+      ? selectedTimetableSettings.teaching_weekdays.map(Number).filter(day => day >= 1 && day <= 7)
+      : [1, 2, 3, 4, 5, 6, 7];
+    const normalizedDays = teachingDays.length ? teachingDays : [1, 2, 3, 4, 5, 6, 7];
+    setAcademicDay({
+      day_start_time: String(selectedTimetableSettings.day_start_time || '07:00').slice(0, 5),
+      day_end_time: String(selectedTimetableSettings.day_end_time || '19:00').slice(0, 5),
+      teaching_weekdays: normalizedDays,
+    });
+    setEntry(current => (
+      current.class_id && !normalizedDays.includes(Number(current.weekday))
+        ? { ...current, id: '', weekday: String(normalizedDays[0]), start_time: '', end_time: '', room: '' }
+        : current
+    ));
+  }, [entry.class_id, selectedTimetableSettings]);
   const classLabel = item => `${item.session_code || ''} · ${item.program_code || ''} · Year ${item.year_of_study || item.class_year || ''} · ${item.label || item.division || ''}`;
   const input = 'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800';
   const fieldLabel = 'block text-xs font-medium text-slate-600';
@@ -359,6 +386,26 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       setMessage(entry.id ? 'Academic timetable lecture updated.' : 'Academic timetable lecture added.');
       await load();
     } catch (error) { setMessage(error.response?.data?.error || error.message || 'Unable to save timetable lecture.'); }
+    finally { setBusy(false); }
+  };
+
+  const saveAcademicDay = async event => {
+    event.preventDefault(); setBusy(true); setMessage('');
+    try {
+      if (!entry.class_id) throw new Error('Select a class before configuring its academic day.');
+      if ((toMinutes(academicDay.day_end_time) ?? 0) <= (toMinutes(academicDay.day_start_time) ?? 0)) {
+        throw new Error('Academic day end time must be later than its start time.');
+      }
+      if (!academicDay.teaching_weekdays.length) throw new Error('Select at least one teaching day.');
+      await axios.post(`${API_URL}/academic/timetable-settings`, {
+        class_id: Number(entry.class_id),
+        day_start_time: academicDay.day_start_time,
+        day_end_time: academicDay.day_end_time,
+        teaching_weekdays: academicDay.teaching_weekdays,
+      });
+      setMessage('Academic day and teaching weekdays saved for this class.');
+      await load();
+    } catch (error) { setMessage(error.response?.data?.error || error.message || 'Unable to save the academic day.'); }
     finally { setBusy(false); }
   };
 
@@ -513,7 +560,9 @@ export default function BranchWorkspace({ section = 'faculty' }) {
           <div>
             <p className={fieldLabel}>Day of week</p>
             <div className="mt-1 flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Timetable day">
-              {weekdays.map((day, index) => {
+              {weekdays.map((day, index) => ({ day, index })).filter(({ index }) => (
+                (selectedTimetableSettings.teaching_weekdays || []).map(Number).includes(index + 1)
+              )).map(({ day, index }) => {
                 const value = String(index + 1);
                 const lectureCount = selectedClassTimetable.filter(item => String(item.weekday) === value).length;
                 const active = String(entry.weekday) === value;
@@ -531,10 +580,49 @@ export default function BranchWorkspace({ section = 'faculty' }) {
             </div>
           </div>
         </div>
+
+        <form onSubmit={saveAcademicDay} className="mt-5 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-800">Academic day settings</h3>
+              <p className="mt-1 text-xs text-slate-500">Set the usable clock range and teaching weekdays for the selected class.</p>
+            </div>
+            <button type="submit" disabled={busy || !entry.class_id} className="rounded-lg bg-slate-800 px-3 py-2 text-xs font-semibold text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50">
+              {busy ? 'Saving…' : 'Save academic day'}
+            </button>
+          </div>
+          <div className="mt-4 grid gap-4 lg:grid-cols-[180px_180px_1fr]">
+            <label className={fieldLabel}>Academic day starts<input required disabled={!entry.class_id} type="time" step="300" className={input} value={academicDay.day_start_time} onChange={e => setAcademicDay(value => ({ ...value, day_start_time: e.target.value }))}/></label>
+            <label className={fieldLabel}>Academic day ends<input required disabled={!entry.class_id} type="time" step="300" className={input} value={academicDay.day_end_time} onChange={e => setAcademicDay(value => ({ ...value, day_end_time: e.target.value }))}/></label>
+            <fieldset disabled={!entry.class_id}>
+              <legend className={fieldLabel}>Teaching weekdays</legend>
+              <div className="mt-1 flex flex-wrap gap-2">
+                {weekdays.map((day, index) => {
+                  const weekday = index + 1;
+                  const selected = academicDay.teaching_weekdays.includes(weekday);
+                  return <button
+                    key={day}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setAcademicDay(value => ({
+                      ...value,
+                      teaching_weekdays: selected
+                        ? value.teaching_weekdays.filter(item => item !== weekday)
+                        : [...value.teaching_weekdays, weekday].sort((left, right) => left - right),
+                    }))}
+                    className={`rounded-lg border px-3 py-2 text-xs font-semibold transition ${selected ? 'border-indigo-500 bg-indigo-50 text-indigo-700' : 'border-slate-200 bg-white text-slate-500 hover:border-indigo-300'}`}
+                  >{day.slice(0, 3)}</button>;
+                })}
+              </div>
+            </fieldset>
+          </div>
+        </form>
       </section>
 
       <AcademicDayClock
         entries={selectedDayTimetable}
+        dayStart={selectedTimetableSettings.day_start_time}
+        dayEnd={selectedTimetableSettings.day_end_time}
         selectedEntryId={entry.id}
         disabled={!entry.class_id || busy}
         onSelectEntry={editTimetableEntry}

@@ -43,6 +43,7 @@ from services.academic_access_service import (
     branch_admin_can_access_student,
     class_in_branch_admin_scope,
     save_timetable_entry,
+    save_timetable_settings,
     save_academic_calendar_event,
     save_academic_event_type,
     save_academic_subject,
@@ -449,6 +450,35 @@ def academic_timetable_save():
         conn.commit()
         log_audit("academic_timetable_saved", {"entry_id": entry_id}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True, "id": entry_id})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/timetable-settings", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_timetable_settings_save():
+    if g.user_role != "branch_admin":
+        return jsonify({"error": "Academic timetable permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        settings = save_timetable_settings(
+            conn,
+            g.vendor_id,
+            g.username,
+            g.user_role,
+            request.get_json(silent=True) or {},
+        )
+        conn.commit()
+        log_audit(
+            "academic_timetable_settings_saved",
+            settings,
+            target_vendor_id=g.vendor_id,
+        )
+        return jsonify({"success": True, "settings": settings})
     except Exception as exc:
         conn.rollback()
         return _error(exc)

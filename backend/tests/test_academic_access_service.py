@@ -30,6 +30,7 @@ from services.academic_access_service import (
     replace_branch_admin_scopes,
     replace_year_admin_scopes,
     save_timetable_entry,
+    save_timetable_settings,
     save_academic_calendar_event,
     save_academic_event_type,
     save_academic_subject,
@@ -385,6 +386,64 @@ def test_timetable_rejects_invalid_times_and_resource_overlaps(access_db):
     assert adjacent_id
 
 
+def test_timetable_settings_control_teaching_days_and_hours(access_db):
+    session, program, _, class_id, _ = _structure(access_db)
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    save_academic_subject(access_db, 8, "branch@example.edu", {
+        "class_id": class_id, "name": "Data Structures",
+    })
+    assign_faculty(access_db, 8, "branch@example.edu", "branch_admin", {
+        "faculty_username": "faculty@example.edu", "class_id": class_id,
+        "subject_name": "Data Structures",
+    })
+
+    settings = save_timetable_settings(access_db, 8, "branch@example.edu", "branch_admin", {
+        "class_id": class_id,
+        "day_start_time": "08:00",
+        "day_end_time": "17:00",
+        "teaching_weekdays": [1, 2, 3, 4, 5],
+    })
+    assert settings["teaching_weekdays"] == [1, 2, 3, 4, 5]
+    result = list_academic_access(access_db, 8, "branch@example.edu", "branch_admin")
+    stored = next(item for item in result["timetable_settings"] if item["class_id"] == class_id)
+    assert stored["day_start_time"] == "08:00"
+    assert stored["day_end_time"] == "17:00"
+
+    base_entry = {
+        "class_id": class_id,
+        "faculty_username": "faculty@example.edu",
+        "subject_name": "Data Structures",
+        "period_number": 1,
+        "room": "Lab 1",
+    }
+    with pytest.raises(AcademicLifecycleError) as disabled_day:
+        save_timetable_entry(access_db, 8, "branch@example.edu", "branch_admin", {
+            **base_entry, "weekday": 6, "start_time": "09:00", "end_time": "10:00",
+        })
+    assert disabled_day.value.code == "TIMETABLE_DAY_DISABLED"
+
+    with pytest.raises(AcademicLifecycleError) as outside_hours:
+        save_timetable_entry(access_db, 8, "branch@example.edu", "branch_admin", {
+            **base_entry, "weekday": 1, "start_time": "07:30", "end_time": "08:30",
+        })
+    assert outside_hours.value.code == "TIMETABLE_OUTSIDE_ACADEMIC_DAY"
+
+    entry_id = save_timetable_entry(access_db, 8, "branch@example.edu", "branch_admin", {
+        **base_entry, "weekday": 1, "start_time": "08:00", "end_time": "09:00",
+    })
+    assert entry_id
+    with pytest.raises(AcademicLifecycleError) as existing_conflict:
+        save_timetable_settings(access_db, 8, "branch@example.edu", "branch_admin", {
+            "class_id": class_id,
+            "day_start_time": "09:00",
+            "day_end_time": "17:00",
+            "teaching_weekdays": [1, 2, 3, 4, 5],
+        })
+    assert existing_conflict.value.code == "ACADEMIC_DAY_HAS_CONFLICTS"
+
+
 def test_branch_admin_student_access_is_limited_to_assigned_program(access_db):
     session, program, other_program, allowed, _ = _structure(access_db)
     access_db.execute(
@@ -708,6 +767,12 @@ def test_copy_configuration_and_delete_planned_session(access_db):
         (source_class,),
     )
     access_db.execute(
+        """INSERT INTO academic_timetable_settings
+           (vendor_id, class_id, day_start_time, day_end_time, teaching_weekdays, created_by)
+           VALUES (8, ?, '08:00', '17:00', '[1,2,3,4,5]', 'branch@example.edu')""",
+        (source_class,),
+    )
+    access_db.execute(
         """INSERT INTO academic_institution_holidays
            (vendor_id, academic_session_id, name, holiday_date, created_by)
            VALUES (8, ?, 'Founders Day', '2026-08-01', 'institution@example.edu')""",
@@ -741,6 +806,7 @@ def test_copy_configuration_and_delete_planned_session(access_db):
         "faculty_scope_assignments": 1,
         "faculty_class_assignments": 1,
         "timetable_entries": 1,
+        "timetable_settings": 1,
         "practicals": 1,
         "practical_groups": 1,
     }
@@ -750,6 +816,14 @@ def test_copy_configuration_and_delete_planned_session(access_db):
     ).fetchall()
     assert len(target_classes) == 2
     assert {row["status"] for row in target_classes} == {"ARCHIVED"}
+    copied_setting = access_db.execute(
+        """SELECT day_start_time, day_end_time, teaching_weekdays
+           FROM academic_timetable_settings WHERE class_id = ?""",
+        (target_classes[0]["id"],),
+    ).fetchone()
+    assert copied_setting["day_start_time"] == "08:00"
+    assert copied_setting["day_end_time"] == "17:00"
+    target_class_ids = [row["id"] for row in target_classes]
     assert access_db.execute(
         "SELECT COUNT(*) FROM academic_institution_holidays WHERE academic_session_id = ?",
         (target_session,),
@@ -770,6 +844,10 @@ def test_copy_configuration_and_delete_planned_session(access_db):
     assert deleted == {"classes": 2}
     assert access_db.execute(
         "SELECT COUNT(*) FROM academic_sessions WHERE id = ?", (target_session,),
+    ).fetchone()[0] == 0
+    assert access_db.execute(
+        f"SELECT COUNT(*) FROM academic_timetable_settings WHERE class_id IN ({','.join('?' for _ in target_class_ids)})",
+        target_class_ids,
     ).fetchone()[0] == 0
     assert access_db.execute(
         "SELECT COUNT(*) FROM academic_sessions WHERE id = ?", (source_session,),

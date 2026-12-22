@@ -13,6 +13,9 @@ INSTITUTION_ADMIN_ROLES = {"super_admin", "vendor_admin", "admin", "owner"}
 ACADEMIC_ACCESS_ROLES = INSTITUTION_ADMIN_ROLES | {"year_admin", "branch_admin"}
 ACADEMIC_EVENT_CATEGORIES = {"LECTURE", "EXAM", "HOLIDAY", "LEAVE", "OTHER"}
 ACADEMIC_ATTENDANCE_MODES = {"REQUIRED", "OPTIONAL", "DISABLED"}
+DEFAULT_ACADEMIC_DAY_START = "07:00"
+DEFAULT_ACADEMIC_DAY_END = "19:00"
+DEFAULT_TEACHING_WEEKDAYS = (1, 2, 3, 4, 5, 6, 7)
 DEFAULT_ACADEMIC_EVENT_TYPES = (
     ("Special Lecture", "LECTURE", "REQUIRED", "#2563eb"),
     ("Preparatory Leave", "LEAVE", "DISABLED", "#d97706"),
@@ -41,7 +44,7 @@ def _pg_academic_access_schema_complete(cursor):
     required_tables = {
         "academic_admin_scopes", "faculty_academic_assignments",
         "academic_faculty_scope_assignments", "academic_branch_admin_scopes",
-        "academic_timetable_entries", "academic_event_types",
+        "academic_timetable_entries", "academic_timetable_settings", "academic_event_types",
         "academic_calendar_events", "academic_institution_holidays",
         "academic_subjects", "academic_practicals", "academic_practical_groups",
         "academic_practical_group_members", "academic_promotion_batches",
@@ -71,7 +74,8 @@ def _pg_academic_access_schema_complete(cursor):
         "idx_academic_admin_scope_lookup", "uq_academic_admin_scope",
         "idx_faculty_assignment_class", "idx_faculty_scope_assignment",
         "uq_faculty_scope_assignment", "idx_branch_admin_scope_lookup",
-        "idx_academic_timetable_class", "idx_academic_event_types_program",
+        "idx_academic_timetable_class", "idx_academic_timetable_settings_class",
+        "idx_academic_event_types_program",
         "idx_practical_class", "idx_practical_groups", "idx_practical_members",
         "idx_academic_calendar_class_date", "uq_academic_calendar_period",
         "idx_academic_institution_holiday", "idx_academic_subject_scope",
@@ -117,6 +121,14 @@ def _ensure_academic_access_tables_unlocked(conn):
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(vendor_id, class_id, weekday, period_number))""",
+        f"""CREATE TABLE IF NOT EXISTS academic_timetable_settings (
+            id {serial}, vendor_id INTEGER NOT NULL, class_id INTEGER NOT NULL,
+            day_start_time TEXT NOT NULL DEFAULT '07:00',
+            day_end_time TEXT NOT NULL DEFAULT '19:00',
+            teaching_weekdays TEXT NOT NULL DEFAULT '[1,2,3,4,5,6,7]',
+            created_by TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(vendor_id, class_id))""",
         f"""CREATE TABLE IF NOT EXISTS academic_event_types (
             id {serial}, vendor_id INTEGER NOT NULL, program_id INTEGER NOT NULL,
             name TEXT NOT NULL, category TEXT NOT NULL, attendance_mode TEXT NOT NULL,
@@ -170,6 +182,7 @@ def _ensure_academic_access_tables_unlocked(conn):
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_faculty_scope_assignment ON academic_faculty_scope_assignments(vendor_id, faculty_username, academic_session_id, program_id, year_of_study, COALESCE(semester, 0), subject_name)",
         "CREATE INDEX IF NOT EXISTS idx_branch_admin_scope_lookup ON academic_branch_admin_scopes(vendor_id, username, is_active, academic_session_id, program_id)",
         "CREATE INDEX IF NOT EXISTS idx_academic_timetable_class ON academic_timetable_entries(vendor_id, class_id, weekday, period_number)",
+        "CREATE INDEX IF NOT EXISTS idx_academic_timetable_settings_class ON academic_timetable_settings(vendor_id, class_id)",
         "CREATE INDEX IF NOT EXISTS idx_academic_event_types_program ON academic_event_types(vendor_id, program_id, is_active)",
         "CREATE INDEX IF NOT EXISTS idx_practical_class ON academic_practicals(vendor_id, class_id, status)",
         "CREATE INDEX IF NOT EXISTS idx_practical_groups ON academic_practical_groups(vendor_id, practical_id, sort_order)",
@@ -355,9 +368,27 @@ def copy_academic_session_configuration(conn, vendor_id, source_session_id, targ
 
     copied_class_assignments = 0
     copied_timetable = 0
+    copied_timetable_settings = 0
     copied_practicals = 0
     copied_practical_groups = 0
     for source_class_id, target_class_id in class_mapping.items():
+        cursor.execute(
+            """SELECT day_start_time, day_end_time, teaching_weekdays
+               FROM academic_timetable_settings
+               WHERE vendor_id = ? AND class_id = ?""",
+            (vendor_id, source_class_id),
+        )
+        timetable_setting = cursor.fetchone()
+        if timetable_setting:
+            cursor.execute(
+                """INSERT INTO academic_timetable_settings
+                   (vendor_id, class_id, day_start_time, day_end_time,
+                    teaching_weekdays, created_by)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (vendor_id, target_class_id, timetable_setting[0], timetable_setting[1],
+                 timetable_setting[2], actor),
+            )
+            copied_timetable_settings += 1
         cursor.execute(
             """SELECT faculty_username, subject_name FROM faculty_academic_assignments
                WHERE vendor_id = ? AND class_id = ?""",
@@ -424,6 +455,7 @@ def copy_academic_session_configuration(conn, vendor_id, source_session_id, targ
         "year_admin_scopes": len(year_scopes), "branch_admin_scopes": len(branch_scopes),
         "faculty_scope_assignments": len(faculty_scopes),
         "faculty_class_assignments": copied_class_assignments, "timetable_entries": copied_timetable,
+        "timetable_settings": copied_timetable_settings,
         "practicals": copied_practicals, "practical_groups": copied_practical_groups,
     }
 
@@ -493,6 +525,7 @@ def delete_planned_academic_session(conn, vendor_id, session_id):
         cursor.execute("DELETE FROM academic_practicals WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
         cursor.execute("DELETE FROM academic_calendar_events WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
         cursor.execute("DELETE FROM academic_timetable_entries WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
+        cursor.execute("DELETE FROM academic_timetable_settings WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
         cursor.execute("DELETE FROM faculty_academic_assignments WHERE vendor_id = ? AND class_id = ?", (vendor_id, class_id))
     cursor.execute("DELETE FROM classes WHERE vendor_id = ? AND academic_session_id = ?", (vendor_id, session_id))
     cursor.execute("DELETE FROM academic_faculty_scope_assignments WHERE vendor_id = ? AND academic_session_id = ?", (vendor_id, session_id))
@@ -1544,6 +1577,7 @@ def list_academic_access(conn, vendor_id, username, role):
         assignments = [_dict(row, assignment_cols) for row in (cursor.fetchall() or [])]
     class_ids = [int(item["id"]) for item in classes]
     timetable = []
+    timetable_settings = []
     if class_ids:
         marks = ",".join("?" for _ in class_ids)
         cursor.execute(
@@ -1557,6 +1591,32 @@ def list_academic_access(conn, vendor_id, username, role):
         )
         timetable_cols = ["id", "class_id", "faculty_username", "subject_name", "weekday", "period_number", "start_time", "end_time", "room", "class_label"]
         timetable = [_dict(row, timetable_cols) for row in (cursor.fetchall() or [])]
+        cursor.execute(
+            f"""SELECT class_id, day_start_time, day_end_time, teaching_weekdays
+                FROM academic_timetable_settings
+                WHERE vendor_id = ? AND class_id IN ({marks})""",
+            (vendor_id, *class_ids),
+        )
+        setting_cols = ["class_id", "day_start_time", "day_end_time", "teaching_weekdays"]
+        settings_by_class = {}
+        for row in cursor.fetchall() or []:
+            item = _dict(row, setting_cols)
+            try:
+                item["teaching_weekdays"] = _normalize_teaching_weekdays(item.get("teaching_weekdays"))
+            except AcademicLifecycleError:
+                item["teaching_weekdays"] = list(DEFAULT_TEACHING_WEEKDAYS)
+            item["day_start_time"] = str(item.get("day_start_time") or DEFAULT_ACADEMIC_DAY_START)[:5]
+            item["day_end_time"] = str(item.get("day_end_time") or DEFAULT_ACADEMIC_DAY_END)[:5]
+            settings_by_class[int(item["class_id"])] = item
+        timetable_settings = [
+            settings_by_class.get(class_id, {
+                "class_id": class_id,
+                "day_start_time": DEFAULT_ACADEMIC_DAY_START,
+                "day_end_time": DEFAULT_ACADEMIC_DAY_END,
+                "teaching_weekdays": list(DEFAULT_TEACHING_WEEKDAYS),
+            })
+            for class_id in class_ids
+        ]
     program_ids = {int(item["program_id"]) for item in classes if item.get("program_id") is not None}
     if role == "branch_admin":
         program_ids.update(
@@ -1675,7 +1735,8 @@ def list_academic_access(conn, vendor_id, username, role):
     conn.commit()
     return {
         "scopes": scopes, "branch_scopes": branch_scopes, "classes": classes,
-        "faculty": faculty, "assignments": assignments, "scope_assignments": scope_assignments, "timetable": timetable,
+        "faculty": faculty, "assignments": assignments, "scope_assignments": scope_assignments,
+        "timetable": timetable, "timetable_settings": timetable_settings,
         "event_types": event_types, "calendar_events": calendar_events,
         "subjects": subjects, "institution_holidays": institution_holidays,
     }
@@ -1932,6 +1993,113 @@ def _normalize_timetable_time(value, label):
     return parsed.strftime("%H:%M")
 
 
+def _normalize_teaching_weekdays(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError) as exc:
+            raise AcademicLifecycleError("Teaching days must be a list of weekdays") from exc
+    if not isinstance(value, (list, tuple, set)):
+        raise AcademicLifecycleError("Teaching days must be a list of weekdays")
+    try:
+        weekdays = sorted({int(day) for day in value})
+    except (TypeError, ValueError) as exc:
+        raise AcademicLifecycleError("Teaching days must contain weekday numbers from 1 to 7") from exc
+    if not weekdays or any(day < 1 or day > 7 for day in weekdays):
+        raise AcademicLifecycleError("Select at least one teaching day from Monday to Sunday")
+    return weekdays
+
+
+def _timetable_settings_for_class(cursor, vendor_id, class_id):
+    cursor.execute(
+        """SELECT day_start_time, day_end_time, teaching_weekdays
+           FROM academic_timetable_settings
+           WHERE vendor_id = ? AND class_id = ?""",
+        (vendor_id, class_id),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return {
+            "class_id": int(class_id),
+            "day_start_time": DEFAULT_ACADEMIC_DAY_START,
+            "day_end_time": DEFAULT_ACADEMIC_DAY_END,
+            "teaching_weekdays": list(DEFAULT_TEACHING_WEEKDAYS),
+        }
+    item = _dict(row, ["day_start_time", "day_end_time", "teaching_weekdays"])
+    try:
+        teaching_weekdays = _normalize_teaching_weekdays(item.get("teaching_weekdays"))
+    except AcademicLifecycleError:
+        teaching_weekdays = list(DEFAULT_TEACHING_WEEKDAYS)
+    return {
+        "class_id": int(class_id),
+        "day_start_time": str(item.get("day_start_time") or DEFAULT_ACADEMIC_DAY_START)[:5],
+        "day_end_time": str(item.get("day_end_time") or DEFAULT_ACADEMIC_DAY_END)[:5],
+        "teaching_weekdays": teaching_weekdays,
+    }
+
+
+def save_timetable_settings(conn, vendor_id, actor, actor_role, payload):
+    ensure_academic_access_tables(conn)
+    if actor_role != "branch_admin":
+        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if not isinstance(payload, dict):
+        raise AcademicLifecycleError("Academic day settings payload must be an object")
+    try:
+        class_id = int(payload.get("class_id"))
+    except (TypeError, ValueError) as exc:
+        raise AcademicLifecycleError("Select a valid class") from exc
+    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
+        raise AcademicLifecycleError("This class is outside your assigned branch", "FORBIDDEN", 403)
+    day_start = _normalize_timetable_time(payload.get("day_start_time"), "Academic day start time")
+    day_end = _normalize_timetable_time(payload.get("day_end_time"), "Academic day end time")
+    if day_start >= day_end:
+        raise AcademicLifecycleError(
+            "Academic day end time must be later than its start time",
+            "INVALID_ACADEMIC_DAY_TIME",
+            400,
+        )
+    teaching_weekdays = _normalize_teaching_weekdays(payload.get("teaching_weekdays"))
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT weekday, start_time, end_time
+           FROM academic_timetable_entries
+           WHERE vendor_id = ? AND class_id = ?""",
+        (vendor_id, class_id),
+    )
+    incompatible = []
+    for row in cursor.fetchall() or []:
+        item = _dict(row, ["weekday", "start_time", "end_time"])
+        if (
+            int(item["weekday"]) not in teaching_weekdays
+            or str(item.get("start_time") or "")[:5] < day_start
+            or str(item.get("end_time") or "")[:5] > day_end
+        ):
+            incompatible.append(item)
+    if incompatible:
+        raise AcademicLifecycleError(
+            "Move or remove lectures outside the new academic day before saving these settings",
+            "ACADEMIC_DAY_HAS_CONFLICTS",
+            409,
+        )
+    cursor.execute(
+        """INSERT INTO academic_timetable_settings
+           (vendor_id, class_id, day_start_time, day_end_time, teaching_weekdays, created_by)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(vendor_id, class_id) DO UPDATE SET
+             day_start_time = excluded.day_start_time,
+             day_end_time = excluded.day_end_time,
+             teaching_weekdays = excluded.teaching_weekdays,
+             updated_at = CURRENT_TIMESTAMP""",
+        (vendor_id, class_id, day_start, day_end, json.dumps(teaching_weekdays), actor),
+    )
+    return {
+        "class_id": class_id,
+        "day_start_time": day_start,
+        "day_end_time": day_end,
+        "teaching_weekdays": teaching_weekdays,
+    }
+
+
 def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
     if actor_role != "branch_admin":
         raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
@@ -1957,6 +2125,19 @@ def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
     if start_time >= end_time:
         raise AcademicLifecycleError("End time must be later than start time", "INVALID_TIMETABLE_TIME", 400)
     cursor = conn.cursor()
+    timetable_settings = _timetable_settings_for_class(cursor, vendor_id, class_id)
+    if weekday not in timetable_settings["teaching_weekdays"]:
+        raise AcademicLifecycleError(
+            "The selected weekday is not enabled as a teaching day for this class",
+            "TIMETABLE_DAY_DISABLED",
+            409,
+        )
+    if start_time < timetable_settings["day_start_time"] or end_time > timetable_settings["day_end_time"]:
+        raise AcademicLifecycleError(
+            f"Lecture time must be within {timetable_settings['day_start_time']} and {timetable_settings['day_end_time']}",
+            "TIMETABLE_OUTSIDE_ACADEMIC_DAY",
+            409,
+        )
     cursor.execute(
         """SELECT 1 FROM faculty_academic_assignments
            WHERE vendor_id = ? AND class_id = ? AND LOWER(faculty_username) = LOWER(?)

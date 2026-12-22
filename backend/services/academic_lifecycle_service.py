@@ -629,6 +629,211 @@ def ensure_academic_class(conn, vendor_id, scope):
     return cursor.lastrowid
 
 
+def _table_exists(conn, table_name):
+    """Return whether one known optional table exists without issuing failing DDL/DML."""
+
+    if table_name not in {"person_embeddings"}:
+        raise ValueError("Unsupported academic lifecycle table lookup")
+    cursor = conn.cursor()
+    if _is_pg(conn):
+        cursor.execute(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = current_schema() AND table_name = ? LIMIT 1",
+            (table_name,),
+        )
+    else:
+        cursor.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+            (table_name,),
+        )
+    return cursor.fetchone() is not None
+
+
+def update_academic_class_configuration(
+    conn, vendor_id, class_id, payload, actor, *, commit=True, ensure_schema=True,
+):
+    """Correct an existing class setup while retaining its stable class identity.
+
+    Academic session and program are deliberately immutable here.  Branch admins
+    may correct the year, optional semester, division and display label; linked
+    ACTIVE enrollments and recognition scope snapshots follow the corrected
+    class ID.  Past lectures and attendance remain historical records.
+    """
+
+    if ensure_schema:
+        ensure_academic_tables(conn)
+    cursor = conn.cursor()
+    try:
+        resolved_class_id = int(class_id)
+    except (TypeError, ValueError) as exc:
+        raise AcademicLifecycleError("The selected class is invalid", "CLASS_NOT_FOUND", 404) from exc
+    if _is_pg(conn):
+        cursor.execute("SELECT pg_advisory_xact_lock(?, ?)", (int(vendor_id), resolved_class_id))
+
+    cursor.execute(
+        "SELECT c.id, c.academic_session_id, c.program_id, c.year_of_study, c.semester, "
+        "c.division, c.label, c.status AS class_status, s.code AS session_code, "
+        "s.status AS session_status, p.code AS program_code, p.department_code, "
+        "p.duration_years, p.structure, p.semesters_per_year "
+        "FROM classes c "
+        "JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id "
+        "JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id "
+        "WHERE c.id = ? AND c.vendor_id = ?" + (" FOR UPDATE" if _is_pg(conn) else ""),
+        (resolved_class_id, vendor_id),
+    )
+    columns = [
+        "id", "academic_session_id", "program_id", "year_of_study", "semester",
+        "division", "label", "class_status", "session_code", "session_status",
+        "program_code", "department_code", "duration_years", "structure",
+        "semesters_per_year",
+    ]
+    current = _row_dict(cursor.fetchone(), columns)
+    if not current:
+        raise AcademicLifecycleError("Academic class was not found", "CLASS_NOT_FOUND", 404)
+    if current["session_status"] == "CLOSED" or current["class_status"] != "ACTIVE":
+        raise AcademicLifecycleError(
+            "Closed or archived class configuration cannot be changed",
+            "CLASS_CONFIGURATION_LOCKED", 409,
+        )
+
+    if any(key in payload for key in ("academic_session_id", "program_id", "branch", "program_code")):
+        raise AcademicLifecycleError(
+            "Academic session and branch cannot be changed here. Create the target class instead.",
+            "CLASS_PARENT_SCOPE_IMMUTABLE", 409,
+        )
+
+    year = _positive_int(
+        payload.get("year_of_study", current["year_of_study"]),
+        "year_of_study", 1, int(current["duration_years"]),
+    )
+    semester = payload.get("semester", current["semester"])
+    if current["structure"] == "SEMESTER" and semester not in (None, ""):
+        maximum_semester = int(current["duration_years"]) * int(current["semesters_per_year"])
+        semester = _positive_int(semester, "semester", 1, maximum_semester)
+        expected_year = ((semester - 1) // int(current["semesters_per_year"])) + 1
+        if expected_year != year:
+            raise AcademicLifecycleError(
+                f"Semester {semester} belongs to year {expected_year}, not year {year}",
+                "SEMESTER_YEAR_MISMATCH",
+            )
+    else:
+        semester = None
+
+    division = " ".join(str(payload.get("division", current["division"]) or "").strip().split())
+    if len(division) > 80:
+        raise AcademicLifecycleError("Division must be 80 characters or fewer")
+    label = " ".join(str(payload.get("label", current["label"]) or "").strip().split())
+    if len(label) > 180:
+        raise AcademicLifecycleError("Class label must be 180 characters or fewer")
+    if not label:
+        label_parts = [current["session_code"], current["program_code"], f"Year {year}"]
+        if semester:
+            label_parts.append(f"Sem {semester}")
+        if division:
+            label_parts.append(division)
+        label = " · ".join(label_parts)
+
+    cursor.execute(
+        "SELECT id FROM classes WHERE vendor_id = ? AND id <> ? "
+        "AND academic_session_id = ? AND program_id = ? AND year_of_study = ? "
+        "AND COALESCE(semester, 0) = ? "
+        "AND LOWER(TRIM(COALESCE(division, ''))) = LOWER(TRIM(?)) LIMIT 1",
+        (
+            vendor_id, resolved_class_id, current["academic_session_id"], current["program_id"],
+            year, semester or 0, division,
+        ),
+    )
+    if cursor.fetchone():
+        raise AcademicLifecycleError(
+            "A class already exists for this year, semester and division",
+            "CLASS_SCOPE_EXISTS", 409,
+        )
+
+    before = {
+        "id": resolved_class_id,
+        "academic_session_id": current["academic_session_id"],
+        "program_id": current["program_id"],
+        "year_of_study": current["year_of_study"],
+        "semester": current["semester"],
+        "division": current["division"] or "",
+        "label": current["label"] or "",
+    }
+    after = {
+        **before,
+        "year_of_study": year,
+        "semester": semester,
+        "division": division,
+        "label": label,
+    }
+    if before == after:
+        if commit:
+            conn.commit()
+        return {"before": before, "after": after, "affected_students": 0, "changed": False}
+
+    cursor.execute(
+        "UPDATE classes SET class_year = ?, year_of_study = ?, semester = ?, division = ?, label = ? "
+        "WHERE id = ? AND vendor_id = ?",
+        (str(year), year, semester, division, label, resolved_class_id, vendor_id),
+    )
+    cursor.execute(
+        "SELECT id, person_id, roll_number, status, effective_from, effective_to, source, change_reason "
+        "FROM student_enrollments WHERE vendor_id = ? AND class_id = ? AND status = 'ACTIVE'",
+        (vendor_id, resolved_class_id),
+    )
+    enrollment_columns = [
+        "id", "person_id", "roll_number", "status", "effective_from", "effective_to",
+        "source", "change_reason",
+    ]
+    enrollments = [_row_dict(row, enrollment_columns) for row in (cursor.fetchall() or [])]
+    for enrollment in enrollments:
+        previous_enrollment = {
+            **enrollment,
+            "academic_session_id": current["academic_session_id"],
+            "program_id": current["program_id"],
+            "class_id": resolved_class_id,
+            "year_of_study": current["year_of_study"],
+            "semester": current["semester"],
+            "division": current["division"] or "",
+        }
+        updated_enrollment = {
+            **previous_enrollment,
+            "year_of_study": year,
+            "semester": semester,
+            "division": division,
+            "program_code": current["program_code"],
+            "department_code": current["department_code"] or current["program_code"],
+            "session_code": current["session_code"],
+        }
+        cursor.execute(
+            "UPDATE student_enrollments SET year_of_study = ?, semester = ?, division = ?, "
+            "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND vendor_id = ?",
+            (year, semester, division, enrollment["id"], vendor_id),
+        )
+        _audit(
+            cursor, vendor_id, enrollment["person_id"], enrollment["id"],
+            "CLASS_CONFIGURATION_CORRECTED", previous_enrollment, updated_enrollment, actor,
+        )
+        _sync_face_scope(conn, cursor, vendor_id, enrollment["person_id"], updated_enrollment)
+
+    if enrollments and _table_exists(conn, "person_embeddings"):
+        placeholders = ",".join("?" for _ in enrollments)
+        person_ids = [enrollment["person_id"] for enrollment in enrollments]
+        cursor.execute(
+            f"UPDATE person_embeddings SET class_year = ?, division = ?, branch = ? "
+            f"WHERE vendor_id = ? AND person_id IN ({placeholders})",
+            (str(year), division, current["program_code"], vendor_id, *person_ids),
+        )
+
+    if commit:
+        conn.commit()
+    return {
+        "before": before,
+        "after": after,
+        "affected_students": len(enrollments),
+        "changed": True,
+    }
+
+
 def resolve_submitted_class(conn, vendor_id, scope, class_id):
     """Resolve an explicitly selected class without substituting an equivalent row."""
     if class_id in (None, ""):

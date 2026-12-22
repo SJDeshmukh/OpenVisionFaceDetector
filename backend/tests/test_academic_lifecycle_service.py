@@ -14,6 +14,7 @@ from services.academic_lifecycle_service import (
     close_active_student_enrollments,
     create_academic_program,
     create_academic_session,
+    ensure_academic_class,
     enroll_student,
     execute_promotions,
     list_academic_config,
@@ -22,6 +23,7 @@ from services.academic_lifecycle_service import (
     promotion_preview,
     resolve_enrollment,
     update_academic_program,
+    update_academic_class_configuration,
     update_academic_session,
     validate_enrollment_scope,
 )
@@ -146,6 +148,97 @@ def test_program_duration_and_semester_rules_are_tenant_configured(academic_db):
             },
         )
 
+
+def test_existing_academic_class_configuration_can_be_corrected(academic_db):
+    session_id = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
+    program_id = _program(academic_db, "BSC-CS", years=3)
+    scope = validate_enrollment_scope(
+        academic_db,
+        8,
+        {
+            "academic_session_id": session_id,
+            "program_id": program_id,
+            "year_of_study": 1,
+            "semester": 1,
+            "division": "A",
+        },
+    )
+    class_id = ensure_academic_class(academic_db, 8, scope)
+    enroll_student(
+        academic_db,
+        8,
+        1,
+        {
+            "academic_session_id": session_id,
+            "program_id": program_id,
+            "class_id": class_id,
+            "year_of_study": 1,
+            "semester": 1,
+            "division": "A",
+            "effective_from": "2026-06-01",
+        },
+        "branch@example.edu",
+    )
+
+    result = update_academic_class_configuration(
+        academic_db,
+        8,
+        class_id,
+        {
+            "year_of_study": 2,
+            "semester": 3,
+            "division": "B",
+            "label": "CSE Year 2 · Division B",
+        },
+        "branch@example.edu",
+    )
+
+    assert result["changed"] is True
+    assert result["affected_students"] == 1
+    class_row = academic_db.execute(
+        "SELECT class_year, year_of_study, semester, division, label FROM classes WHERE id = ?",
+        (class_id,),
+    ).fetchone()
+    assert tuple(class_row) == ("2", 2, 3, "B", "CSE Year 2 · Division B")
+    enrollment = academic_db.execute(
+        "SELECT year_of_study, semester, division FROM student_enrollments "
+        "WHERE class_id = ? AND status = 'ACTIVE'",
+        (class_id,),
+    ).fetchone()
+    assert tuple(enrollment) == (2, 3, "B")
+    student_scope = json.loads(
+        academic_db.execute("SELECT custom_data FROM faces WHERE id = 1").fetchone()[0]
+    )
+    assert student_scope["class_id"] == str(class_id)
+    assert student_scope["year_of_study"] == 2
+    assert student_scope["semester"] == 3
+    assert student_scope["division"] == "B"
+    audit = academic_db.execute(
+        "SELECT action, actor_username FROM student_enrollment_audit ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert tuple(audit) == ("CLASS_CONFIGURATION_CORRECTED", "branch@example.edu")
+
+
+def test_academic_class_configuration_rejects_duplicate_scope(academic_db):
+    session_id = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
+    program_id = _program(academic_db, "BSC-CS", years=3)
+    first = ensure_academic_class(academic_db, 8, validate_enrollment_scope(
+        academic_db, 8, {
+            "academic_session_id": session_id, "program_id": program_id,
+            "year_of_study": 1, "semester": 1, "division": "A",
+        },
+    ))
+    ensure_academic_class(academic_db, 8, validate_enrollment_scope(
+        academic_db, 8, {
+            "academic_session_id": session_id, "program_id": program_id,
+            "year_of_study": 1, "semester": 1, "division": "B",
+        },
+    ))
+
+    with pytest.raises(AcademicLifecycleError, match="already exists"):
+        update_academic_class_configuration(
+            academic_db, 8, first, {"division": "B"}, "branch@example.edu",
+        )
 
 def test_program_term_structure_can_change_when_existing_semesters_remain_compatible(academic_db):
     session_id = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")

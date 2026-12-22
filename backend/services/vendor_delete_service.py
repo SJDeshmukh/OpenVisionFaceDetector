@@ -16,6 +16,7 @@ DIRECT_DELETE_ORDER = (
     "academic_practicals",
     "academic_institution_holidays",
     "academic_timetable_entries",
+    "academic_timetable_settings",
     "academic_faculty_scope_assignments",
     "faculty_academic_assignments",
     "academic_promotion_items",

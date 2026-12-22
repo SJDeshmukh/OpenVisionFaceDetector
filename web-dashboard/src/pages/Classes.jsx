@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
-import { Plus, Trash2, Save, BookOpen, X, Search, ChevronDown, GraduationCap, Pencil } from 'lucide-react';
+import { Plus, Trash2, Save, BookOpen, X, Search, ChevronDown, GraduationCap, Pencil, Loader2 } from 'lucide-react';
 import { getBusinessTerminology } from '../lib/businessTerminology';
 import { confirmDialog } from '../lib/dialogService';
 
@@ -362,8 +362,10 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
       await axios.put(`${API_URL}/classes/${id}`, payload, authConfig);
       await fetchItems();
       notifyConfigurationChanged();
+      return true;
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Update failed');
+      return false;
     }
   };
 
@@ -383,7 +385,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
 
   return (
     <div className="space-y-6">
-      {!embedded && <div><h1 className="text-2xl font-bold text-slate-800">{branchSetup ? 'Class & Division Setup' : terminology.groups}</h1>{branchSetup && <p className="mt-1 text-sm text-slate-500">Create year, optional semester and division records only for your assigned branch and academic year.</p>}</div>}
+      {!embedded && <div><h1 className="text-2xl font-bold text-slate-800">{branchSetup ? 'Class & Division Setup' : terminology.groups}</h1>{branchSetup && <p className="mt-1 text-sm text-slate-500">Create or edit the year, optional semester, division and class label for your assigned branch. Academic session and branch remain fixed.</p>}</div>}
       {user?.role !== 'faculty' && user?.role !== 'year_admin' && user?.role !== 'branch_admin' && terminology.academic && (
         <div className={lifecycleOnly ? 'space-y-5' : 'overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm'}>
           {!lifecycleOnly && <button type="button" onClick={() => setShowAcademicSetup(v => !v)} className="flex w-full items-center justify-between p-4 text-left hover:bg-slate-50">
@@ -605,24 +607,25 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
           )}
         </div>
       )}
-      {!lifecycleOnly && <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <table className="w-full text-left">
+      {!lifecycleOnly && <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+        <table className="min-w-[980px] w-full text-left">
           <thead className="bg-slate-50 border-b border-slate-200">
             <tr>
-              <th className="p-3">Label</th>
-              {terminology.academic && <th className="p-3">Session</th>}
-              <th className="p-3">{groupFields.primary}</th>
-              <th className="p-3">{groupFields.secondary}</th>
-              <th className="p-3">{groupFields.tertiary}</th>
+              <th className="p-3">{terminology.academic ? 'Class label' : 'Label'}</th>
+              {terminology.academic && <th className="p-3">Academic session</th>}
+              <th className="p-3">{terminology.academic ? 'Year' : groupFields.primary}</th>
+              {terminology.academic && <th className="p-3">Semester</th>}
+              <th className="p-3">{terminology.academic ? 'Division' : groupFields.secondary}</th>
+              <th className="p-3">{terminology.academic ? 'Branch / Program' : groupFields.tertiary}</th>
               {terminology.academic && !embedded && !branchSetup && <th className="p-3">Subjects/{terminology.staff}</th>}
               {user?.role !== 'faculty' && <th className="p-3 w-48">Actions</th>}
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={(terminology.academic ? 6 : 4) + (user?.role === 'faculty' ? 0 : 1)} className="p-6 text-center text-slate-400">Loading…</td></tr>
+              <tr><td colSpan={(terminology.academic ? 6 : 4) + (terminology.academic && !embedded && !branchSetup ? 1 : 0) + (user?.role === 'faculty' ? 0 : 1)} className="p-6 text-center text-slate-400">Loading…</td></tr>
             ) : items.length === 0 ? (
-              <tr><td colSpan={(terminology.academic ? 6 : 4) + (user?.role === 'faculty' ? 0 : 1)} className="p-6 text-center text-slate-400">No {terminology.groups.toLowerCase()} yet</td></tr>
+              <tr><td colSpan={(terminology.academic ? 6 : 4) + (terminology.academic && !embedded && !branchSetup ? 1 : 0) + (user?.role === 'faculty' ? 0 : 1)} className="p-6 text-center text-slate-400">No {terminology.groups.toLowerCase()} yet</td></tr>
             ) : items.map(it => (
               <Row
                 key={it.id}
@@ -638,6 +641,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
                 showSubjects={terminology.academic && !embedded && !branchSetup}
                 canManageSubjects={!embedded && !branchSetup}
                 showAcademicSession={terminology.academic}
+                academicPrograms={academicConfig.programs}
               />
             ))}
           </tbody>
@@ -660,21 +664,85 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
   );
 };
 
-const Row = ({ it, onSave, onDelete, onManageSubjects, role, showSubjects, canManageSubjects = true, showAcademicSession }) => {
+const Row = ({ it, onSave, onDelete, onManageSubjects, role, showSubjects, canManageSubjects = true, showAcademicSession, academicPrograms = [] }) => {
   const [edit, setEdit] = useState({ ...it });
+  const [isEditing, setIsEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
   useEffect(() => {
     setEdit({ ...it });
   }, [it]);
 
   const isFaculty = role === 'faculty';
+  const isAcademicClass = Boolean(it.academic_session_id);
+  const program = academicPrograms.find(item => String(item.id) === String(it.program_id));
+  const editableYears = program
+    ? Array.from({ length: Number(program.duration_years) || 0 }, (_, index) => index + 1)
+    : [];
+  const editableSemesters = program?.structure === 'SEMESTER' && edit.year_of_study
+    ? Array.from(
+      { length: Number(program.semesters_per_year) || 0 },
+      (_, index) => ((Number(edit.year_of_study) - 1) * Number(program.semesters_per_year)) + index + 1,
+    )
+    : [];
+
+  const beginEdit = () => {
+    setEdit({ ...it });
+    setIsEditing(true);
+  };
+
+  const cancelEdit = () => {
+    setEdit({ ...it });
+    setIsEditing(false);
+  };
+
+  const changeAcademicYear = value => {
+    const allowedSemesters = program?.structure === 'SEMESTER'
+      ? Array.from(
+        { length: Number(program.semesters_per_year) || 0 },
+        (_, index) => ((Number(value) - 1) * Number(program.semesters_per_year)) + index + 1,
+      )
+      : [];
+    setEdit(current => ({
+      ...current,
+      year_of_study: value,
+      semester: allowedSemesters.includes(Number(current.semester)) ? current.semester : '',
+    }));
+  };
+
+  const saveChanges = async () => {
+    const payload = isAcademicClass ? {
+      label: edit.label || '',
+      year_of_study: Number(edit.year_of_study),
+      semester: edit.semester ? Number(edit.semester) : null,
+      division: edit.division || '',
+    } : {
+      label: edit.label || '',
+      class_year: edit.class_year || '',
+      division: edit.division || '',
+      branch: edit.branch || '',
+    };
+    const scopeChanged = isAcademicClass && (
+      Number(edit.year_of_study) !== Number(it.year_of_study)
+      || Number(edit.semester || 0) !== Number(it.semester || 0)
+      || String(edit.division || '').trim() !== String(it.division || '').trim()
+    );
+    if (scopeChanged && !(await confirmDialog(
+      'This corrects the class setup and updates the academic scope of every actively enrolled student in this class. Existing attendance history will remain unchanged.',
+      { title: 'Save class scope correction?', confirmLabel: 'Save correction' },
+    ))) return;
+    setSaving(true);
+    const saved = await onSave(it.id, payload);
+    setSaving(false);
+    if (saved) setIsEditing(false);
+  };
 
   return (
     <tr className="border-b border-slate-100">
       <td className="p-3">
-        {isFaculty ? (
+        {isFaculty || !isEditing ? (
           <span className="text-sm font-medium text-slate-700">{edit.label || '-'}</span>
         ) : (
-          <input value={edit.label || ''} onChange={e => setEdit({ ...edit, label: e.target.value })} className="p-2 border rounded-lg w-full" />
+          <input aria-label="Class label" maxLength={180} value={edit.label || ''} onChange={e => setEdit({ ...edit, label: e.target.value })} className="w-full rounded-lg border border-slate-300 p-2 text-sm" />
         )}
       </td>
       {showAcademicSession && (
@@ -690,24 +758,36 @@ const Row = ({ it, onSave, onDelete, onManageSubjects, role, showSubjects, canMa
         </td>
       )}
       <td className="p-3">
-        {isFaculty || it.academic_session_id ? (
+        {isAcademicClass && isEditing ? (
+          <SearchableSelect aria-label="Year of study" value={edit.year_of_study || ''} onChange={event => changeAcademicYear(event.target.value)} className="w-full min-w-28 rounded-lg border border-slate-300 p-2 text-sm">
+            {editableYears.map(year => <option key={year} value={year}>Year {year}</option>)}
+          </SearchableSelect>
+        ) : isFaculty || isAcademicClass ? (
           <span className="text-sm text-slate-600">{edit.year_of_study || edit.class_year || '-'}</span>
         ) : (
-          <input value={edit.class_year || ''} onChange={e => setEdit({ ...edit, class_year: e.target.value })} className="p-2 border rounded-lg w-full" />
+          isEditing ? <input aria-label="Class or year" value={edit.class_year || ''} onChange={e => setEdit({ ...edit, class_year: e.target.value })} className="w-full rounded-lg border border-slate-300 p-2 text-sm" /> : <span className="text-sm text-slate-600">{edit.class_year || '-'}</span>
         )}
       </td>
+      {showAcademicSession && <td className="p-3">
+        {isAcademicClass && isEditing && program?.structure === 'SEMESTER' ? (
+          <SearchableSelect aria-label="Semester" value={edit.semester || ''} onChange={event => setEdit(current => ({ ...current, semester: event.target.value }))} className="w-full min-w-32 rounded-lg border border-slate-300 p-2 text-sm">
+            <option value="">All semesters</option>
+            {editableSemesters.map(semester => <option key={semester} value={semester}>Semester {semester}</option>)}
+          </SearchableSelect>
+        ) : <span className="text-sm text-slate-600">{edit.semester ? `Semester ${edit.semester}` : 'Not configured'}</span>}
+      </td>}
       <td className="p-3">
-        {isFaculty || it.academic_session_id ? (
-          <span className="text-sm text-slate-600">{edit.division || '-'}</span>
+        {!isFaculty && isEditing ? (
+          <input aria-label="Division or section" maxLength={80} value={edit.division || ''} onChange={e => setEdit({ ...edit, division: e.target.value })} placeholder="Optional division" className="w-full min-w-28 rounded-lg border border-slate-300 p-2 text-sm" />
         ) : (
-          <input value={edit.division || ''} onChange={e => setEdit({ ...edit, division: e.target.value })} className="p-2 border rounded-lg w-full" />
+          <span className="text-sm text-slate-600">{edit.division || '-'}</span>
         )}
       </td>
       <td className="p-3">
-        {isFaculty || it.academic_session_id ? (
+        {isFaculty || isAcademicClass || !isEditing ? (
           <span className="text-sm text-slate-600">{edit.program_code || edit.branch || '-'}</span>
         ) : (
-          <input value={edit.branch || ''} onChange={e => setEdit({ ...edit, branch: e.target.value })} className="p-2 border rounded-lg w-full" />
+          <input aria-label="Branch or location" value={edit.branch || ''} onChange={e => setEdit({ ...edit, branch: e.target.value })} className="w-full rounded-lg border border-slate-300 p-2 text-sm" />
         )}
       </td>
       {showSubjects && <td className="p-3">
@@ -727,23 +807,21 @@ const Row = ({ it, onSave, onDelete, onManageSubjects, role, showSubjects, canMa
       </td>}
       {!isFaculty && (
         <td className="p-3">
-          <div className="flex items-center gap-2">
-            <button onClick={() => onSave(it.id, {
-              label: edit.label,
-              ...(it.academic_session_id ? {} : {
-                class_year: edit.class_year,
-                division: edit.division,
-                branch: edit.branch
-              })
-            })} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center gap-1 text-sm">
-              <Save size={14} /> Save
-            </button>
-            {showSubjects && canManageSubjects && <button onClick={onManageSubjects} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 inline-flex items-center gap-1 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            {isEditing ? <>
+              <button type="button" disabled={saving || (isAcademicClass && !edit.year_of_study)} onClick={saveChanges} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-700 disabled:opacity-50">
+                {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save
+              </button>
+              <button type="button" disabled={saving} onClick={cancelEdit} className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50">Cancel</button>
+            </> : <button type="button" onClick={beginEdit} className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-100">
+              <Pencil size={14} /> Edit
+            </button>}
+            {!isEditing && showSubjects && canManageSubjects && <button type="button" onClick={onManageSubjects} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 inline-flex items-center gap-1 text-sm">
               <BookOpen size={14} /> Subjects
             </button>}
-            <button onClick={() => onDelete(it.id)} className="px-3 py-1.5 rounded-lg bg-red-600 text-white hover:bg-red-700 inline-flex items-center gap-1 text-sm">
-              <Trash2 size={14} /> Del
-            </button>
+            {!isEditing && <button type="button" onClick={() => onDelete(it.id)} className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 inline-flex items-center gap-1 text-sm">
+              <Trash2 size={14} /> Delete
+            </button>}
           </div>
         </td>
       )}

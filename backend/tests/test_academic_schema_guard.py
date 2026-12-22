@@ -111,7 +111,7 @@ def test_access_schema_check_is_cached_and_read_only(monkeypatch):
     tables = {
         "academic_admin_scopes", "faculty_academic_assignments",
         "academic_faculty_scope_assignments", "academic_branch_admin_scopes",
-        "academic_timetable_entries", "academic_event_types", "academic_calendar_events",
+        "academic_timetable_entries", "academic_timetable_settings", "academic_event_types", "academic_calendar_events",
         "academic_institution_holidays", "academic_subjects", "academic_practicals",
         "academic_practical_groups", "academic_practical_group_members",
         "academic_promotion_batches", "academic_promotion_items",
@@ -119,7 +119,7 @@ def test_access_schema_check_is_cached_and_read_only(monkeypatch):
     indexes = {
         "idx_academic_admin_scope_lookup", "uq_academic_admin_scope",
         "idx_faculty_assignment_class", "idx_faculty_scope_assignment", "uq_faculty_scope_assignment",
-        "idx_branch_admin_scope_lookup", "idx_academic_timetable_class",
+        "idx_branch_admin_scope_lookup", "idx_academic_timetable_class", "idx_academic_timetable_settings_class",
         "idx_academic_event_types_program", "idx_practical_class", "idx_practical_groups",
         "idx_practical_members", "idx_academic_calendar_class_date", "uq_academic_calendar_period",
         "idx_academic_institution_holiday", "idx_academic_subject_scope",
