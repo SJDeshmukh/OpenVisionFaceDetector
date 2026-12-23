@@ -712,6 +712,12 @@ def test_year_admin_assigns_faculty_by_year_and_semester_without_division(access
         access_db.cursor(), 8, "other@example.edu", "2", "A", "BE-AI", "Machine Learning",
     )
 
+    institution_view = list_academic_access(
+        access_db, 8, "institution@example.edu", "vendor_admin",
+    )
+    assert institution_view["scope_assignments"][0]["faculty_username"] == "faculty@example.edu"
+    assert institution_view["scope_assignments"][0]["program_id"] == program
+
     with pytest.raises(AcademicLifecycleError, match="between 3 and 4"):
         save_academic_subject(access_db, 8, "year1@example.edu", {
             "academic_session_id": session, "program_id": program,

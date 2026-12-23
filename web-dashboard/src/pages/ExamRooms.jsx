@@ -44,6 +44,7 @@ export default function ExamRooms() {
   const [preview, setPreview] = useState([]);
   const [classSearch, setClassSearch] = useState('');
   const [candidateSearch, setCandidateSearch] = useState('');
+  const [facultyBranchId, setFacultyBranchId] = useState('');
   const [loading, setLoading] = useState(true);
   const [previewing, setPreviewing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -109,6 +110,71 @@ export default function ExamRooms() {
     return (access.classes || []).filter(item => !term || classLabel(item).toLowerCase().includes(term));
   }, [access.classes, classSearch]);
 
+  const selectedSourceClasses = useMemo(() => {
+    const selectedIds = new Set(form.class_ids.map(Number));
+    return (access.classes || []).filter(item => (
+      selectedIds.size === 0 || selectedIds.has(Number(item.id))
+    ));
+  }, [access.classes, form.class_ids]);
+
+  const facultyBranchOptions = useMemo(() => {
+    const options = new Map();
+    selectedSourceClasses.forEach(item => {
+      const programId = String(item.program_id || '');
+      if (!programId || options.has(programId)) return;
+      options.set(programId, {
+        id: programId,
+        label: [item.program_code || item.branch, item.program_name].filter(Boolean).join(' — '),
+      });
+    });
+    return [...options.values()].sort((left, right) => left.label.localeCompare(right.label));
+  }, [selectedSourceClasses]);
+
+  const filteredFaculty = useMemo(() => {
+    if (!facultyBranchId) return access.faculty || [];
+
+    const selectedClassIds = new Set(form.class_ids.map(Number));
+    const branchClasses = (access.classes || []).filter(item => (
+      String(item.program_id || '') === facultyBranchId
+      && (selectedClassIds.size === 0 || selectedClassIds.has(Number(item.id)))
+    ));
+    const allowedSessionIds = new Set(branchClasses.map(item => String(item.academic_session_id || '')));
+    const branchClassIds = new Set(branchClasses.map(item => Number(item.id)));
+    const facultyUsernames = new Set();
+
+    (access.scope_assignments || []).forEach(item => {
+      if (String(item.program_id || '') !== facultyBranchId) return;
+      if (selectedClassIds.size > 0 && !allowedSessionIds.has(String(item.academic_session_id || ''))) return;
+      facultyUsernames.add(String(item.faculty_username || '').toLowerCase());
+    });
+    (access.assignments || []).forEach(item => {
+      if (branchClassIds.has(Number(item.class_id))) {
+        facultyUsernames.add(String(item.faculty_username || '').toLowerCase());
+      }
+    });
+
+    return (access.faculty || []).filter(item => (
+      facultyUsernames.has(String(item.username || '').toLowerCase())
+    ));
+  }, [access.assignments, access.classes, access.faculty, access.scope_assignments, facultyBranchId, form.class_ids]);
+
+  useEffect(() => {
+    setFacultyBranchId(current => {
+      if (facultyBranchOptions.some(option => option.id === current)) return current;
+      return facultyBranchOptions.length === 1 ? facultyBranchOptions[0].id : '';
+    });
+  }, [facultyBranchOptions]);
+
+  useEffect(() => {
+    if (!facultyBranchId || !form.invigilator_username) return;
+    const remainsAvailable = filteredFaculty.some(item => (
+      String(item.username || '').toLowerCase() === String(form.invigilator_username).toLowerCase()
+    ));
+    if (!remainsAvailable) {
+      setForm(current => ({ ...current, invigilator_username: '' }));
+    }
+  }, [facultyBranchId, filteredFaculty, form.invigilator_username]);
+
   const visibleCandidates = useMemo(() => {
     const term = candidateSearch.trim().toLowerCase();
     return preview.filter(item => !term || [item.name, item.display_id, item.roll_number, item.program_code, item.class_label]
@@ -141,6 +207,7 @@ export default function ExamRooms() {
     setPreview([]);
     setClassSearch('');
     setCandidateSearch('');
+    setFacultyBranchId('');
   };
 
   const save = async event => {
@@ -161,6 +228,7 @@ export default function ExamRooms() {
   };
 
   const editSession = session => {
+    setFacultyBranchId('');
     setForm({
       id: session.id,
       scope_type: session.scope_type,
@@ -223,8 +291,9 @@ export default function ExamRooms() {
         <label className={label}>Start time<input required type="time" className={input} value={form.start_time} onChange={event => setForm(current => ({ ...current, start_time: event.target.value }))} /></label>
         <label className={label}>End time<input required type="time" className={input} value={form.end_time} onChange={event => setForm(current => ({ ...current, end_time: event.target.value }))} /></label>
         <label className={label}>Room or examination hall<input required maxLength={80} className={input} placeholder="Example: A101" value={form.room} onChange={event => setForm(current => ({ ...current, room: event.target.value }))} /></label>
-        <label className={`${label} md:col-span-2`}>Invigilating faculty<SearchableSelect required className={input} value={form.invigilator_username} onChange={event => setForm(current => ({ ...current, invigilator_username: event.target.value }))}><option value="">Select faculty member</option>{(access.faculty || []).map(item => <option key={item.username} value={item.username}>{item.name ? `${item.name} — ` : ''}{item.username}</option>)}</SearchableSelect></label>
-        <label className={`${label} md:col-span-2`}>Initial status<SearchableSelect className={input} value={form.status} onChange={event => setForm(current => ({ ...current, status: event.target.value }))}><option value="DRAFT">Draft — roster can still change</option><option value="READY">Ready — faculty can start attendance</option></SearchableSelect></label>
+        <label className={`${label} md:col-span-2 xl:col-span-1`}>Filter faculty by branch<SearchableSelect className={input} value={facultyBranchId} onChange={event => setFacultyBranchId(event.target.value)}><option value="">All branches</option>{facultyBranchOptions.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</SearchableSelect></label>
+        <label className={`${label} md:col-span-2 xl:col-span-2`}>Invigilating faculty<SearchableSelect required className={input} value={form.invigilator_username} onChange={event => setForm(current => ({ ...current, invigilator_username: event.target.value }))}><option value="">{facultyBranchId && filteredFaculty.length === 0 ? 'No assigned faculty in this branch' : 'Select faculty member'}</option>{filteredFaculty.map(item => <option key={item.username} value={item.username}>{item.name ? `${item.name} — ` : ''}{item.username}</option>)}</SearchableSelect><span className="mt-1 block text-[11px] font-normal text-slate-500">Choose All branches for a cross-branch examination invigilator.</span></label>
+        <label className={`${label} md:col-span-2 xl:col-span-1`}>Initial status<SearchableSelect className={input} value={form.status} onChange={event => setForm(current => ({ ...current, status: event.target.value }))}><option value="DRAFT">Draft — roster can still change</option><option value="READY">Ready — faculty can start attendance</option></SearchableSelect></label>
       </div>
 
       <div className="mt-6 grid gap-5 xl:grid-cols-2">

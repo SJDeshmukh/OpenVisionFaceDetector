@@ -1717,6 +1717,21 @@ def list_academic_access(conn, vendor_id, username, role):
             )
         scope_assignment_cols = ["id", "faculty_username", "academic_session_id", "program_id", "year_of_study", "semester", "subject_name", "assigned_by", "session_code", "program_code", "program_name"]
         scope_assignments = [_dict(row, scope_assignment_cols) for row in (cursor.fetchall() or [])]
+    elif role in INSTITUTION_ADMIN_ROLES:
+        cursor.execute(
+            """SELECT a.id, a.faculty_username, a.academic_session_id, a.program_id,
+                      a.year_of_study, a.semester, a.subject_name, a.assigned_by,
+                      ses.code AS session_code, p.code AS program_code, p.name AS program_name
+               FROM academic_faculty_scope_assignments a
+               JOIN academic_sessions ses ON ses.id = a.academic_session_id AND ses.vendor_id = a.vendor_id
+               JOIN academic_programs p ON p.id = a.program_id AND p.vendor_id = a.vendor_id
+               WHERE a.vendor_id = ?
+               ORDER BY ses.start_date DESC, p.code, a.year_of_study,
+                        a.semester, a.subject_name, a.faculty_username""",
+            (vendor_id,),
+        )
+        scope_assignment_cols = ["id", "faculty_username", "academic_session_id", "program_id", "year_of_study", "semester", "subject_name", "assigned_by", "session_code", "program_code", "program_name"]
+        scope_assignments = [_dict(row, scope_assignment_cols) for row in (cursor.fetchall() or [])]
 
     class_ids = [int(item["id"]) for item in classes]
     assignments = []
