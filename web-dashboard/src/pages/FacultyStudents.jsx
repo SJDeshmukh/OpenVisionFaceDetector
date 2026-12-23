@@ -29,13 +29,18 @@ const FacultyStudents = () => {
   const [training, setTraining] = useState({});
   const [message, setMessage] = useState('');
 
-  const optionValues = key => [...new Set(classes.map(item => {
+  const scopeValue = (item, key) => {
     if (key === 'branch') return item.program_code || item.branch || '';
     if (key === 'year') return String(item.year_of_study || item.class_year || '');
     if (key === 'semester') return item.semester == null ? 'none' : String(item.semester);
     if (key === 'division') return item.division || 'none';
     return '';
-  }).filter(Boolean))].sort();
+  };
+  const scopeOrder = ['branch', 'year', 'semester', 'division'];
+  const optionValues = key => [...new Set(classes.filter(item => scopeOrder
+    .slice(0, scopeOrder.indexOf(key))
+    .every(previous => scopeFilters[previous] === 'all' || scopeValue(item, previous) === scopeFilters[previous]))
+    .map(item => scopeValue(item, key)).filter(Boolean))].sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
   const classOptions = useMemo(() => classes.filter(item => {
     const values = {
       branch: item.program_code || item.branch || '',
@@ -46,7 +51,8 @@ const FacultyStudents = () => {
     const subjectMatch = scopeFilters.subject === 'all' || (item.mapped_subjects || []).some(mapping => mapping.subject === scopeFilters.subject);
     return ['branch', 'year', 'semester', 'division'].every(key => scopeFilters[key] === 'all' || scopeFilters[key] === values[key]) && subjectMatch;
   }), [classes, scopeFilters]);
-  const subjects = [...new Set(classes.flatMap(item => (item.mapped_subjects || []).map(mapping => mapping.subject)).filter(Boolean))].sort();
+  const scopeMatchedClasses = classes.filter(item => scopeOrder.every(key => scopeFilters[key] === 'all' || scopeValue(item, key) === scopeFilters[key]));
+  const subjects = [...new Set(scopeMatchedClasses.flatMap(item => (item.mapped_subjects || []).map(mapping => mapping.subject)).filter(Boolean))].sort();
   const selectedClass = classes.find(item => String(item.id) === String(classId));
   const filtered = useMemo(() => students.filter(student => {
     const matchesSearch = `${student.name} ${student.display_id || ''}`.toLowerCase().includes(search.trim().toLowerCase());
@@ -83,6 +89,17 @@ const FacultyStudents = () => {
       setClassId('');
     }
   }, [classOptions, classId]);
+
+  const changeScopeFilter = (key, value) => {
+    setScopeFilters(current => {
+      const next = { ...current, [key]: value };
+      if (scopeOrder.includes(key)) {
+        scopeOrder.slice(scopeOrder.indexOf(key) + 1).forEach(child => { next[child] = 'all'; });
+        next.subject = 'all';
+      }
+      return next;
+    });
+  };
 
   const pollScan = async jobId => {
     for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -125,18 +142,18 @@ const FacultyStudents = () => {
     <div><h1 className="text-2xl font-bold text-slate-800">My Students</h1><p className="text-sm text-slate-500 mt-1">View and correct identities only within your assigned branch, year, semester and division.</p></div>
     <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-        {['branch', 'year', 'semester', 'division'].map(key => <SearchableSelect key={key} value={scopeFilters[key]} onChange={event => setScopeFilters(current => ({ ...current, [key]: event.target.value }))} className="rounded-lg border border-slate-300 bg-white px-3 py-2 capitalize">
+        {scopeOrder.map(key => <label key={key} className="text-xs font-medium capitalize text-slate-600">{key === 'branch' ? 'Branch / program' : key === 'division' ? 'Division / section' : key}<SearchableSelect aria-label={`Filter students by ${key}`} value={scopeFilters[key]} onChange={event => changeScopeFilter(key, event.target.value)} className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2">
           <option value="all">All {key}s</option>{optionValues(key).map(value => <option key={value} value={value}>{value === 'none' ? `No ${key}` : `${key === 'year' ? 'Year ' : key === 'semester' ? 'Semester ' : ''}${value}`}</option>)}
-        </SearchableSelect>)}
-        <SearchableSelect value={scopeFilters.subject} onChange={event => setScopeFilters(current => ({ ...current, subject: event.target.value }))} className="rounded-lg border border-slate-300 bg-white px-3 py-2"><option value="all">All subjects</option>{subjects.map(subject => <option key={subject}>{subject}</option>)}</SearchableSelect>
+        </SearchableSelect></label>)}
+        <label className="text-xs font-medium text-slate-600">Subject<SearchableSelect aria-label="Filter students by subject" value={scopeFilters.subject} onChange={event => changeScopeFilter('subject', event.target.value)} className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2"><option value="all">All subjects</option>{subjects.map(subject => <option key={subject}>{subject}</option>)}</SearchableSelect></label>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-      <SearchableSelect value={classId} onChange={event => setClassId(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2">
+      <label className="text-xs font-medium text-slate-600">Assigned class<SearchableSelect aria-label="Assigned class" value={classId} onChange={event => setClassId(event.target.value)} className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2">
         {!classOptions.length && <option value="">No matching assigned class</option>}
         {classOptions.map(item => <option key={item.id} value={item.id}>{item.label || `${item.branch} · Year ${item.class_year}${item.division ? ` · ${item.division}` : ''}`}</option>)}
-      </SearchableSelect>
-      <label className="relative"><Search size={17} className="absolute left-3 top-3 text-slate-400" /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search student or ID" className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-10 pr-3" /></label>
-      <SearchableSelect value={faceFilter} onChange={event => setFaceFilter(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2"><option value="all">All face statuses</option><option value="trained">Model trained</option><option value="missing">Needs training</option></SearchableSelect>
+      </SearchableSelect></label>
+      <label className="text-xs font-medium text-slate-600">Student search<span className="relative mt-1 block"><Search size={17} className="absolute left-3 top-3 text-slate-400" /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search student or ID" className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-10 pr-3" /></span></label>
+      <label className="text-xs font-medium text-slate-600">Face status<SearchableSelect aria-label="Filter students by face status" value={faceFilter} onChange={event => setFaceFilter(event.target.value)} className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2"><option value="all">All face statuses</option><option value="trained">Model trained</option><option value="missing">Needs training</option></SearchableSelect></label>
       </div>
     </section>
     {selectedClass && <div className="text-sm text-slate-500">Showing {selectedClass.label} · {selectedClass.mapped_subjects?.map(item => item.subject).join(', ')}</div>}

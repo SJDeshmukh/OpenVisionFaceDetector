@@ -30,6 +30,14 @@ const safeFilterValue = value => (
   ['string', 'number'].includes(typeof value) ? String(value) : ''
 );
 
+const uniqueSorted = values => [...new Set(values.filter(value => value !== '' && value != null).map(String))]
+  .sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
+
+const academicBranchKey = item => `${item?.academic_session_id || ''}|${item?.program_id || ''}`;
+const academicSemesterValue = item => (item?.semester == null || item.semester === '' ? 'none' : String(item.semester));
+const emptySubjectListFilters = { branch_key: '', year_of_study: '', semester: '', subject_name: '' };
+const emptyAssignmentListFilters = { faculty_username: '', branch_key: '', year_of_study: '', semester: '', subject_name: '' };
+
 export default function BranchWorkspace({ section = 'faculty' }) {
   const { user } = useAuth();
   const filterCacheKey = useMemo(() => {
@@ -45,6 +53,8 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const [editingAssignmentId, setEditingAssignmentId] = useState(null);
   const [subjectFilter, setSubjectFilter] = useState('');
   const [assignmentFilter, setAssignmentFilter] = useState('');
+  const [subjectListFilters, setSubjectListFilters] = useState(emptySubjectListFilters);
+  const [assignmentListFilters, setAssignmentListFilters] = useState(emptyAssignmentListFilters);
   const [assignment, setAssignment] = useState({ faculty_username: '', branch_key: '', year_of_study: '', semester: '', subject_name: '' });
   const [subject, setSubject] = useState({ branch_key: '', year_of_study: '', semester: '', name: '' });
   const [entry, setEntry] = useState({ id: '', class_id: '', faculty_username: '', subject_name: '', weekday: '1', period_number: '1', start_time: '', end_time: '', room: '' });
@@ -83,6 +93,19 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       semester: safeFilterValue(cached.assignment?.semester),
       subject_name: safeFilterValue(cached.assignment?.subject_name),
     }));
+    setSubjectListFilters({
+      branch_key: safeFilterValue(cached.subject_list?.branch_key),
+      year_of_study: safeFilterValue(cached.subject_list?.year_of_study),
+      semester: safeFilterValue(cached.subject_list?.semester),
+      subject_name: safeFilterValue(cached.subject_list?.subject_name),
+    });
+    setAssignmentListFilters({
+      faculty_username: safeFilterValue(cached.assignment_list?.faculty_username),
+      branch_key: safeFilterValue(cached.assignment_list?.branch_key),
+      year_of_study: safeFilterValue(cached.assignment_list?.year_of_study),
+      semester: safeFilterValue(cached.assignment_list?.semester),
+      subject_name: safeFilterValue(cached.assignment_list?.subject_name),
+    });
     setEntry(current => ({
       ...current,
       class_id: safeFilterValue(cached.timetable?.class_id),
@@ -110,6 +133,8 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         year_of_study: assignment.year_of_study, semester: assignment.semester,
         subject_name: assignment.subject_name,
       },
+      subject_list: subjectListFilters,
+      assignment_list: assignmentListFilters,
       timetable: { class_id: entry.class_id, faculty_username: entry.faculty_username, subject_name: entry.subject_name, weekday: entry.weekday },
       event_type: { program_id: eventType.program_id },
       calendar: {
@@ -122,6 +147,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     filterCacheKey, filtersHydrated,
     subject.branch_key, subject.year_of_study, subject.semester,
     assignment.faculty_username, assignment.branch_key, assignment.year_of_study, assignment.semester, assignment.subject_name,
+    subjectListFilters, assignmentListFilters,
     entry.class_id, entry.faculty_username, entry.subject_name, entry.weekday,
     eventType.program_id,
     calendarEvent.class_id, calendarEvent.event_type_id, calendarEvent.faculty_username, calendarEvent.subject_name,
@@ -192,6 +218,57 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     () => data.subjects.filter(item => selectedAssignmentBranch && String(item.academic_session_id) === String(selectedAssignmentBranch.academic_session_id) && String(item.program_id) === String(selectedAssignmentBranch.program_id) && String(item.year_of_study) === String(assignment.year_of_study) && (item.semester == null || String(item.semester) === String(assignment.semester))),
     [data.subjects, selectedAssignmentBranch, assignment.year_of_study, assignment.semester],
   );
+  const subjectListBranchOptions = useMemo(
+    () => subjectBranchOptions.filter(scope => data.subjects.some(item => academicBranchKey(item) === scope.key)),
+    [subjectBranchOptions, data.subjects],
+  );
+  const subjectListYearOptions = useMemo(() => uniqueSorted(data.subjects
+    .filter(item => !subjectListFilters.branch_key || academicBranchKey(item) === subjectListFilters.branch_key)
+    .map(item => item.year_of_study)), [data.subjects, subjectListFilters.branch_key]);
+  const subjectListSemesterOptions = useMemo(() => uniqueSorted(data.subjects
+    .filter(item => (!subjectListFilters.branch_key || academicBranchKey(item) === subjectListFilters.branch_key)
+      && (!subjectListFilters.year_of_study || String(item.year_of_study) === subjectListFilters.year_of_study))
+    .map(academicSemesterValue)), [data.subjects, subjectListFilters.branch_key, subjectListFilters.year_of_study]);
+  const subjectListNameOptions = useMemo(() => uniqueSorted(data.subjects
+    .filter(item => (!subjectListFilters.branch_key || academicBranchKey(item) === subjectListFilters.branch_key)
+      && (!subjectListFilters.year_of_study || String(item.year_of_study) === subjectListFilters.year_of_study)
+      && (!subjectListFilters.semester || academicSemesterValue(item) === subjectListFilters.semester))
+    .map(item => item.name)), [data.subjects, subjectListFilters.branch_key, subjectListFilters.year_of_study, subjectListFilters.semester]);
+  const visibleSubjects = useMemo(() => data.subjects.filter(item => (
+    (!subjectListFilters.branch_key || academicBranchKey(item) === subjectListFilters.branch_key)
+    && (!subjectListFilters.year_of_study || String(item.year_of_study) === subjectListFilters.year_of_study)
+    && (!subjectListFilters.semester || academicSemesterValue(item) === subjectListFilters.semester)
+    && (!subjectListFilters.subject_name || item.name === subjectListFilters.subject_name)
+    && (!subjectFilter.trim() || `${item.name} ${item.session_code || ''} ${item.program_code} Year ${item.year_of_study}`.toLowerCase().includes(subjectFilter.trim().toLowerCase()))
+  )), [data.subjects, subjectListFilters, subjectFilter]);
+  const assignmentFacultyOptions = useMemo(() => uniqueSorted(data.scope_assignments.map(item => item.faculty_username)), [data.scope_assignments]);
+  const assignmentListBranchOptions = useMemo(() => subjectBranchOptions.filter(scope => data.scope_assignments.some(item => (
+    academicBranchKey(item) === scope.key
+    && (!assignmentListFilters.faculty_username || item.faculty_username === assignmentListFilters.faculty_username)
+  ))), [subjectBranchOptions, data.scope_assignments, assignmentListFilters.faculty_username]);
+  const assignmentListYearOptions = useMemo(() => uniqueSorted(data.scope_assignments
+    .filter(item => (!assignmentListFilters.faculty_username || item.faculty_username === assignmentListFilters.faculty_username)
+      && (!assignmentListFilters.branch_key || academicBranchKey(item) === assignmentListFilters.branch_key))
+    .map(item => item.year_of_study)), [data.scope_assignments, assignmentListFilters.faculty_username, assignmentListFilters.branch_key]);
+  const assignmentListSemesterOptions = useMemo(() => uniqueSorted(data.scope_assignments
+    .filter(item => (!assignmentListFilters.faculty_username || item.faculty_username === assignmentListFilters.faculty_username)
+      && (!assignmentListFilters.branch_key || academicBranchKey(item) === assignmentListFilters.branch_key)
+      && (!assignmentListFilters.year_of_study || String(item.year_of_study) === assignmentListFilters.year_of_study))
+    .map(academicSemesterValue)), [data.scope_assignments, assignmentListFilters.faculty_username, assignmentListFilters.branch_key, assignmentListFilters.year_of_study]);
+  const assignmentListSubjectOptions = useMemo(() => uniqueSorted(data.scope_assignments
+    .filter(item => (!assignmentListFilters.faculty_username || item.faculty_username === assignmentListFilters.faculty_username)
+      && (!assignmentListFilters.branch_key || academicBranchKey(item) === assignmentListFilters.branch_key)
+      && (!assignmentListFilters.year_of_study || String(item.year_of_study) === assignmentListFilters.year_of_study)
+      && (!assignmentListFilters.semester || academicSemesterValue(item) === assignmentListFilters.semester))
+    .map(item => item.subject_name)), [data.scope_assignments, assignmentListFilters.faculty_username, assignmentListFilters.branch_key, assignmentListFilters.year_of_study, assignmentListFilters.semester]);
+  const visibleAssignments = useMemo(() => data.scope_assignments.filter(item => (
+    (!assignmentListFilters.faculty_username || item.faculty_username === assignmentListFilters.faculty_username)
+    && (!assignmentListFilters.branch_key || academicBranchKey(item) === assignmentListFilters.branch_key)
+    && (!assignmentListFilters.year_of_study || String(item.year_of_study) === assignmentListFilters.year_of_study)
+    && (!assignmentListFilters.semester || academicSemesterValue(item) === assignmentListFilters.semester)
+    && (!assignmentListFilters.subject_name || item.subject_name === assignmentListFilters.subject_name)
+    && (!assignmentFilter.trim() || `${item.subject_name} ${item.faculty_username} ${item.session_code || ''} ${item.program_code} Year ${item.year_of_study}`.toLowerCase().includes(assignmentFilter.trim().toLowerCase()))
+  )), [data.scope_assignments, assignmentListFilters, assignmentFilter]);
   const selectedCalendarClass = useMemo(
     () => data.classes.find(item => String(item.id) === String(calendarEvent.class_id)),
     [data.classes, calendarEvent.class_id],
@@ -330,6 +407,22 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         : current
     ));
   }, [entry.class_id, selectedTimetableSettings]);
+  const changeSubjectListFilter = (key, value) => {
+    const order = ['branch_key', 'year_of_study', 'semester', 'subject_name'];
+    setSubjectListFilters(current => {
+      const next = { ...current, [key]: value };
+      order.slice(order.indexOf(key) + 1).forEach(child => { next[child] = ''; });
+      return next;
+    });
+  };
+  const changeAssignmentListFilter = (key, value) => {
+    const order = ['faculty_username', 'branch_key', 'year_of_study', 'semester', 'subject_name'];
+    setAssignmentListFilters(current => {
+      const next = { ...current, [key]: value };
+      order.slice(order.indexOf(key) + 1).forEach(child => { next[child] = ''; });
+      return next;
+    });
+  };
   const classLabel = item => `${item.session_code || ''} · ${item.program_code || ''} · Year ${item.year_of_study || item.class_year || ''} · ${item.label || item.division || ''}`;
   const input = 'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800';
   const fieldLabel = 'block text-xs font-medium text-slate-600';
@@ -557,7 +650,15 @@ export default function BranchWorkspace({ section = 'faculty' }) {
           <h2 className="font-bold text-slate-800">Configured subjects by branch and year</h2>
           <input type="search" value={subjectFilter} onChange={e => setSubjectFilter(e.target.value)} placeholder="Filter subjects..." className="w-full sm:w-56 rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-700" />
         </div>
-        <div className="divide-y rounded-lg border">{(() => { const filtered = data.subjects.filter(item => !subjectFilter.trim() || `${item.name} ${item.program_code} Year ${item.year_of_study}`.toLowerCase().includes(subjectFilter.trim().toLowerCase())); return filtered.length === 0 ? <p className="p-4 text-sm text-slate-500">No subjects configured.</p> : filtered.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name}</strong><p className="text-xs text-slate-500">{item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingSubjectId(item.id); setSubject(v => ({ ...v, branch_key: `${item.academic_session_id}|${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', name: item.name || '' })); }} title="Edit subject" className="text-slate-500 hover:text-blue-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/subjects/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={16}/></button></div></div>); })()}</div>
+        <div className="mb-4 grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+          <label className={fieldLabel}>Session and branch<SearchableSelect aria-label="Filter subjects by session and branch" className={input} value={subjectListFilters.branch_key} onChange={e => changeSubjectListFilter('branch_key', e.target.value)}><option value="">All sessions and branches</option>{subjectListBranchOptions.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</SearchableSelect></label>
+          <label className={fieldLabel}>Year<SearchableSelect aria-label="Filter subjects by year" className={input} value={subjectListFilters.year_of_study} onChange={e => changeSubjectListFilter('year_of_study', e.target.value)}><option value="">All years</option>{subjectListYearOptions.map(value => <option key={value} value={value}>Year {value}</option>)}</SearchableSelect></label>
+          <label className={fieldLabel}>Semester<SearchableSelect aria-label="Filter subjects by semester" className={input} value={subjectListFilters.semester} onChange={e => changeSubjectListFilter('semester', e.target.value)}><option value="">All semesters</option>{subjectListSemesterOptions.map(value => <option key={value} value={value}>{value === 'none' ? 'No semester' : `Semester ${value}`}</option>)}</SearchableSelect></label>
+          <label className={fieldLabel}>Subject<SearchableSelect aria-label="Filter by subject" className={input} value={subjectListFilters.subject_name} onChange={e => changeSubjectListFilter('subject_name', e.target.value)}><option value="">All subjects</option>{subjectListNameOptions.map(value => <option key={value} value={value}>{value}</option>)}</SearchableSelect></label>
+          <div className="flex items-end"><button type="button" onClick={() => { setSubjectListFilters(emptySubjectListFilters); setSubjectFilter(''); }} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Clear filters</button></div>
+        </div>
+        <p className="mb-2 text-xs text-slate-500">Showing {visibleSubjects.length} of {data.subjects.length} subjects</p>
+        <div className="divide-y rounded-lg border">{visibleSubjects.length === 0 ? <p className="p-4 text-sm text-slate-500">No subjects match the selected filters.</p> : visibleSubjects.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name}</strong><p className="text-xs text-slate-500">{item.session_code ? `${item.session_code} · ` : ''}{item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingSubjectId(item.id); setSubject(v => ({ ...v, branch_key: `${item.academic_session_id}|${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', name: item.name || '' })); }} title="Edit subject" className="text-slate-500 hover:text-blue-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/subjects/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={16}/></button></div></div>)}</div>
       </section>
     </>}
 
@@ -582,7 +683,16 @@ export default function BranchWorkspace({ section = 'faculty' }) {
           <h2 className="font-bold text-slate-800">Faculty assignments</h2>
           <input type="search" value={assignmentFilter} onChange={e => setAssignmentFilter(e.target.value)} placeholder="Filter assignments..." className="w-full sm:w-56 rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-700" />
         </div>
-        <div className="divide-y rounded-lg border">{(() => { const filtered = data.scope_assignments.filter(item => !assignmentFilter.trim() || `${item.subject_name} ${item.faculty_username} ${item.program_code} Year ${item.year_of_study}`.toLowerCase().includes(assignmentFilter.trim().toLowerCase())); return filtered.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments configured.</p> : filtered.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.subject_name}</strong><p className="text-xs text-slate-500">{item.faculty_username} · {item.session_code} · {item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingAssignmentId(item.id); setAssignment({ faculty_username: item.faculty_username || '', branch_key: `${item.academic_session_id}|${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', subject_name: item.subject_name || '' }); }} title="Edit assignment" className="text-slate-500 hover:text-violet-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/faculty-scope-assignments/${item.id}`, 'Remove this faculty assignment?')} className="text-red-500"><Trash2 size={16}/></button></div></div>); })()}</div>
+        <div className="mb-4 grid gap-3 md:grid-cols-2 xl:grid-cols-6">
+          <label className={fieldLabel}>Faculty<SearchableSelect aria-label="Filter assignments by faculty" className={input} value={assignmentListFilters.faculty_username} onChange={e => changeAssignmentListFilter('faculty_username', e.target.value)}><option value="">All faculty</option>{assignmentFacultyOptions.map(username => { const member = data.faculty.find(item => item.username === username); return <option key={username} value={username}>{member?.name ? `${member.name} — ${username}` : username}</option>; })}</SearchableSelect></label>
+          <label className={fieldLabel}>Session and branch<SearchableSelect aria-label="Filter assignments by session and branch" className={input} value={assignmentListFilters.branch_key} onChange={e => changeAssignmentListFilter('branch_key', e.target.value)}><option value="">All sessions and branches</option>{assignmentListBranchOptions.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</SearchableSelect></label>
+          <label className={fieldLabel}>Year<SearchableSelect aria-label="Filter assignments by year" className={input} value={assignmentListFilters.year_of_study} onChange={e => changeAssignmentListFilter('year_of_study', e.target.value)}><option value="">All years</option>{assignmentListYearOptions.map(value => <option key={value} value={value}>Year {value}</option>)}</SearchableSelect></label>
+          <label className={fieldLabel}>Semester<SearchableSelect aria-label="Filter assignments by semester" className={input} value={assignmentListFilters.semester} onChange={e => changeAssignmentListFilter('semester', e.target.value)}><option value="">All semesters</option>{assignmentListSemesterOptions.map(value => <option key={value} value={value}>{value === 'none' ? 'No semester' : `Semester ${value}`}</option>)}</SearchableSelect></label>
+          <label className={fieldLabel}>Subject<SearchableSelect aria-label="Filter assignments by subject" className={input} value={assignmentListFilters.subject_name} onChange={e => changeAssignmentListFilter('subject_name', e.target.value)}><option value="">All subjects</option>{assignmentListSubjectOptions.map(value => <option key={value} value={value}>{value}</option>)}</SearchableSelect></label>
+          <div className="flex items-end"><button type="button" onClick={() => { setAssignmentListFilters(emptyAssignmentListFilters); setAssignmentFilter(''); }} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Clear filters</button></div>
+        </div>
+        <p className="mb-2 text-xs text-slate-500">Showing {visibleAssignments.length} of {data.scope_assignments.length} assignments</p>
+        <div className="divide-y rounded-lg border">{visibleAssignments.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments match the selected filters.</p> : visibleAssignments.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.subject_name}</strong><p className="text-xs text-slate-500">{item.faculty_username} · {item.session_code} · {item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingAssignmentId(item.id); setAssignment({ faculty_username: item.faculty_username || '', branch_key: `${item.academic_session_id}|${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', subject_name: item.subject_name || '' }); }} title="Edit assignment" className="text-slate-500 hover:text-violet-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/faculty-scope-assignments/${item.id}`, 'Remove this faculty assignment?')} className="text-red-500"><Trash2 size={16}/></button></div></div>)}</div>
       </section>
     </>}
 

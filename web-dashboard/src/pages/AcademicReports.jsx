@@ -78,6 +78,11 @@ const AcademicReports = () => {
   const scopedClasses = useMemo(() => classes.filter(item => ['session', 'branch', 'year', 'semester', 'division']
     .every(key => !filters[key] || String(classValue(item, key)) === filters[key])), [classes, filters]);
   const subjects = unique(scopedClasses.flatMap(item => item.attendance_subjects || (item.mapped_subjects || []).map(mapping => mapping.subject)));
+  const facultyOptions = unique([
+    filters.faculty,
+    ...(report?.breakdowns?.faculty || []).map(item => item.name),
+    ...(report?.lectures || []).map(item => item.faculty),
+  ]);
   const maximumEnd = useMemo(() => {
     const value = new Date(`${startDate}T00:00:00`);
     value.setDate(value.getDate() + 30);
@@ -176,7 +181,7 @@ const AcademicReports = () => {
         {options('division').length > 0 && <label className="space-y-1.5 text-xs font-medium text-slate-600"><span>Division / section</span><SearchableSelect value={filters.division} onChange={event => changeFilter('division', event.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"><option value="">All divisions</option>{options('division').map(value => <option key={value} value={value}>Division {value}</option>)}</SearchableSelect></label>}
         <label className="space-y-1.5 text-xs font-medium text-slate-600"><span>Class / cohort</span><SearchableSelect value={filters.class_id} onChange={event => changeFilter('class_id', event.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"><option value="">All classes</option>{scopedClasses.map(item => <option key={item.id} value={item.id}>{item.label || `${classValue(item, 'branch')} · Year ${classValue(item, 'year')}`}</option>)}</SearchableSelect></label>
         <label className="space-y-1.5 text-xs font-medium text-slate-600"><span>Subject</span><SearchableSelect value={filters.subject} onChange={event => changeFilter('subject', event.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"><option value="">All subjects</option>{subjects.map(value => <option key={value} value={value}>{value}</option>)}</SearchableSelect></label>
-        {role !== 'faculty' && <label className="space-y-1.5 text-xs font-medium text-slate-600"><span>Faculty name or email</span><input value={filters.faculty} onChange={event => changeFilter('faculty', event.target.value.slice(0, 120))} placeholder="All faculty" className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm" /></label>}
+        {role !== 'faculty' && <label className="space-y-1.5 text-xs font-medium text-slate-600"><span>Faculty</span><SearchableSelect aria-label="Filter reports by faculty" value={filters.faculty} onChange={event => changeFilter('faculty', event.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"><option value="">All faculty</option>{facultyOptions.map(value => <option key={value} value={value}>{value}</option>)}</SearchableSelect></label>}
         <label className="space-y-1.5 text-xs font-medium text-slate-600"><span>Start date</span><input type="date" value={startDate} max={endDate} onChange={event => { const nextStart = event.target.value; setStartDate(nextStart); const nextMaximum = new Date(`${nextStart}T00:00:00`); nextMaximum.setDate(nextMaximum.getDate() + 30); const nextMaximumText = nextMaximum.toISOString().slice(0, 10); if (endDate > nextMaximumText) setEndDate(nextMaximumText); }} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm" /></label>
         <label className="space-y-1.5 text-xs font-medium text-slate-600"><span>End date</span><input type="date" value={endDate} min={startDate} max={maximumEnd} onChange={event => setEndDate(event.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm" /></label>
       </div>
