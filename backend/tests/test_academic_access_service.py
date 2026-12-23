@@ -178,6 +178,9 @@ def test_branch_admin_can_create_year_admin_only_inside_its_branch(access_db):
     )
     branch_view = list_academic_access(access_db, 8, "branch@example.edu", "branch_admin")
     assert [scope["username"] for scope in branch_view["scopes"]] == ["year1@example.edu"]
+    assert len(branch_view["oversight"]["branches"]) == 1
+    assert branch_view["oversight"]["branches"][0]["program_id"] == program
+    assert branch_view["oversight"]["branches"][0]["year_admins"][0]["username"] == "year1@example.edu"
 
     with pytest.raises(AcademicLifecycleError) as forbidden:
         replace_year_admin_scopes(access_db, 8, "year1@example.edu", [{
@@ -699,6 +702,19 @@ def test_year_admin_assigns_faculty_by_year_and_semester_without_division(access
     assert result["scope_assignments"][0]["faculty_username"] == "faculty@example.edu"
     assert result["scope_assignments"][0]["year_of_study"] == 2
     assert result["scope_assignments"][0]["semester"] == 3
+    branch_oversight = next(
+        item for item in result["oversight"]["branches"]
+        if item["program_id"] == program
+    )
+    assert branch_oversight["branch_admins"][0]["username"] == "branch@example.edu"
+    assert branch_oversight["counts"]["year_admins"] == 1
+    assert branch_oversight["counts"]["faculty"] == 1
+    year_oversight = branch_oversight["year_admins"][0]
+    assert year_oversight["username"] == "year1@example.edu"
+    assert year_oversight["counts"]["subjects"] == 1
+    assert year_oversight["faculty"][0]["name"] == "Ada Faculty"
+    assert year_oversight["faculty"][0]["assignments"][0]["subject_name"] == "Machine Learning"
+    assert "password" not in year_oversight
 
     # A division created after the scope assignment must appear automatically
     # on the assigned faculty login without editing legacy mapped_subjects JSON.
@@ -729,6 +745,13 @@ def test_year_admin_assigns_faculty_by_year_and_semester_without_division(access
     )
     assert institution_view["scope_assignments"][0]["faculty_username"] == "faculty@example.edu"
     assert institution_view["scope_assignments"][0]["program_id"] == program
+    institution_branch = next(
+        item for item in institution_view["oversight"]["branches"]
+        if item["program_id"] == program
+    )
+    assert institution_branch["branch_admins"][0]["username"] == "branch@example.edu"
+    assert institution_branch["year_admins"][0]["faculty"][0]["username"] == "faculty@example.edu"
+    assert institution_view["oversight"]["faculty_directory"][0]["assignments"][0]["program_id"] == program
 
     with pytest.raises(AcademicLifecycleError, match="between 3 and 4"):
         save_academic_subject(access_db, 8, "year1@example.edu", {

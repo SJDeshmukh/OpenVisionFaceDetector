@@ -10,13 +10,117 @@ const adminRoles = new Set(['super_admin', 'vendor_admin', 'admin', 'owner']);
 const emptyScope = { academic_session_id: '', program_id: '', year_of_study: '' };
 const emptyBranchScope = { academic_session_id: '', program_id: '' };
 
+function FacultyDirectory({ faculty = [] }) {
+  if (faculty.length === 0) return <p className="text-xs text-slate-500">No faculty assignments are configured for this scope.</p>;
+  return <div className="grid gap-2 lg:grid-cols-2">
+    {faculty.map(item => <article key={item.username} className="rounded-lg border border-slate-200 bg-white p-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <strong className="block break-words text-sm text-slate-800">{item.name || item.username}</strong>
+          {item.name && <span className="block break-all text-[11px] text-slate-500">{item.username}</span>}
+        </div>
+        {item.designation && <span className="rounded-full bg-sky-50 px-2 py-1 text-[10px] font-semibold text-sky-700">{item.designation}</span>}
+      </div>
+      {item.phone && <p className="mt-2 text-xs text-slate-600">Phone: {item.phone}</p>}
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {(item.assignments || []).map((assignment, index) => <span key={`${assignment.subject_name}-${assignment.year_of_study}-${assignment.semester}-${index}`} className="rounded-full bg-indigo-50 px-2 py-1 text-[10px] font-medium text-indigo-700">
+          {assignment.subject_name || 'Assigned subject'}{assignment.year_of_study ? ` · Year ${assignment.year_of_study}` : ''}{assignment.semester ? ` · Sem ${assignment.semester}` : ''}
+        </span>)}
+        {(item.assignments || []).length === 0 && <span className="text-[11px] text-amber-700">Not assigned to an academic scope</span>}
+      </div>
+    </article>)}
+  </div>;
+}
+
+function AcademicOversight({ oversight, institutionWide = false }) {
+  const branches = oversight?.branches || [];
+  const facultyDirectory = oversight?.faculty_directory || [];
+  return <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 className="font-bold text-slate-800">{institutionWide ? 'Branch-wise administration and faculty' : 'Year Administrator information'}</h2>
+        <p className="mt-1 text-xs text-slate-500">{institutionWide ? 'Review each branch, its administrators, Year Admin workload, classes, subjects and assigned faculty.' : 'Review every Year Admin, class, subject, faculty assignment and timetable workload inside your branch.'}</p>
+      </div>
+      <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{branches.length} branch scope{branches.length === 1 ? '' : 's'}</span>
+    </div>
+
+    {branches.length === 0 ? <p className="mt-4 rounded-lg bg-slate-50 p-4 text-sm text-slate-500">No assigned academic branches are available.</p> : <div className="mt-4 space-y-3">
+      {branches.map(branch => <details key={`${branch.academic_session_id}-${branch.program_id}`} className="group overflow-hidden rounded-xl border border-slate-200 bg-slate-50/60" open={branches.length === 1}>
+        <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 p-4 marker:hidden">
+          <div>
+            <h3 className="font-bold text-slate-800">{branch.program_code || 'Program'} — {branch.program_name || 'Academic branch'}</h3>
+            <p className="mt-0.5 text-xs text-slate-500">Academic session: {branch.session_code || 'Not specified'}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[10px] font-semibold text-slate-600">
+            <span className="rounded-full bg-white px-2.5 py-1">{branch.counts?.branch_admins || 0} Branch Admin</span>
+            <span className="rounded-full bg-white px-2.5 py-1">{branch.counts?.year_admins || 0} Year Admin</span>
+            <span className="rounded-full bg-white px-2.5 py-1">{branch.counts?.faculty || 0} Faculty</span>
+            <span className="rounded-full bg-white px-2.5 py-1">{branch.counts?.classes || 0} Classes</span>
+            <span className="ml-1 text-base text-indigo-600 transition-transform group-open:rotate-180">⌄</span>
+          </div>
+        </summary>
+        <div className="border-t border-slate-200 bg-white p-4">
+          <div>
+            <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Branch Administrators</h4>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {(branch.branch_admins || []).map(admin => <div key={admin.username} className="rounded-lg border border-violet-100 bg-violet-50 px-3 py-2">
+                <strong className="block break-all text-xs text-violet-900">{admin.name || admin.username}</strong>
+                {admin.name && <span className="block break-all text-[10px] text-violet-700">{admin.username}</span>}
+                {admin.phone && <span className="block text-[10px] text-violet-700">{admin.phone}</span>}
+              </div>)}
+              {(branch.branch_admins || []).length === 0 && <span className="text-xs text-amber-700">No Branch Admin assigned.</span>}
+            </div>
+          </div>
+
+          <div className="mt-5">
+            <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Year Administrators and workload</h4>
+            {(branch.year_admins || []).length === 0 ? <p className="mt-2 text-xs text-amber-700">No Year Admin assigned.</p> : <div className="mt-2 grid gap-3 xl:grid-cols-2">
+              {branch.year_admins.map(admin => <article key={admin.username} className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <strong className="block break-words text-sm text-slate-800">{admin.name || admin.username}</strong>
+                    {admin.name && <span className="block break-all text-[11px] text-slate-500">{admin.username}</span>}
+                    {admin.phone && <span className="mt-1 block text-[11px] text-slate-600">Phone: {admin.phone}</span>}
+                  </div>
+                  {admin.designation && <span className="rounded-full bg-white px-2 py-1 text-[10px] font-semibold text-indigo-700">{admin.designation}</span>}
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {[
+                    ['Years', admin.counts?.years], ['Classes', admin.counts?.classes], ['Subjects', admin.counts?.subjects],
+                    ['Faculty', admin.counts?.faculty], ['Assignments', admin.counts?.faculty_assignments], ['Periods', admin.counts?.timetable_periods],
+                  ].map(([label, value]) => <div key={label} className="rounded-lg bg-white px-2.5 py-2"><strong className="block text-sm text-slate-800">{value || 0}</strong><span className="text-[10px] text-slate-500">{label}</span></div>)}
+                </div>
+                <div className="mt-3 flex flex-wrap gap-1.5">{(admin.scopes || []).map(scope => <span key={scope.id} className="rounded-full bg-indigo-100 px-2 py-1 text-[10px] font-semibold text-indigo-700">{scope.session_code} · {scope.program_code} · Year {scope.year_of_study}</span>)}</div>
+                <div className="mt-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Classes</p>
+                  <p className="mt-1 text-xs text-slate-700">{(admin.classes || []).map(item => item.label).filter(Boolean).join(', ') || 'No classes configured'}</p>
+                </div>
+                <div className="mt-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Subjects</p>
+                  <p className="mt-1 text-xs text-slate-700">{[...new Set((admin.subjects || []).map(item => item.name).filter(Boolean))].join(', ') || 'No subjects configured'}</p>
+                </div>
+                <div className="mt-3"><FacultyDirectory faculty={admin.faculty || []}/></div>
+              </article>)}
+            </div>}
+          </div>
+        </div>
+      </details>)}
+    </div>}
+
+    {institutionWide && <details className="mt-4 rounded-xl border border-slate-200">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-4 text-sm font-bold text-slate-800 marker:hidden">Complete faculty directory <span className="text-xs font-medium text-slate-500">{facultyDirectory.length} faculty</span></summary>
+      <div className="border-t border-slate-200 p-4"><FacultyDirectory faculty={facultyDirectory}/></div>
+    </details>}
+  </section>;
+}
+
 export default function InstitutionAccess({ section = 'overview' }) {
   const { user } = useAuth();
   const isInstitutionAdmin = adminRoles.has(user?.role);
   const isYearAdmin = user?.role === 'year_admin';
   const isBranchAdmin = user?.role === 'branch_admin';
   const activeSection = isYearAdmin ? 'overview' : section;
-  const [data, setData] = useState({ scopes: [], branch_scopes: [], classes: [], faculty: [], assignments: [], timetable: [], institution_holidays: [] });
+  const [data, setData] = useState({ scopes: [], branch_scopes: [], classes: [], faculty: [], assignments: [], timetable: [], institution_holidays: [], oversight: { branches: [], faculty_directory: [] } });
   const [config, setConfig] = useState({ sessions: [], programs: [] });
   const [yearAdmin, setYearAdmin] = useState({ username: '', password: '', scopes: [{ ...emptyScope }] });
   const [editingUsername, setEditingUsername] = useState('');
@@ -35,6 +139,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
       scopes: access.data?.scopes || [], branch_scopes: access.data?.branch_scopes || [], classes: access.data?.classes || [],
       faculty: access.data?.faculty || [], assignments: access.data?.assignments || [], timetable: access.data?.timetable || [],
       institution_holidays: access.data?.institution_holidays || [],
+      oversight: access.data?.oversight || { branches: [], faculty_directory: [] },
     });
     if (academic) setConfig({ sessions: academic.data?.sessions || [], programs: academic.data?.programs || [] });
   };
@@ -229,6 +334,8 @@ export default function InstitutionAccess({ section = 'overview' }) {
         {overviewDetail === 'branch_admins' && (branchAdmins.length === 0 ? <p className="rounded-lg bg-slate-50 p-4 text-sm text-slate-500">No Branch Administrators configured.</p> : <div className="grid gap-3 md:grid-cols-2">{branchAdmins.map(([username, scopes]) => <article key={username} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"><h3 className="break-all text-sm font-bold text-slate-800">{username}</h3><div className="mt-3 flex flex-wrap gap-2">{scopes.map(scope => <span key={scope.id} className="rounded-full bg-violet-100 px-2.5 py-1 text-xs font-medium text-violet-700">{scope.session_code} · {scope.program_code || 'Assigned program'}</span>)}</div></article>)}</div>)}
       </section>}
 
+      <AcademicOversight oversight={data.oversight} institutionWide/>
+
       <section className={card}>
         <h2 className="font-bold text-slate-800">Responsibility boundaries</h2>
         <div className="mt-4 grid gap-3 md:grid-cols-3">
@@ -291,6 +398,8 @@ export default function InstitutionAccess({ section = 'overview' }) {
       </form>}
 
     </div>}
+
+    {isBranchAdmin && activeSection === 'admins' && <AcademicOversight oversight={data.oversight}/>}
 
     {isBranchAdmin && activeSection === 'admins' && <section className={card}>
       <div className="mb-3 flex items-center gap-2"><GraduationCap size={20} className="text-indigo-600"/><h2 className="font-bold text-slate-800">Year Admin scopes</h2></div>

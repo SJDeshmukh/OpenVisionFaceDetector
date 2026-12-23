@@ -1528,6 +1528,308 @@ def delete_academic_subject(conn, vendor_id, actor, subject_id, actor_role="year
     cursor.execute("DELETE FROM academic_subjects WHERE id = ? AND vendor_id = ?", (subject_id, vendor_id))
 
 
+def _academic_scope_key(item):
+    try:
+        return (int(item.get("academic_session_id")), int(item.get("program_id")))
+    except (TypeError, ValueError):
+        return None
+
+
+def _build_academic_oversight(
+    branch_scopes, scopes, classes, faculty, assignments, scope_assignments,
+    timetable, subjects, admin_profiles,
+):
+    """Build a role-scoped administrative view from already-authorized records."""
+    branches = {}
+
+    def ensure_branch(item):
+        key = _academic_scope_key(item)
+        if key is None:
+            return None
+        branch = branches.setdefault(key, {
+            "academic_session_id": key[0],
+            "session_code": item.get("session_code"),
+            "program_id": key[1],
+            "program_code": item.get("program_code"),
+            "program_name": item.get("program_name"),
+            "branch_admins": [],
+            "year_admins": [],
+            "classes": [],
+            "subjects": [],
+            "faculty": [],
+            "counts": {},
+        })
+        for field in ("session_code", "program_code", "program_name"):
+            if not branch.get(field) and item.get(field):
+                branch[field] = item[field]
+        return branch
+
+    for collection in (branch_scopes, scopes, classes, scope_assignments, subjects):
+        for item in collection:
+            ensure_branch(item)
+
+    profile_by_username = {
+        str(item.get("username") or "").strip().lower(): item
+        for item in admin_profiles
+        if item.get("username")
+    }
+    faculty_by_username = {
+        str(item.get("username") or "").strip().lower(): item
+        for item in faculty
+        if item.get("username")
+    }
+    class_by_id = {
+        int(item["id"]): item
+        for item in classes
+        if item.get("id") is not None
+    }
+    timetable_by_class = {}
+    for item in timetable:
+        if item.get("class_id") is None:
+            continue
+        timetable_by_class.setdefault(int(item["class_id"]), []).append(item)
+
+    def public_admin(username, fallback_role):
+        normalized = str(username or "").strip().lower()
+        profile = profile_by_username.get(normalized, {})
+        return {
+            "username": username,
+            "role": profile.get("role") or fallback_role,
+            "name": profile.get("name"),
+            "phone": profile.get("phone"),
+            "designation": profile.get("designation"),
+        }
+
+    for scope in branch_scopes:
+        branch = ensure_branch(scope)
+        if branch is None:
+            continue
+        username = scope.get("username")
+        admin = public_admin(username, "branch_admin")
+        if str(admin.get("role") or "").lower() != "branch_admin":
+            continue
+        if username and not any(
+            str(item.get("username") or "").lower() == str(username).lower()
+            for item in branch["branch_admins"]
+        ):
+            branch["branch_admins"].append(admin)
+
+    for item in classes:
+        branch = ensure_branch(item)
+        if branch is not None:
+            branch["classes"].append(item)
+    for item in subjects:
+        branch = ensure_branch(item)
+        if branch is not None:
+            branch["subjects"].append(item)
+
+    legacy_assignments_by_branch = {}
+    for item in assignments:
+        class_item = class_by_id.get(int(item["class_id"])) if item.get("class_id") is not None else None
+        key = _academic_scope_key(class_item or {})
+        if key is None:
+            continue
+        legacy_assignments_by_branch.setdefault(key, []).append({
+            **item,
+            "year_of_study": class_item.get("year_of_study"),
+            "semester": class_item.get("semester"),
+        })
+
+    faculty_directory = {}
+
+    def add_faculty_profile(target, faculty_username, faculty_assignments):
+        normalized = str(faculty_username or "").strip().lower()
+        if not normalized:
+            return
+        base = faculty_by_username.get(normalized, {"username": faculty_username})
+        item = {
+            "username": base.get("username") or faculty_username,
+            "name": base.get("name"),
+            "phone": base.get("phone"),
+            "designation": base.get("designation"),
+            "assignments": faculty_assignments,
+        }
+        target.append(item)
+        directory_item = faculty_directory.setdefault(normalized, {
+            "username": item["username"],
+            "name": item["name"],
+            "phone": item["phone"],
+            "designation": item["designation"],
+            "assignments": [],
+        })
+        seen = {
+            (
+                assignment.get("academic_session_id"), assignment.get("program_id"),
+                assignment.get("year_of_study"), assignment.get("semester"),
+                assignment.get("subject_name"), assignment.get("class_id"),
+            )
+            for assignment in directory_item["assignments"]
+        }
+        for assignment in faculty_assignments:
+            assignment_key = (
+                assignment.get("academic_session_id"), assignment.get("program_id"),
+                assignment.get("year_of_study"), assignment.get("semester"),
+                assignment.get("subject_name"), assignment.get("class_id"),
+            )
+            if assignment_key not in seen:
+                directory_item["assignments"].append(assignment)
+                seen.add(assignment_key)
+
+    for key, branch in branches.items():
+        branch_scope_assignments = [
+            item for item in scope_assignments if _academic_scope_key(item) == key
+        ]
+        modern_assignment_keys = {
+            (
+                str(item.get("faculty_username") or "").lower(),
+                item.get("year_of_study"), item.get("semester"), item.get("subject_name"),
+            )
+            for item in branch_scope_assignments
+        }
+        combined_assignments = list(branch_scope_assignments)
+        for item in legacy_assignments_by_branch.get(key, []):
+            legacy_key = (
+                str(item.get("faculty_username") or "").lower(),
+                item.get("year_of_study"), item.get("semester"), item.get("subject_name"),
+            )
+            if legacy_key not in modern_assignment_keys:
+                combined_assignments.append({
+                    **item,
+                    "academic_session_id": key[0],
+                    "program_id": key[1],
+                    "session_code": branch.get("session_code"),
+                    "program_code": branch.get("program_code"),
+                    "program_name": branch.get("program_name"),
+                })
+
+        faculty_usernames = sorted({
+            str(item.get("faculty_username") or "").strip()
+            for item in combined_assignments if item.get("faculty_username")
+        }, key=str.lower)
+        for faculty_username in faculty_usernames:
+            matched = [
+                item for item in combined_assignments
+                if str(item.get("faculty_username") or "").lower() == faculty_username.lower()
+            ]
+            add_faculty_profile(branch["faculty"], faculty_username, matched)
+
+        year_scope_groups = {}
+        for scope in scopes:
+            if _academic_scope_key(scope) != key or not scope.get("username"):
+                continue
+            year_scope_groups.setdefault(str(scope["username"]), []).append(scope)
+        for year_username, owned_scopes in sorted(year_scope_groups.items(), key=lambda pair: pair[0].lower()):
+            owned_years = {
+                int(scope["year_of_study"])
+                for scope in owned_scopes if scope.get("year_of_study") is not None
+            }
+            owned_classes = [
+                item for item in branch["classes"]
+                if item.get("year_of_study") is not None
+                and int(item["year_of_study"]) in owned_years
+            ]
+            owned_class_ids = {
+                int(item["id"]) for item in owned_classes if item.get("id") is not None
+            }
+            owned_subjects = [
+                item for item in branch["subjects"]
+                if item.get("year_of_study") is not None
+                and int(item["year_of_study"]) in owned_years
+            ]
+            owned_assignments = [
+                item for item in combined_assignments
+                if item.get("year_of_study") is not None
+                and int(item["year_of_study"]) in owned_years
+            ]
+            owned_faculty = []
+            for faculty_username in sorted({
+                str(item.get("faculty_username") or "").strip()
+                for item in owned_assignments if item.get("faculty_username")
+            }, key=str.lower):
+                add_faculty_profile(
+                    owned_faculty,
+                    faculty_username,
+                    [
+                        item for item in owned_assignments
+                        if str(item.get("faculty_username") or "").lower() == faculty_username.lower()
+                    ],
+                )
+            timetable_periods = sum(
+                len(timetable_by_class.get(class_id, [])) for class_id in owned_class_ids
+            )
+            subject_names = {
+                str(item.get("name") or "").strip().lower()
+                for item in owned_subjects if item.get("name")
+            }
+            subject_names.update(
+                str(item.get("subject_name") or "").strip().lower()
+                for item in owned_assignments if item.get("subject_name")
+            )
+            branch["year_admins"].append({
+                **public_admin(year_username, "year_admin"),
+                "scopes": owned_scopes,
+                "classes": owned_classes,
+                "subjects": owned_subjects,
+                "faculty": owned_faculty,
+                "counts": {
+                    "years": len(owned_years),
+                    "classes": len(owned_classes),
+                    "subjects": len(subject_names),
+                    "faculty": len(owned_faculty),
+                    "faculty_assignments": len(owned_assignments),
+                    "timetable_periods": timetable_periods,
+                },
+            })
+
+        branch_subject_names = {
+            str(item.get("name") or "").strip().lower()
+            for item in branch["subjects"] if item.get("name")
+        }
+        branch_subject_names.update(
+            str(item.get("subject_name") or "").strip().lower()
+            for item in combined_assignments if item.get("subject_name")
+        )
+        branch["counts"] = {
+            "branch_admins": len(branch["branch_admins"]),
+            "year_admins": len(branch["year_admins"]),
+            "classes": len(branch["classes"]),
+            "subjects": len(branch_subject_names),
+            "faculty": len(branch["faculty"]),
+            "faculty_assignments": len(combined_assignments),
+            "timetable_periods": sum(
+                len(timetable_by_class.get(int(item["id"]), []))
+                for item in branch["classes"] if item.get("id") is not None
+            ),
+        }
+
+    for normalized, profile in faculty_by_username.items():
+        faculty_directory.setdefault(normalized, {
+            "username": profile.get("username"),
+            "name": profile.get("name"),
+            "phone": profile.get("phone"),
+            "designation": profile.get("designation"),
+            "assignments": [],
+        })
+
+    return {
+        "branches": sorted(
+            branches.values(),
+            key=lambda item: (
+                str(item.get("session_code") or ""),
+                str(item.get("program_code") or ""),
+            ),
+            reverse=True,
+        ),
+        "faculty_directory": sorted(
+            faculty_directory.values(),
+            key=lambda item: (
+                str(item.get("name") or "").lower(),
+                str(item.get("username") or "").lower(),
+            ),
+        ),
+    }
+
+
 def list_academic_access(conn, vendor_id, username, role):
     ensure_academic_access_tables(conn)
     cursor = conn.cursor()
@@ -1685,6 +1987,29 @@ def list_academic_access(conn, vendor_id, username, role):
     )
     faculty_cols = ["username", "name", "phone", "designation"]
     faculty = [_dict(row, faculty_cols) for row in (cursor.fetchall() or [])]
+
+    visible_admin_usernames = {
+        str(item.get("username") or "").strip().lower()
+        for item in (*scopes, *branch_scopes)
+        if item.get("username")
+    }
+    if role in {"branch_admin", "year_admin"}:
+        visible_admin_usernames.add(str(username or "").strip().lower())
+    cursor.execute(
+        """SELECT u.username, LOWER(u.role) AS role, f.name, f.phone, f.designation
+           FROM system_users u
+           LEFT JOIN faces f ON f.id = u.person_id AND f.vendor_id = u.vendor_id
+           WHERE u.vendor_id = ? AND LOWER(u.role) IN ('branch_admin', 'year_admin')
+           ORDER BY LOWER(u.role), u.username""",
+        (vendor_id,),
+    )
+    admin_profile_cols = ["username", "role", "name", "phone", "designation"]
+    admin_profiles = [
+        item for item in (
+            _dict(row, admin_profile_cols) for row in (cursor.fetchall() or [])
+        )
+        if str(item.get("username") or "").strip().lower() in visible_admin_usernames
+    ]
 
     # Keep legacy class-level permissions available for attendance/timetable while
     # the source of truth remains the branch/year/semester assignment.
@@ -1933,6 +2258,10 @@ def list_academic_access(conn, vendor_id, username, role):
         for item in institution_holidays:
             if hasattr(item.get("holiday_date"), "isoformat"):
                 item["holiday_date"] = item["holiday_date"].isoformat()
+    oversight = _build_academic_oversight(
+        branch_scopes, scopes, classes, faculty, assignments, scope_assignments,
+        timetable, subjects, admin_profiles,
+    )
     conn.commit()
     return {
         "scopes": scopes, "branch_scopes": branch_scopes, "classes": classes,
@@ -1940,6 +2269,7 @@ def list_academic_access(conn, vendor_id, username, role):
         "timetable": timetable, "timetable_settings": timetable_settings,
         "event_types": event_types, "calendar_events": calendar_events,
         "subjects": subjects, "institution_holidays": institution_holidays,
+        "oversight": oversight,
     }
 
 
