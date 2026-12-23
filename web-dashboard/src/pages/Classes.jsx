@@ -112,7 +112,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
 
   useEffect(() => {
     if (!user) return;
-    if (!lifecycleOnly) fetchItems();
+    if (!lifecycleOnly || terminology.academic) fetchItems();
     if (!lifecycleOnly && !branchSetup) {
       fetchMasterSubjects();
       fetchFaculty();
@@ -503,7 +503,51 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
                     </div>
                     <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4"><button className="rounded-lg bg-violet-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-violet-700">{editingProgramId ? 'Save changes' : 'Add program'}</button>{editingProgramId && <button type="button" onClick={cancelEditProgram} className="rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50">Cancel</button>}</div>
                   </form>
-                  <aside className="rounded-xl border border-slate-200 bg-slate-50/70 p-4"><h4 className="text-sm font-bold text-slate-800">Configured programs</h4><p className="mt-1 text-xs text-slate-500">Current and earlier programs remain visible so historical sessions keep their program context.</p><div className="mt-3 space-y-2">{academicConfig.programs.length === 0 ? <p className="rounded-lg border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">No programs configured.</p> : academicConfig.programs.map(p => <div key={p.id} className="rounded-lg border border-slate-200 bg-white p-3"><div className="flex items-start justify-between gap-3"><div><div className="flex flex-wrap items-center gap-2"><p className="text-sm font-bold text-slate-800">{p.code}</p><span className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${p.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{p.is_active ? 'ACTIVE' : 'INACTIVE'}</span></div><p className="mt-0.5 text-xs text-slate-600">{p.name}</p><p className="mt-1 text-[11px] text-slate-500">{p.duration_years} year{Number(p.duration_years) === 1 ? '' : 's'} · {p.structure === 'SEMESTER' ? `${p.semesters_per_year} semesters/year` : 'Annual'}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => startEditProgram(p)} title="Edit program" className="text-slate-500 hover:text-indigo-600"><Pencil size={14} /></button><button type="button" onClick={() => deleteProgram(p.id)} title="Delete unused program" className="text-slate-400 hover:text-red-600"><Trash2 size={14} /></button></div></div></div>)}</div></aside>
+                  <aside className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                    <h4 className="text-sm font-bold text-slate-800">Configured programs</h4>
+                    <p className="mt-1 text-xs text-slate-500">Programs stay in this master list, while the session badges show current and closed-session usage.</p>
+                    <div className="mt-3 space-y-2">
+                      {academicConfig.programs.length === 0 ? (
+                        <p className="rounded-lg border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">No programs configured.</p>
+                      ) : academicConfig.programs.map(p => (
+                        <div key={p.id} className="rounded-lg border border-slate-200 bg-white p-3">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="text-sm font-bold text-slate-800">{p.code}</p>
+                                <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${p.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                                  {p.is_active ? 'AVAILABLE' : 'RETIRED'}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-xs text-slate-600">{p.name}</p>
+                              <p className="mt-1 text-[11px] text-slate-500">{p.duration_years} year{Number(p.duration_years) === 1 ? '' : 's'} · {p.structure === 'SEMESTER' ? `${p.semesters_per_year} semesters/year` : 'Annual'}</p>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <button type="button" onClick={() => startEditProgram(p)} title="Edit program" className="text-slate-500 hover:text-indigo-600"><Pencil size={14} /></button>
+                              <button type="button" onClick={() => deleteProgram(p.id)} title="Delete unused program" className="text-slate-400 hover:text-red-600"><Trash2 size={14} /></button>
+                            </div>
+                          </div>
+                          <div className="mt-3 border-t border-slate-100 pt-2">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Academic session history</p>
+                            {(p.session_usage || []).length === 0 ? (
+                              <p className="mt-1 text-[11px] text-slate-400">Not yet used in a configured class.</p>
+                            ) : (
+                              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                {p.session_usage.map(session => (
+                                  <span
+                                    key={session.id}
+                                    className={`rounded-full px-2 py-1 text-[10px] font-semibold ${session.status === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700' : session.status === 'PLANNED' ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-100 text-slate-600'}`}
+                                  >
+                                    {session.code} · {session.status}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </aside>
                 </div>
               </section>
               {academicConfig.sessions.length >= 2 && <div className="flex items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4"><div><h3 className="font-semibold text-indigo-900">Promotion and graduation</h3><p className="text-xs text-indigo-700">Promotions now use a review queue so current enrollments remain unchanged until College Admin approval.</p></div><a href="/promotion-queue" className="whitespace-nowrap rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Open Promotion Queue</a></div>}
@@ -647,7 +691,8 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
           )}
         </div>
       )}
-      {!lifecycleOnly && terminology.academic && <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      {terminology.academic && <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        {lifecycleOnly && <div className="mb-4 flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-bold text-slate-800">Institution class inventory</h3><p className="mt-1 text-xs text-slate-500">Read-only visibility across active, closed, archived and legacy classes. Class changes remain with the assigned Year Admin.</p></div><span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{items.length} classes</span></div>}
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-semibold text-slate-600">Academic session
             <SearchableSelect className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm" value={listSessionFilter} onChange={event => { setListSessionFilter(event.target.value); setListProgramFilter(''); }}>
@@ -662,9 +707,9 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
             </SearchableSelect>
           </label>
         </div>
-        <p className="mt-2 text-xs text-slate-500">Closed-session classes stay available for correction and historical review. Deletion remains blocked when a class has student or attendance history.</p>
+        <p className="mt-2 text-xs text-slate-500">Closed-session classes stay available for historical review. Legacy / unmapped records are kept visible so they can be investigated safely.</p>
       </div>}
-      {!lifecycleOnly && <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+      {(!lifecycleOnly || terminology.academic) && <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
         <table className="min-w-[980px] w-full text-left">
           <thead className="bg-slate-50 border-b border-slate-200">
             <tr>
@@ -695,7 +740,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
                   fetchFaculty();
                 }}
                 role={user?.role}
-                readOnly={!canManageClasses}
+                readOnly={lifecycleOnly || !canManageClasses}
                 showSubjects={terminology.academic && !embedded && !branchSetup}
                 canManageSubjects={!embedded && !branchSetup}
                 showAcademicSession={terminology.academic}
@@ -732,6 +777,7 @@ const Row = ({ it, onSave, onDelete, onManageSubjects, role, readOnly = false, s
 
   const isFaculty = role === 'faculty';
   const isAcademicClass = Boolean(it.academic_session_id);
+  const sessionStatus = it.session_status || (isAcademicClass ? it.status : 'UNMAPPED');
   const program = academicPrograms.find(item => String(item.id) === String(it.program_id));
   const editableYears = program
     ? Array.from({ length: Number(program.duration_years) || 0 }, (_, index) => index + 1)
@@ -806,10 +852,10 @@ const Row = ({ it, onSave, onDelete, onManageSubjects, role, readOnly = false, s
       {showAcademicSession && (
         <td className="p-3">
           <div className="inline-flex items-center gap-1.5">
-            <span className="text-sm text-slate-700 font-medium">{it.session_code || 'Legacy'}</span>
-            {it.status && (
-              <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${it.status === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
-                {it.status}
+            <span className="text-sm text-slate-700 font-medium">{it.session_code || 'Legacy / unmapped'}</span>
+            {sessionStatus && (
+              <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${sessionStatus === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : sessionStatus === 'UNMAPPED' ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
+                {sessionStatus}
               </span>
             )}
           </div>

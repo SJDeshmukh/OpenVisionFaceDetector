@@ -92,6 +92,35 @@ def _program(conn, code="BSC-CS", years=3, structure="SEMESTER", department="CSE
     )
 
 
+def test_academic_config_includes_program_usage_from_closed_sessions(academic_db):
+    historical_session = _session(
+        academic_db, "2025-26", "2025-06-01", "2026-05-31",
+    )
+    program_id = _program(academic_db, "BTECH-CSE", years=4)
+    scope = validate_enrollment_scope(
+        academic_db,
+        8,
+        {
+            "academic_session_id": historical_session,
+            "program_id": program_id,
+            "year_of_study": 1,
+            "semester": 1,
+        },
+    )
+    ensure_academic_class(academic_db, 8, scope)
+    _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
+
+    config = list_academic_config(academic_db, 8)
+    program = next(item for item in config["programs"] if item["id"] == program_id)
+
+    assert program["session_usage"] == [{
+        "id": historical_session,
+        "code": "2025-26",
+        "name": "2025-26",
+        "status": "CLOSED",
+    }]
+
+
 def test_program_duration_and_semester_rules_are_tenant_configured(academic_db):
     session_id = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
     two_year_program = _program(academic_db, "MSC-IT", years=2)

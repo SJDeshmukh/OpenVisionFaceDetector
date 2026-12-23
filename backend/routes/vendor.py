@@ -881,7 +881,8 @@ def list_classes():
             ensure_academic_access_tables(conn)
             c.execute("""SELECT DISTINCT c.id, c.class_year, c.division, c.branch, c.label, c.mapped_subjects,
                                 c.academic_session_id, c.program_id, c.year_of_study, c.semester, c.status,
-                                s.code AS session_code, p.code AS program_code, p.name AS program_name
+                                s.code AS session_code, s.status AS session_status,
+                                p.code AS program_code, p.name AS program_name
                          FROM classes c
                          JOIN academic_admin_scopes aas
                            ON aas.vendor_id = c.vendor_id AND aas.academic_session_id = c.academic_session_id
@@ -903,7 +904,7 @@ def list_classes():
                     "id": r[0], "class_year": r[1], "division": r[2], "branch": r[3], "label": r[4],
                     "mapped_subjects": mapped, "academic_session_id": r[6], "program_id": r[7],
                     "year_of_study": r[8], "semester": r[9], "status": r[10], "session_code": r[11],
-                    "program_code": r[12], "program_name": r[13],
+                    "session_status": r[12], "program_code": r[13], "program_name": r[14],
                 })
             return jsonify({"classes": items})
 
@@ -912,7 +913,8 @@ def list_classes():
             ensure_academic_access_tables(conn)
             c.execute("""SELECT DISTINCT c.id, c.class_year, c.division, c.branch, c.label, c.mapped_subjects,
                                 c.academic_session_id, c.program_id, c.year_of_study, c.semester, c.status,
-                                s.code AS session_code, p.code AS program_code, p.name AS program_name
+                                s.code AS session_code, s.status AS session_status,
+                                p.code AS program_code, p.name AS program_name
                          FROM classes c JOIN academic_branch_admin_scopes bas
                            ON bas.vendor_id = c.vendor_id AND bas.academic_session_id = c.academic_session_id
                           AND bas.program_id = c.program_id
@@ -932,7 +934,7 @@ def list_classes():
                     "id": r[0], "class_year": r[1], "division": r[2], "branch": r[3], "label": r[4],
                     "mapped_subjects": mapped, "academic_session_id": r[6], "program_id": r[7],
                     "year_of_study": r[8], "semester": r[9], "status": r[10], "session_code": r[11],
-                    "program_code": r[12], "program_name": r[13],
+                    "session_status": r[12], "program_code": r[13], "program_name": r[14],
                 })
             return jsonify({"classes": items})
 
@@ -941,7 +943,8 @@ def list_classes():
             return jsonify({"error": "Vendor Context Required"}), 400
         c.execute("""SELECT c.id, c.class_year, c.division, c.branch, c.label, c.mapped_subjects,
                             c.academic_session_id, c.program_id, c.year_of_study, c.semester, c.status,
-                            s.code AS session_code, p.code AS program_code, p.name AS program_name
+                            s.code AS session_code, s.status AS session_status,
+                            p.code AS program_code, p.name AS program_name
                      FROM classes c
                      LEFT JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
                      LEFT JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
@@ -962,7 +965,7 @@ def list_classes():
                 "label": r[4], "mapped_subjects": mapped_subjects_list,
                 "academic_session_id": r[6], "program_id": r[7], "year_of_study": r[8],
                 "semester": r[9], "status": r[10], "session_code": r[11],
-                "program_code": r[12], "program_name": r[13],
+                "session_status": r[12], "program_code": r[13], "program_name": r[14],
             })
         return jsonify({"classes": items})
     except Exception as e:

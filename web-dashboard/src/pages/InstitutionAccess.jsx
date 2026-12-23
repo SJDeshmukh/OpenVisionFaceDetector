@@ -242,7 +242,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
     {isInstitutionAdmin && activeSection === 'structure' && <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="mb-4">
         <h2 className="font-bold text-slate-800">Institution configuration</h2>
-        <p className="mt-1 text-xs text-slate-500">College Admin defines academic years and available programs here. Class, semester and division setup is completed by the assigned Branch Administrator.</p>
+        <p className="mt-1 text-xs text-slate-500">College Admin defines academic years and available programs here and can review every class. Class, semester and division setup is completed by the assigned Year Admin under Branch Admin oversight.</p>
       </div>
       <Classes embedded lifecycleOnly onConfigurationChanged={load}/>
     </section>}

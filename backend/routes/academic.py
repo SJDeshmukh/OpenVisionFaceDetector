@@ -1193,6 +1193,12 @@ def academic_config():
             program_ids = {int(row[1]) for row in rows}
             config["sessions"] = [item for item in config["sessions"] if int(item["id"]) in session_ids]
             config["programs"] = [item for item in config["programs"] if int(item["id"]) in program_ids]
+        visible_session_ids = {int(item["id"]) for item in config["sessions"]}
+        for program in config["programs"]:
+            program["session_usage"] = [
+                usage for usage in program.get("session_usage", [])
+                if int(usage["id"]) in visible_session_ids
+            ]
         return jsonify({"success": True, **config})
     finally:
         conn.close()

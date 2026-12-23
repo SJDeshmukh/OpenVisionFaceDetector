@@ -258,6 +258,25 @@ def list_academic_config(conn, vendor_id):
         "is_active", "created_at", "updated_at",
     ]
     programs = [_row_dict(row, program_columns) for row in cursor.fetchall()]
+    cursor.execute(
+        "SELECT DISTINCT c.program_id, s.id, s.code, s.name, s.status, s.start_date "
+        "FROM classes c "
+        "JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id "
+        "WHERE c.vendor_id = ? AND c.program_id IS NOT NULL "
+        "ORDER BY s.start_date DESC, s.id DESC",
+        (vendor_id,),
+    )
+    usage_by_program = {}
+    for row in cursor.fetchall() or []:
+        program_id = int(row[0])
+        usage_by_program.setdefault(program_id, []).append({
+            "id": row[1],
+            "code": row[2],
+            "name": row[3],
+            "status": row[4],
+        })
+    for program in programs:
+        program["session_usage"] = usage_by_program.get(int(program["id"]), [])
     return {"sessions": sessions, "programs": programs}
 
 
