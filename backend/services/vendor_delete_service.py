@@ -13,6 +13,7 @@ DIRECT_DELETE_ORDER = (
     "academic_exam_attendance",
     "academic_exam_candidates",
     "academic_exam_session_classes",
+    "academic_exam_invigilators",
     "academic_exam_sessions",
     "academic_calendar_events",
     "academic_practical_group_members",

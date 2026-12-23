@@ -219,6 +219,49 @@ def test_existing_academic_class_configuration_can_be_corrected(academic_db):
     assert tuple(audit) == ("CLASS_CONFIGURATION_CORRECTED", "branch@example.edu")
 
 
+def test_closed_session_class_correction_updates_history_not_live_face_scope(academic_db):
+    session_id = _session(academic_db, "2025-26", "2025-06-01", "2026-05-31")
+    program_id = _program(academic_db, "BSC-HIST", years=3)
+    class_id = ensure_academic_class(academic_db, 8, validate_enrollment_scope(
+        academic_db, 8, {
+            "academic_session_id": session_id, "program_id": program_id,
+            "year_of_study": 3, "semester": 5, "division": "A",
+        },
+    ))
+    enroll_student(
+        academic_db, 8, 1, {
+            "academic_session_id": session_id, "program_id": program_id,
+            "class_id": class_id, "year_of_study": 3, "semester": 5,
+            "division": "A", "effective_from": "2025-06-01",
+        }, "year@example.edu",
+    )
+    live_scope_before = academic_db.execute(
+        "SELECT custom_data FROM faces WHERE id = 1"
+    ).fetchone()[0]
+    academic_db.execute(
+        "UPDATE student_enrollments SET status = 'GRADUATED' WHERE class_id = ?",
+        (class_id,),
+    )
+    update_academic_session(academic_db, 8, session_id, {"status": "CLOSED"})
+
+    result = update_academic_class_configuration(
+        academic_db, 8, class_id,
+        {"semester": 6, "division": "Final", "label": "Historical final class"},
+        "year@example.edu",
+    )
+
+    assert result["changed"] is True
+    assert result["affected_students"] == 1
+    enrollment = academic_db.execute(
+        "SELECT semester, division, status FROM student_enrollments WHERE class_id = ?",
+        (class_id,),
+    ).fetchone()
+    assert tuple(enrollment) == (6, "Final", "GRADUATED")
+    assert academic_db.execute(
+        "SELECT custom_data FROM faces WHERE id = 1"
+    ).fetchone()[0] == live_scope_before
+
+
 def test_academic_class_configuration_rejects_duplicate_scope(academic_db):
     session_id = _session(academic_db, "2026-27", "2026-06-01", "2027-05-31")
     program_id = _program(academic_db, "BSC-CS", years=3)

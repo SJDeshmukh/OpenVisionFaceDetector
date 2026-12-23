@@ -222,7 +222,7 @@ const BulkImageAttendance = () => {
   useEffect(() => {
     axios.get(`${API_URL}/academic/exam-sessions`)
       .then(response => {
-        const rows = response.data?.exam_sessions || [];
+        const rows = (response.data?.exam_sessions || []).filter(item => item.can_take_attendance);
         setExamSessions(rows);
         if (requestedExamId && rows.some(item => String(item.id) === String(requestedExamId))) {
           setAttendanceMode('exam');

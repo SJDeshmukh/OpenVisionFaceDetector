@@ -182,6 +182,7 @@ def process_delete_vendor_task(vendor_id):
             ("academic_exam_attendance", f"DELETE FROM academic_exam_attendance WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("academic_exam_candidates", f"DELETE FROM academic_exam_candidates WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("academic_exam_session_classes", f"DELETE FROM academic_exam_session_classes WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("academic_exam_invigilators", f"DELETE FROM academic_exam_invigilators WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("academic_exam_sessions", f"DELETE FROM academic_exam_sessions WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("parent_security_events", f"DELETE FROM parent_security_events WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("parent_face_registration_requests", f"DELETE FROM parent_face_registration_requests WHERE vendor_id = {placeholder}", (vendor_id,)),

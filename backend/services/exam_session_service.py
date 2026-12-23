@@ -14,6 +14,7 @@ from services.academic_lifecycle_service import AcademicLifecycleError
 EXAM_MANAGER_ROLES = set(INSTITUTION_ADMIN_ROLES) | {"branch_admin", "year_admin"}
 EXAM_STATUSES = {"DRAFT", "READY", "ACTIVE", "LOCKED", "CANCELLED"}
 EXAM_SCOPES = {"BRANCH", "COLLEGE"}
+MAX_EXAM_INVIGILATORS = 20
 
 
 def _dict(row, columns):
@@ -90,6 +91,34 @@ def _exam_class_ids(conn, vendor_id, exam_session_id):
     return [int(row[0]) for row in (cursor.fetchall() or [])]
 
 
+def _exam_invigilator_usernames(conn, vendor_id, exam_session_id, legacy_primary=None):
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT faculty_username FROM academic_exam_invigilators
+           WHERE vendor_id = ? AND exam_session_id = ?
+           ORDER BY is_primary DESC, id""",
+        (vendor_id, exam_session_id),
+    )
+    usernames = []
+    for row in cursor.fetchall() or []:
+        normalized = str(row[0] or "").strip().lower()
+        if normalized and normalized not in usernames:
+            usernames.append(normalized)
+    primary = str(legacy_primary or "").strip().lower()
+    if primary and primary not in usernames:
+        usernames.insert(0, primary)
+    return usernames
+
+
+def _faculty_is_exam_invigilator(conn, vendor_id, exam_session_id, username, legacy_primary=None):
+    normalized = str(username or "").strip().casefold()
+    return bool(normalized) and normalized in {
+        item.casefold() for item in _exam_invigilator_usernames(
+            conn, vendor_id, exam_session_id, legacy_primary,
+        )
+    }
+
+
 def can_access_exam_session(conn, vendor_id, username, role, exam_session_id, *, write=False):
     """Authorize a room without accidentally broadening normal class access."""
     role = str(role or "").lower()
@@ -98,8 +127,10 @@ def can_access_exam_session(conn, vendor_id, username, role, exam_session_id, *,
         return False
     if role == "faculty":
         return (
-            str(exam.get("invigilator_username") or "").strip().casefold()
-            == str(username or "").strip().casefold()
+            _faculty_is_exam_invigilator(
+                conn, vendor_id, exam_session_id, username,
+                exam.get("invigilator_username"),
+            )
             and str(exam.get("status") or "").upper() in {"READY", "ACTIVE"}
         )
     if role in INSTITUTION_ADMIN_ROLES:
@@ -112,6 +143,19 @@ def can_access_exam_session(conn, vendor_id, username, role, exam_session_id, *,
     return bool(class_ids) and all(
         class_in_academic_actor_scope(conn, vendor_id, username, role, class_id)
         for class_id in class_ids
+    )
+
+
+def can_take_exam_attendance(conn, vendor_id, username, role, exam_session_id):
+    """Only assigned faculty may upload evidence or mark an examination roster."""
+    if str(role or "").lower() != "faculty":
+        return False
+    exam = _exam_row(conn, vendor_id, exam_session_id)
+    if not exam or str(exam.get("status") or "").upper() not in {"READY", "ACTIVE"}:
+        return False
+    return _faculty_is_exam_invigilator(
+        conn, vendor_id, exam_session_id, username,
+        exam.get("invigilator_username"),
     )
 
 
@@ -143,16 +187,18 @@ def _load_classes(conn, vendor_id, class_ids):
     cursor.execute(
         f"""SELECT c.id, c.academic_session_id, c.program_id, c.year_of_study,
                    c.semester, c.division, c.class_year, c.branch, c.label,
-                   p.code AS program_code, s.code AS session_code
+                   p.code AS program_code, s.code AS session_code,
+                   c.status AS class_status, s.status AS session_status
             FROM classes c
             LEFT JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
             LEFT JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
-            WHERE c.vendor_id = ? AND c.id IN ({marks}) AND COALESCE(c.status, 'ACTIVE') = 'ACTIVE'""",
+            WHERE c.vendor_id = ? AND c.id IN ({marks})""",
         (vendor_id, *class_ids),
     )
     columns = [
         "id", "academic_session_id", "program_id", "year_of_study", "semester",
         "division", "class_year", "branch", "label", "program_code", "session_code",
+        "class_status", "session_status",
     ]
     rows = [_dict(row, columns) for row in (cursor.fetchall() or [])]
     if len(rows) != len(class_ids):
@@ -175,23 +221,51 @@ def _candidate_rows(conn, vendor_id, class_ids, person_ids=None):
         f"""SELECT e.person_id, e.id AS enrollment_id, e.class_id,
                    e.academic_session_id, e.program_id, e.year_of_study,
                    e.semester, e.division, e.roll_number, f.name, f.display_id,
-                   c.class_year, c.branch, c.label, p.code AS program_code
+                   c.class_year, c.branch, c.label, p.code AS program_code,
+                   e.status AS enrollment_status
             FROM student_enrollments e
             JOIN faces f ON f.id = e.person_id AND f.vendor_id = e.vendor_id
             JOIN classes c ON c.id = e.class_id AND c.vendor_id = e.vendor_id
             LEFT JOIN academic_programs p ON p.id = e.program_id AND p.vendor_id = e.vendor_id
             WHERE e.vendor_id = ? AND e.class_id IN ({marks})
-              AND e.status = 'ACTIVE' AND COALESCE(f.student_status, 'active') != 'deleted'
+              AND (
+                (COALESCE(c.status, 'ACTIVE') = 'ACTIVE' AND e.status = 'ACTIVE')
+                OR (
+                  COALESCE(c.status, 'ACTIVE') != 'ACTIVE'
+                  AND e.status IN ('ACTIVE', 'COMPLETED', 'PROMOTED', 'TRANSFERRED',
+                                   'REPEAT', 'GRADUATED', 'LEFT')
+                )
+              )
+              AND COALESCE(f.student_status, 'active') != 'deleted'
               {person_sql}
-            ORDER BY p.code, e.year_of_study, e.division, e.roll_number, f.name""",
+            ORDER BY e.id DESC""",
         tuple(params),
     )
     columns = [
         "person_id", "enrollment_id", "class_id", "academic_session_id", "program_id",
         "year_of_study", "semester", "division", "roll_number", "name", "display_id",
-        "class_year", "branch", "class_label", "program_code",
+        "class_year", "branch", "class_label", "program_code", "enrollment_status",
     ]
-    return [_dict(row, columns) for row in (cursor.fetchall() or [])]
+    # Closed sessions can contain more than one historical enrollment for the
+    # same person after a correction or transfer. The newest valid enrollment
+    # is the authoritative source for the immutable examination snapshot.
+    candidates = []
+    seen_people = set()
+    for row in cursor.fetchall() or []:
+        item = _dict(row, columns)
+        person_id = int(item["person_id"])
+        if person_id in seen_people:
+            continue
+        seen_people.add(person_id)
+        candidates.append(item)
+    candidates.sort(key=lambda item: (
+        str(item.get("program_code") or "").casefold(),
+        int(item.get("year_of_study") or 0),
+        str(item.get("division") or "").casefold(),
+        str(item.get("roll_number") or "").casefold(),
+        str(item.get("name") or "").casefold(),
+    ))
+    return candidates
 
 
 def preview_exam_candidates(conn, vendor_id, username, role, payload):
@@ -222,7 +296,34 @@ def _validate_invigilator(conn, vendor_id, username):
     return normalized
 
 
-def _assert_no_conflicts(conn, vendor_id, exam_id, exam_date, start_time, end_time, room, invigilator, person_ids):
+def _validate_invigilators(conn, vendor_id, payload):
+    raw_usernames = payload.get("invigilator_usernames")
+    if raw_usernames is None:
+        raw_usernames = [payload.get("invigilator_username")]
+    if not isinstance(raw_usernames, list):
+        raise AcademicLifecycleError("Invigilating faculty must be provided as a list")
+
+    requested_primary = str(payload.get("invigilator_username") or "").strip().lower()
+    unique = []
+    for value in raw_usernames:
+        normalized = str(value or "").strip().lower()
+        if normalized and normalized not in unique:
+            unique.append(normalized)
+    if requested_primary and requested_primary not in unique:
+        unique.insert(0, requested_primary)
+    if not unique:
+        raise AcademicLifecycleError("Assign at least one invigilating faculty member")
+    if len(unique) > MAX_EXAM_INVIGILATORS:
+        raise AcademicLifecycleError(
+            f"A maximum of {MAX_EXAM_INVIGILATORS} faculty members can be assigned to one examination room"
+        )
+
+    validated = [_validate_invigilator(conn, vendor_id, item) for item in unique]
+    primary = requested_primary if requested_primary in validated else validated[0]
+    return primary, [primary, *[item for item in validated if item != primary]]
+
+
+def _assert_no_conflicts(conn, vendor_id, exam_id, exam_date, start_time, end_time, room, invigilators, person_ids):
     cursor = conn.cursor()
     cursor.execute(
         """SELECT id, room, invigilator_username FROM academic_exam_sessions
@@ -233,13 +334,30 @@ def _assert_no_conflicts(conn, vendor_id, exam_id, exam_date, start_time, end_ti
     )
     overlapping = cursor.fetchall() or []
     overlap_ids = []
+    overlapping_invigilators = {}
     for row in overlapping:
         other_id, other_room, other_invigilator = int(row[0]), str(row[1] or ""), str(row[2] or "")
         if other_room.strip().casefold() == room.strip().casefold():
             raise AcademicLifecycleError("This room already has an overlapping examination", "ROOM_CONFLICT", 409)
-        if other_invigilator.strip().casefold() == invigilator.strip().casefold():
-            raise AcademicLifecycleError("The selected invigilator has another examination at this time", "INVIGILATOR_CONFLICT", 409)
         overlap_ids.append(other_id)
+        overlapping_invigilators.setdefault(other_id, set()).add(other_invigilator.strip().casefold())
+    if overlap_ids:
+        exam_marks = ",".join("?" for _ in overlap_ids)
+        cursor.execute(
+            f"""SELECT exam_session_id, faculty_username FROM academic_exam_invigilators
+                WHERE vendor_id = ? AND exam_session_id IN ({exam_marks})""",
+            (vendor_id, *overlap_ids),
+        )
+        for row in cursor.fetchall() or []:
+            overlapping_invigilators.setdefault(int(row[0]), set()).add(
+                str(row[1] or "").strip().casefold()
+            )
+        requested = {str(item or "").strip().casefold() for item in invigilators}
+        if any(requested.intersection(items) for items in overlapping_invigilators.values()):
+            raise AcademicLifecycleError(
+                "A selected invigilator has another examination at this time",
+                "INVIGILATOR_CONFLICT", 409,
+            )
     if overlap_ids and person_ids:
         exam_marks = ",".join("?" for _ in overlap_ids)
         person_marks = ",".join("?" for _ in person_ids)
@@ -287,7 +405,7 @@ def save_exam_session(conn, vendor_id, username, role, payload):
     if end_time <= start_time:
         raise AcademicLifecycleError("End time must be later than start time")
     room = _clean_text(payload.get("room"), "Exam room", 80)
-    invigilator = _validate_invigilator(conn, vendor_id, payload.get("invigilator_username"))
+    invigilator, invigilators = _validate_invigilators(conn, vendor_id, payload)
     status = str(payload.get("status") or "DRAFT").strip().upper()
     if status not in {"DRAFT", "READY"}:
         raise AcademicLifecycleError("A configured examination must be saved as Draft or Ready")
@@ -296,9 +414,12 @@ def save_exam_session(conn, vendor_id, username, role, payload):
     selected_person_ids = None if selected_person_ids is None else _positive_ids(selected_person_ids, "Selected candidates")
     candidates = _candidate_rows(conn, vendor_id, class_ids, selected_person_ids)
     if selected_person_ids is not None and len({int(row["person_id"]) for row in candidates}) != len(selected_person_ids):
-        raise AcademicLifecycleError("A selected candidate is not actively enrolled in the chosen classes", "INVALID_CANDIDATE", 409)
+        raise AcademicLifecycleError(
+            "A selected candidate is not enrolled in the chosen session classes",
+            "INVALID_CANDIDATE", 409,
+        )
     if not candidates:
-        raise AcademicLifecycleError("The examination room must contain at least one active student")
+        raise AcademicLifecycleError("The examination room must contain at least one enrolled student")
 
     existing = _exam_row(conn, vendor_id, exam_id) if exam_id else None
     if exam_id and not existing:
@@ -310,7 +431,7 @@ def save_exam_session(conn, vendor_id, username, role, payload):
 
     _assert_no_conflicts(
         conn, vendor_id, exam_id, exam_date, start_time, end_time,
-        room, invigilator, [int(item["person_id"]) for item in candidates],
+        room, invigilators, [int(item["person_id"]) for item in candidates],
     )
     cursor = conn.cursor()
     if existing:
@@ -334,6 +455,17 @@ def save_exam_session(conn, vendor_id, username, role, payload):
              exam_date, start_time, end_time, room, invigilator, status, username),
         )
         exam_id = int(cursor.lastrowid)
+    cursor.execute(
+        "DELETE FROM academic_exam_invigilators WHERE vendor_id = ? AND exam_session_id = ?",
+        (vendor_id, exam_id),
+    )
+    for faculty_username in invigilators:
+        cursor.execute(
+            """INSERT INTO academic_exam_invigilators
+               (vendor_id, exam_session_id, faculty_username, is_primary, assigned_by)
+               VALUES (?, ?, ?, ?, ?)""",
+            (vendor_id, exam_id, faculty_username, int(faculty_username == invigilator), username),
+        )
     for class_id in class_ids:
         cursor.execute(
             """INSERT INTO academic_exam_session_classes
@@ -359,8 +491,10 @@ def _session_detail(conn, exam, username, role):
     cursor = conn.cursor()
     cursor.execute(
         """SELECT c.id, c.label, c.class_year, c.division, c.branch,
-                  c.year_of_study, c.semester, p.code AS program_code,
-                  p.name AS program_name, s.code AS session_code
+                  c.year_of_study, c.semester, c.academic_session_id,
+                  c.program_id, p.code AS program_code, p.name AS program_name,
+                  s.code AS session_code, c.status AS class_status,
+                  s.status AS session_status
            FROM academic_exam_session_classes ec
            JOIN classes c ON c.id = ec.class_id AND c.vendor_id = ec.vendor_id
            LEFT JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
@@ -368,7 +502,11 @@ def _session_detail(conn, exam, username, role):
            WHERE ec.vendor_id = ? AND ec.exam_session_id = ? ORDER BY p.code, c.year_of_study, c.division""",
         (vendor_id, exam_id),
     )
-    class_columns = ["id", "label", "class_year", "division", "branch", "year_of_study", "semester", "program_code", "program_name", "session_code"]
+    class_columns = [
+        "id", "label", "class_year", "division", "branch", "year_of_study",
+        "semester", "academic_session_id", "program_id", "program_code",
+        "program_name", "session_code", "class_status", "session_status",
+    ]
     classes = [_dict(row, class_columns) for row in (cursor.fetchall() or [])]
     visible_class_ids = {int(item["id"]) for item in classes}
     if role in {"branch_admin", "year_admin"}:
@@ -402,12 +540,35 @@ def _session_detail(conn, exam, username, role):
     if role in {"branch_admin", "year_admin"}:
         candidates = [item for item in candidates if int(item.get("class_id") or 0) in visible_class_ids]
     detail = dict(exam)
+    cursor.execute(
+        """SELECT ai.faculty_username AS username, ai.is_primary AS is_primary, f.name AS name
+           FROM academic_exam_invigilators ai
+           LEFT JOIN system_users u ON LOWER(u.username) = LOWER(ai.faculty_username)
+             AND u.vendor_id = ai.vendor_id
+           LEFT JOIN faces f ON f.id = u.person_id AND f.vendor_id = u.vendor_id
+           WHERE ai.vendor_id = ? AND ai.exam_session_id = ?
+           ORDER BY ai.is_primary DESC, ai.id""",
+        (vendor_id, exam_id),
+    )
+    invigilators = [
+        _dict(row, ["username", "is_primary", "name"])
+        for row in (cursor.fetchall() or [])
+    ]
+    if not invigilators and exam.get("invigilator_username"):
+        invigilators = [{
+            "username": exam["invigilator_username"], "is_primary": 1, "name": None,
+        }]
+    detail["invigilators"] = invigilators
+    detail["invigilator_usernames"] = [item["username"] for item in invigilators]
     detail["classes"] = classes
     detail["candidates"] = candidates
     detail["candidate_count"] = len(candidates)
     detail["present_count"] = sum(1 for item in candidates if str(item.get("status")).lower() == "present")
     detail["can_manage"] = role in EXAM_MANAGER_ROLES and can_access_exam_session(
         conn, vendor_id, username, role, exam_id, write=True,
+    )
+    detail["can_take_attendance"] = can_take_exam_attendance(
+        conn, vendor_id, username, role, exam_id,
     )
     return detail
 
@@ -423,8 +584,13 @@ def list_exam_sessions(conn, vendor_id, username, role, *, exam_session_id=None)
         where.append("e.id = ?")
         params.append(int(exam_session_id))
     if role == "faculty":
-        where.append("LOWER(e.invigilator_username) = LOWER(?)")
-        params.append(username)
+        where.append(
+            """(LOWER(e.invigilator_username) = LOWER(?) OR EXISTS (
+                   SELECT 1 FROM academic_exam_invigilators ai
+                   WHERE ai.vendor_id = e.vendor_id AND ai.exam_session_id = e.id
+                     AND LOWER(ai.faculty_username) = LOWER(?)))"""
+        )
+        params.extend([username, username])
     cursor.execute(
         f"""SELECT e.id, e.vendor_id, e.academic_session_id, e.scope_type, e.exam_name,
                    e.paper_code, e.paper_name, e.exam_date, e.start_time, e.end_time,
@@ -487,7 +653,10 @@ def update_exam_status(conn, vendor_id, username, role, exam_session_id, status)
             str(exam.get("start_time") or "")[:5],
             str(exam.get("end_time") or "")[:5],
             str(exam.get("room") or ""),
-            str(exam.get("invigilator_username") or ""),
+            _exam_invigilator_usernames(
+                conn, vendor_id, exam_session_id,
+                exam.get("invigilator_username"),
+            ),
             exam_candidate_ids(conn, vendor_id, exam_session_id),
         )
     cursor = conn.cursor()
@@ -502,20 +671,35 @@ def delete_exam_session(conn, vendor_id, username, role, exam_session_id):
     exam = _exam_row(conn, vendor_id, exam_session_id)
     if not exam or not can_access_exam_session(conn, vendor_id, username, role, exam_session_id, write=True):
         raise AcademicLifecycleError("Examination room not found", "NOT_FOUND", 404)
-    if str(exam.get("status") or "").upper() != "DRAFT":
-        raise AcademicLifecycleError("Only draft examination rooms can be deleted", "EXAM_IN_USE", 409)
+    if str(exam.get("status") or "").upper() not in {"DRAFT", "READY"}:
+        raise AcademicLifecycleError("Only unused Draft or Ready examination rooms can be deleted", "EXAM_IN_USE", 409)
     cursor = conn.cursor()
+    cursor.execute(
+        "SELECT 1 FROM academic_exam_attendance WHERE vendor_id = ? AND exam_session_id = ? LIMIT 1",
+        (vendor_id, exam_session_id),
+    )
+    has_attendance = bool(cursor.fetchone())
+    cursor.execute(
+        "SELECT 1 FROM class_batches WHERE vendor_id = ? AND exam_session_id = ? LIMIT 1",
+        (vendor_id, exam_session_id),
+    )
+    if has_attendance or cursor.fetchone():
+        raise AcademicLifecycleError(
+            "This examination room already contains attendance processing history and cannot be deleted",
+            "EXAM_IN_USE", 409,
+        )
     cursor.execute("DELETE FROM academic_exam_attendance WHERE vendor_id = ? AND exam_session_id = ?", (vendor_id, exam_session_id))
     cursor.execute("DELETE FROM academic_exam_candidates WHERE vendor_id = ? AND exam_session_id = ?", (vendor_id, exam_session_id))
     cursor.execute("DELETE FROM academic_exam_session_classes WHERE vendor_id = ? AND exam_session_id = ?", (vendor_id, exam_session_id))
+    cursor.execute("DELETE FROM academic_exam_invigilators WHERE vendor_id = ? AND exam_session_id = ?", (vendor_id, exam_session_id))
     cursor.execute("DELETE FROM academic_exam_sessions WHERE vendor_id = ? AND id = ?", (vendor_id, exam_session_id))
 
 
 def save_exam_attendance(conn, vendor_id, username, role, exam_session_id, entries):
     role = str(role or "").lower()
-    if role not in set(INSTITUTION_ADMIN_ROLES) | {"faculty"}:
+    if role != "faculty":
         raise AcademicLifecycleError("Exam attendance marking permission required", "FORBIDDEN", 403)
-    if not can_access_exam_session(conn, vendor_id, username, role, exam_session_id, write=True):
+    if not can_take_exam_attendance(conn, vendor_id, username, role, exam_session_id):
         raise AcademicLifecycleError("Examination room not found", "NOT_FOUND", 404)
     exam = _exam_row(conn, vendor_id, exam_session_id)
     if str(exam.get("status") or "").upper() not in {"READY", "ACTIVE"}:

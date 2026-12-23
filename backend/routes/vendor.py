@@ -1235,15 +1235,23 @@ def delete_class(cid: int):
             conn.close()
             return jsonify({"error": "This class has promotion history and cannot be deleted"}), 409
         c.execute(
+            "SELECT COUNT(*) FROM academic_exam_session_classes WHERE vendor_id = ? AND class_id = ?",
+            (vendor_id, cid),
+        )
+        if int(c.fetchone()[0] or 0):
+            conn.close()
+            return jsonify({"error": "This class is used by an examination room and cannot be deleted"}), 409
+        c.execute(
             "SELECT COUNT(*) FROM student_enrollments WHERE vendor_id = ? AND class_id = ?",
             (vendor_id, cid),
         )
         enrollment_count = int(c.fetchone()[0] or 0)
         if enrollment_count:
-            c.execute(
-                "DELETE FROM student_enrollments WHERE vendor_id = ? AND class_id = ?",
-                (vendor_id, cid),
-            )
+            conn.close()
+            return jsonify({
+                "error": "This class has student enrollment history and cannot be deleted. Correct or archive it instead.",
+                "enrollment_records": enrollment_count,
+            }), 409
         c.execute("""SELECT f.id, f.custom_data,
                             (SELECT su.role FROM system_users su
                              WHERE su.person_id = f.id AND su.vendor_id = f.vendor_id
@@ -1278,6 +1286,13 @@ def delete_class(cid: int):
         if int(c.fetchone()[0] or 0):
             conn.close()
             return jsonify({"error": "This class has scheduled attendance history and cannot be deleted"}), 409
+        c.execute(
+            "SELECT COUNT(*) FROM lectures WHERE vendor_id = ? AND class_id = ?",
+            (vendor_id, cid),
+        )
+        if int(c.fetchone()[0] or 0):
+            conn.close()
+            return jsonify({"error": "This class has lecture history and cannot be deleted"}), 409
         c.execute("DELETE FROM academic_calendar_events WHERE class_id = ? AND vendor_id = ?", (cid, vendor_id))
         c.execute("DELETE FROM academic_timetable_entries WHERE class_id = ? AND vendor_id = ?", (cid, vendor_id))
         c.execute("DELETE FROM faculty_academic_assignments WHERE class_id = ? AND vendor_id = ?", (cid, vendor_id))

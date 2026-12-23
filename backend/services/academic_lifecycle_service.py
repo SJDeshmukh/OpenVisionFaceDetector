@@ -654,10 +654,11 @@ def update_academic_class_configuration(
 ):
     """Correct an existing class setup while retaining its stable class identity.
 
-    Academic session and program are deliberately immutable here.  Branch admins
-    may correct the year, optional semester, division and display label; linked
-    ACTIVE enrollments and recognition scope snapshots follow the corrected
-    class ID.  Past lectures and attendance remain historical records.
+    Academic session and program are deliberately immutable here. Administrators
+    may correct the year, optional semester, division and display label for both
+    current and historical classes. Linked enrollment snapshots follow the stable
+    class ID, while only a current ACTIVE class updates live recognition scope.
+    Past lectures and attendance remain historical records.
     """
 
     if ensure_schema:
@@ -690,11 +691,15 @@ def update_academic_class_configuration(
     current = _row_dict(cursor.fetchone(), columns)
     if not current:
         raise AcademicLifecycleError("Academic class was not found", "CLASS_NOT_FOUND", 404)
-    if current["session_status"] == "CLOSED" or current["class_status"] != "ACTIVE":
+    if str(current["class_status"] or "").upper() not in {"ACTIVE", "ARCHIVED"}:
         raise AcademicLifecycleError(
-            "Closed or archived class configuration cannot be changed",
+            "This class configuration cannot be changed in its current state",
             "CLASS_CONFIGURATION_LOCKED", 409,
         )
+    is_current_class = (
+        str(current["session_status"] or "").upper() == "ACTIVE"
+        and str(current["class_status"] or "").upper() == "ACTIVE"
+    )
 
     if any(key in payload for key in ("academic_session_id", "program_id", "branch", "program_code")):
         raise AcademicLifecycleError(
@@ -777,7 +782,7 @@ def update_academic_class_configuration(
     )
     cursor.execute(
         "SELECT id, person_id, roll_number, status, effective_from, effective_to, source, change_reason "
-        "FROM student_enrollments WHERE vendor_id = ? AND class_id = ? AND status = 'ACTIVE'",
+        "FROM student_enrollments WHERE vendor_id = ? AND class_id = ?",
         (vendor_id, resolved_class_id),
     )
     enrollment_columns = [
@@ -813,11 +818,16 @@ def update_academic_class_configuration(
             cursor, vendor_id, enrollment["person_id"], enrollment["id"],
             "CLASS_CONFIGURATION_CORRECTED", previous_enrollment, updated_enrollment, actor,
         )
-        _sync_face_scope(conn, cursor, vendor_id, enrollment["person_id"], updated_enrollment)
+        if is_current_class and str(enrollment.get("status") or "").upper() == "ACTIVE":
+            _sync_face_scope(conn, cursor, vendor_id, enrollment["person_id"], updated_enrollment)
 
-    if enrollments and _table_exists(conn, "person_embeddings"):
-        placeholders = ",".join("?" for _ in enrollments)
-        person_ids = [enrollment["person_id"] for enrollment in enrollments]
+    active_enrollments = [
+        enrollment for enrollment in enrollments
+        if str(enrollment.get("status") or "").upper() == "ACTIVE"
+    ]
+    if is_current_class and active_enrollments and _table_exists(conn, "person_embeddings"):
+        placeholders = ",".join("?" for _ in active_enrollments)
+        person_ids = [enrollment["person_id"] for enrollment in active_enrollments]
         cursor.execute(
             f"UPDATE person_embeddings SET class_year = ?, division = ?, branch = ? "
             f"WHERE vendor_id = ? AND person_id IN ({placeholders})",

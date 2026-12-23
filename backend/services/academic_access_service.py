@@ -1612,7 +1612,8 @@ def list_academic_access(conn, vendor_id, username, role):
         cursor.execute(
             """SELECT c.id, c.class_year, c.division, c.branch, c.label, c.mapped_subjects,
                       c.academic_session_id, c.program_id, c.year_of_study, c.semester,
-                      ses.code AS session_code, p.code AS program_code, p.name AS program_name
+                      ses.code AS session_code, p.code AS program_code, p.name AS program_name,
+                      c.status AS class_status, ses.status AS session_status
                FROM classes c JOIN academic_admin_scopes s
                  ON s.vendor_id = c.vendor_id AND s.academic_session_id = c.academic_session_id
                 AND s.year_of_study = c.year_of_study
@@ -1627,7 +1628,8 @@ def list_academic_access(conn, vendor_id, username, role):
         cursor.execute(
             """SELECT DISTINCT c.id, c.class_year, c.division, c.branch, c.label, c.mapped_subjects,
                       c.academic_session_id, c.program_id, c.year_of_study, c.semester,
-                      ses.code AS session_code, p.code AS program_code, p.name AS program_name
+                      ses.code AS session_code, p.code AS program_code, p.name AS program_name,
+                      c.status AS class_status, ses.status AS session_status
                FROM classes c JOIN academic_branch_admin_scopes s
                  ON s.vendor_id = c.vendor_id AND s.academic_session_id = c.academic_session_id
                 AND s.program_id = c.program_id
@@ -1641,13 +1643,19 @@ def list_academic_access(conn, vendor_id, username, role):
         cursor.execute(
             """SELECT c.id, c.class_year, c.division, c.branch, c.label, c.mapped_subjects,
                       c.academic_session_id, c.program_id, c.year_of_study, c.semester,
-                      ses.code AS session_code, p.code AS program_code, p.name AS program_name
+                      ses.code AS session_code, p.code AS program_code, p.name AS program_name,
+                      c.status AS class_status, ses.status AS session_status
                FROM classes c LEFT JOIN academic_sessions ses ON ses.id = c.academic_session_id
                LEFT JOIN academic_programs p ON p.id = c.program_id
                WHERE c.vendor_id = ? ORDER BY c.created_at DESC""",
             (vendor_id,),
         )
-    class_cols = ["id", "class_year", "division", "branch", "label", "mapped_subjects", "academic_session_id", "program_id", "year_of_study", "semester", "session_code", "program_code", "program_name"]
+    class_cols = [
+        "id", "class_year", "division", "branch", "label", "mapped_subjects",
+        "academic_session_id", "program_id", "year_of_study", "semester",
+        "session_code", "program_code", "program_name", "class_status",
+        "session_status",
+    ]
     classes = []
     for row in cursor.fetchall() or []:
         item = _dict(row, class_cols)

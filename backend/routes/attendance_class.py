@@ -34,7 +34,7 @@ from services.person_scope_service import class_scope_matches, person_type_for, 
 from services.subscription_capacity_service import SubscriptionCapacityError, assert_face_profile_capacity
 from services.display_id_service import acquire_vendor_mutation_locks
 from services.exam_session_service import (
-    can_access_exam_session,
+    can_take_exam_attendance,
     exam_candidate_allowed,
     exam_candidate_ids,
 )
@@ -65,8 +65,8 @@ def _class_batch_scope_allowed(
             normalized_exam_id = int(exam_session_id)
         except (TypeError, ValueError):
             return False
-        return can_access_exam_session(
-            conn, g.vendor_id, g.username, role, normalized_exam_id, write=write,
+        return can_take_exam_attendance(
+            conn, g.vendor_id, g.username, role, normalized_exam_id,
         )
     cursor = conn.cursor()
     resolved_class_id = None

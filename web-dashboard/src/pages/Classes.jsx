@@ -35,6 +35,8 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
   const [programForm, setProgramForm] = useState({ code: '', name: '', duration_years: 3, structure: 'SEMESTER', semesters_per_year: 2 });
   const [editingProgramId, setEditingProgramId] = useState(null);
   const [showAcademicSetup, setShowAcademicSetup] = useState(Boolean(embedded));
+  const [listSessionFilter, setListSessionFilter] = useState('');
+  const [listProgramFilter, setListProgramFilter] = useState('');
 
   const notifyConfigurationChanged = () => {
     if (typeof onConfigurationChanged === 'function') onConfigurationChanged();
@@ -45,7 +47,11 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
   const fetchItems = async () => {
     setLoading(true);
     try {
-      const res = await axios.get(`${API_URL}/classes`, authConfig);
+      const includeArchived = terminology.academic && user?.role !== 'faculty';
+      const res = await axios.get(
+        `${API_URL}/classes${includeArchived ? '?include_archived=1' : ''}`,
+        authConfig,
+      );
       setItems(res.data?.classes || []);
     } catch (e) {
       alert(e.response?.data?.error || e.message || `Error loading ${terminology.groups.toLowerCase()}`);
@@ -378,6 +384,17 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
   const semesterOptions = selectedProgram?.structure === 'SEMESTER' && form.year_of_study
     ? Array.from({ length: Number(selectedProgram.semesters_per_year) }, (_, i) => ((Number(form.year_of_study) - 1) * Number(selectedProgram.semesters_per_year)) + i + 1)
     : [];
+  const visibleItems = items.filter(item => (
+    (!listSessionFilter || String(item.academic_session_id || '') === listSessionFilter)
+    && (!listProgramFilter || String(item.program_id || '') === listProgramFilter)
+  ));
+  const listProgramIds = new Set(
+    items
+      .filter(item => !listSessionFilter || String(item.academic_session_id || '') === listSessionFilter)
+      .map(item => String(item.program_id || ''))
+      .filter(Boolean),
+  );
+  const listPrograms = academicConfig.programs.filter(program => listProgramIds.has(String(program.id)));
 
   const update = async (id, payload) => {
     try {
@@ -486,7 +503,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
                     </div>
                     <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4"><button className="rounded-lg bg-violet-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-violet-700">{editingProgramId ? 'Save changes' : 'Add program'}</button>{editingProgramId && <button type="button" onClick={cancelEditProgram} className="rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50">Cancel</button>}</div>
                   </form>
-                  <aside className="rounded-xl border border-slate-200 bg-slate-50/70 p-4"><h4 className="text-sm font-bold text-slate-800">Available programs</h4><p className="mt-1 text-xs text-slate-500">These programs can be used in every session.</p><div className="mt-3 space-y-2">{activePrograms.length === 0 ? <p className="rounded-lg border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">No programs configured.</p> : activePrograms.map(p => <div key={p.id} className="rounded-lg border border-slate-200 bg-white p-3"><div className="flex items-start justify-between gap-3"><div><p className="text-sm font-bold text-slate-800">{p.code}</p><p className="mt-0.5 text-xs text-slate-600">{p.name}</p><p className="mt-1 text-[11px] text-slate-500">{p.duration_years} year{Number(p.duration_years) === 1 ? '' : 's'} · {p.structure === 'SEMESTER' ? `${p.semesters_per_year} semesters/year` : 'Annual'}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => startEditProgram(p)} title="Edit program" className="text-slate-500 hover:text-indigo-600"><Pencil size={14} /></button><button type="button" onClick={() => deleteProgram(p.id)} title="Delete program" className="text-slate-400 hover:text-red-600"><Trash2 size={14} /></button></div></div></div>)}</div></aside>
+                  <aside className="rounded-xl border border-slate-200 bg-slate-50/70 p-4"><h4 className="text-sm font-bold text-slate-800">Configured programs</h4><p className="mt-1 text-xs text-slate-500">Current and earlier programs remain visible so historical sessions keep their program context.</p><div className="mt-3 space-y-2">{academicConfig.programs.length === 0 ? <p className="rounded-lg border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">No programs configured.</p> : academicConfig.programs.map(p => <div key={p.id} className="rounded-lg border border-slate-200 bg-white p-3"><div className="flex items-start justify-between gap-3"><div><div className="flex flex-wrap items-center gap-2"><p className="text-sm font-bold text-slate-800">{p.code}</p><span className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${p.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{p.is_active ? 'ACTIVE' : 'INACTIVE'}</span></div><p className="mt-0.5 text-xs text-slate-600">{p.name}</p><p className="mt-1 text-[11px] text-slate-500">{p.duration_years} year{Number(p.duration_years) === 1 ? '' : 's'} · {p.structure === 'SEMESTER' ? `${p.semesters_per_year} semesters/year` : 'Annual'}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => startEditProgram(p)} title="Edit program" className="text-slate-500 hover:text-indigo-600"><Pencil size={14} /></button><button type="button" onClick={() => deleteProgram(p.id)} title="Delete unused program" className="text-slate-400 hover:text-red-600"><Trash2 size={14} /></button></div></div></div>)}</div></aside>
                 </div>
               </section>
               {academicConfig.sessions.length >= 2 && <div className="flex items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4"><div><h3 className="font-semibold text-indigo-900">Promotion and graduation</h3><p className="text-xs text-indigo-700">Promotions now use a review queue so current enrollments remain unchanged until College Admin approval.</p></div><a href="/promotion-queue" className="whitespace-nowrap rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Open Promotion Queue</a></div>}
@@ -630,6 +647,23 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
           )}
         </div>
       )}
+      {!lifecycleOnly && terminology.academic && <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="text-xs font-semibold text-slate-600">Academic session
+            <SearchableSelect className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm" value={listSessionFilter} onChange={event => { setListSessionFilter(event.target.value); setListProgramFilter(''); }}>
+              <option value="">All sessions, including closed</option>
+              {academicConfig.sessions.map(session => <option key={session.id} value={session.id}>{session.code} · {session.status}</option>)}
+            </SearchableSelect>
+          </label>
+          <label className="text-xs font-semibold text-slate-600">Program / branch
+            <SearchableSelect className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm" value={listProgramFilter} onChange={event => setListProgramFilter(event.target.value)}>
+              <option value="">All programs</option>
+              {listPrograms.map(program => <option key={program.id} value={program.id}>{program.code} — {program.name}{program.is_active ? '' : ' · Inactive'}</option>)}
+            </SearchableSelect>
+          </label>
+        </div>
+        <p className="mt-2 text-xs text-slate-500">Closed-session classes stay available for correction and historical review. Deletion remains blocked when a class has student or attendance history.</p>
+      </div>}
       {!lifecycleOnly && <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
         <table className="min-w-[980px] w-full text-left">
           <thead className="bg-slate-50 border-b border-slate-200">
@@ -647,9 +681,9 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
           <tbody>
             {loading ? (
               <tr><td colSpan={(terminology.academic ? 6 : 4) + (terminology.academic && !embedded && !branchSetup ? 1 : 0) + (user?.role === 'faculty' ? 0 : 1)} className="p-6 text-center text-slate-400">Loading…</td></tr>
-            ) : items.length === 0 ? (
+            ) : visibleItems.length === 0 ? (
               <tr><td colSpan={(terminology.academic ? 6 : 4) + (terminology.academic && !embedded && !branchSetup ? 1 : 0) + (user?.role === 'faculty' ? 0 : 1)} className="p-6 text-center text-slate-400">No {terminology.groups.toLowerCase()} yet</td></tr>
-            ) : items.map(it => (
+            ) : visibleItems.map(it => (
               <Row
                 key={it.id}
                 it={it}

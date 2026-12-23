@@ -133,6 +133,8 @@ def test_year_admin_scope_filters_classes(access_db):
     assert not class_in_year_admin_scope(access_db, 8, "year1@example.edu", denied)
     result = list_academic_access(access_db, 8, "year1@example.edu", "year_admin")
     assert [item["id"] for item in result["classes"]] == [allowed]
+    assert result["classes"][0]["class_status"] == "ACTIVE"
+    assert result["classes"][0]["session_status"] == "ACTIVE"
     assert result["scopes"][0]["program_code"] == "BE-CSE"
     assert result["branch_scopes"][0]["program_code"] == "BE-CSE"
 
