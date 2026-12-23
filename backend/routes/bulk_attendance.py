@@ -1084,8 +1084,11 @@ def delete_lecture(lecture_id):
 def mark_lecture_attendance(lecture_id):
     vendor_id = g.vendor_id
     role = str(g.user_role or "").lower()
-    if role not in INSTITUTION_ADMIN_ROLES | {"year_admin", "faculty"}:
-        return jsonify({"error": "Attendance marking permission required"}), 403
+    # Administrators may prepare a batch, review detections and save corrected
+    # face assignments, but the final attendance record must always be created
+    # by the faculty member assigned to this exact class and subject.
+    if role != "faculty":
+        return jsonify({"error": "Only the assigned faculty member can mark attendance"}), 403
     data = request.json or {}
     client_now = data.get('timestamp')
 
@@ -1143,7 +1146,7 @@ def mark_lecture_attendance(lecture_id):
             conn.close()
             return jsonify({"error": "Attendance is disabled for this scheduled event"}), 409
 
-    if g.user_role == "faculty" and not _faculty_can_use_scope(
+    if not _faculty_can_use_scope(
         c, vendor_id, g.username, l_year, l_div, l_branch, l_subj,
     ):
         conn.close()

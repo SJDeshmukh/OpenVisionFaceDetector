@@ -49,6 +49,7 @@ from services.academic_access_service import (
     save_academic_subject,
     save_institution_holiday,
     update_academic_subject,
+    year_admin_has_active_scope,
 )
 from services.promotion_queue_service import (
     COLLEGE_ADMIN_ROLES,
@@ -951,16 +952,22 @@ def academic_faculty_scope_assignment_update(assignment_id):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_faculty_login_update(username):
-    if g.user_role not in {"branch_admin", "vendor_admin", "admin", "owner", "super_admin"}:
-        return jsonify({"error": "Permission required", "code": "FORBIDDEN"}), 403
+    if g.user_role != "year_admin":
+        return jsonify({"error": "Year Admin permission required", "code": "FORBIDDEN"}), 403
     from services.auth_service import hash_password
     data = request.get_json(silent=True) or {}
-    new_username = str(data.get("username") or "").strip().lower()
+    new_username = normalize_login_email(data.get("username"))
     password = str(data.get("password") or "").strip()
+    if new_username and not is_valid_login_email(new_username):
+        return jsonify({"error": "A valid faculty email is required"}), 400
     if password and len(password) < 8:
         return jsonify({"error": "Password must be at least 8 characters"}), 400
+    if len(password) > 128:
+        return jsonify({"error": "Password must be 128 characters or fewer"}), 400
     conn = get_db_connection()
     try:
+        if not year_admin_has_active_scope(conn, g.vendor_id, g.username):
+            return jsonify({"error": "An active academic year scope is required", "code": "FORBIDDEN"}), 403
         with conn.cursor() as cur:
             if new_username and new_username != username.lower():
                 cur.execute(
@@ -969,7 +976,11 @@ def academic_faculty_login_update(username):
                 )
             if password:
                 cur.execute(
-                    "UPDATE system_users SET password = %s WHERE LOWER(username) = LOWER(%s) AND vendor_id = %s AND LOWER(role) = 'faculty'",
+                    """UPDATE system_users
+                       SET password = %s, password_plain = NULL, has_set_password = 0,
+                           force_password_change = 1
+                       WHERE LOWER(username) = LOWER(%s) AND vendor_id = %s
+                         AND LOWER(role) = 'faculty'""",
                     (hash_password(password), new_username or username, g.vendor_id),
                 )
         conn.commit()
@@ -986,10 +997,12 @@ def academic_faculty_login_update(username):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_faculty_login_delete(username):
-    if g.user_role not in {"branch_admin", "vendor_admin", "admin", "owner", "super_admin"}:
-        return jsonify({"error": "Permission required", "code": "FORBIDDEN"}), 403
+    if g.user_role != "year_admin":
+        return jsonify({"error": "Year Admin permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
+        if not year_admin_has_active_scope(conn, g.vendor_id, g.username):
+            return jsonify({"error": "An active academic year scope is required", "code": "FORBIDDEN"}), 403
         with conn.cursor() as cur:
             cur.execute(
                 "DELETE FROM system_users WHERE LOWER(username) = LOWER(%s) AND vendor_id = %s AND LOWER(role) = 'faculty'",

@@ -453,11 +453,16 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const input = 'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800';
   const fieldLabel = 'block text-xs font-medium text-slate-600';
   const card = 'rounded-xl border border-slate-200 bg-white p-5 shadow-sm';
-  const [pageTitle, pageDescription] = pageDetails[section] || pageDetails.faculty;
+  const [defaultPageTitle, defaultPageDescription] = pageDetails[section] || pageDetails.faculty;
+  const pageTitle = section === 'faculty' && !canManageYearOperations ? 'Faculty Oversight' : defaultPageTitle;
+  const pageDescription = section === 'faculty' && !canManageYearOperations
+    ? 'Review faculty accounts created by the Year Administrators in your assigned branch.'
+    : defaultPageDescription;
 
   const createFaculty = async event => {
     event.preventDefault(); setBusy(true); setMessage('');
     try {
+      if (!canManageYearOperations) throw new Error('Only a Year Admin can create or edit faculty accounts.');
       if (editingFacultyUsername) {
         await axios.patch(`${API_URL}/academic/faculty-logins/${encodeURIComponent(editingFacultyUsername)}`, facultyLogin);
         setMessage('Faculty login updated.');
@@ -635,11 +640,11 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   return <div className="space-y-6">
     <div><h1 className="text-2xl font-bold text-slate-800">{pageTitle}</h1><p className="mt-1 text-sm text-slate-500">{pageDescription}</p></div>
     {message && <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800">{message}</div>}
-    {!canManageYearOperations && section !== 'faculty' && <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800"><strong>Branch oversight:</strong> this page combines all assigned Year Admin data. Year-level changes are completed by the responsible Year Admin.</div>}
+    {!canManageYearOperations && <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800"><strong>Branch oversight:</strong> this page combines all assigned Year Admin data. Year-level changes are completed by the responsible Year Admin.</div>}
     <div className="flex flex-wrap gap-2">{data.branch_scopes.map(scope => <span key={scope.id} className="rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700">{scope.session_code} · {scope.program_code}</span>)}</div>
 
-    {section === 'faculty' && <div className="grid gap-5 xl:grid-cols-2">
-      <form onSubmit={createFaculty} className={card}>
+    {section === 'faculty' && <div className={`grid gap-5 ${canManageYearOperations ? 'xl:grid-cols-2' : ''}`}>
+      {canManageYearOperations && <form onSubmit={createFaculty} className={card}>
         <div className="mb-4 flex items-center gap-2"><UserPlus size={20} className="text-emerald-600"/><h2 className="font-bold text-slate-800">Register faculty login</h2></div>
         <label className="text-xs font-medium text-slate-600">Faculty email<input required type="email" className={input} value={facultyLogin.username} onChange={e => setFacultyLogin(v => ({ ...v, username: e.target.value }))}/></label>
         <label className="mt-3 block text-xs font-medium text-slate-600">{editingFacultyUsername ? 'New password (optional)' : 'Temporary password'}<input required={!editingFacultyUsername} minLength={8} maxLength={128} type="password" className={input} value={facultyLogin.password} onChange={e => setFacultyLogin(v => ({ ...v, password: e.target.value }))}/></label>
@@ -647,11 +652,11 @@ export default function BranchWorkspace({ section = 'faculty' }) {
           <button disabled={busy} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{editingFacultyUsername ? 'Save faculty' : 'Create faculty'}</button>
           {editingFacultyUsername && <button type="button" onClick={() => { setEditingFacultyUsername(null); setFacultyLogin({ username: '', password: '' }); }} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600">Cancel</button>}
         </div>
-      </form>
+      </form>}
 
       <section className={card}>
         <div className="mb-4 flex items-center gap-2"><Users size={20} className="text-emerald-600"/><h2 className="font-bold text-slate-800">Registered faculty</h2></div>
-        <div className="divide-y rounded-lg border">{data.faculty.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty logins registered.</p> : data.faculty.map(item => <div key={item.username} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name || item.username}</strong>{item.name && <p className="text-xs text-slate-500">{item.username}</p>}</div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingFacultyUsername(item.username); setFacultyLogin({ username: item.username, password: '' }); }} title="Edit faculty" className="text-slate-500 hover:text-emerald-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/faculty-logins/${encodeURIComponent(item.username)}`, `Delete faculty ${item.username}?`)} title="Delete faculty" className="text-red-500"><Trash2 size={16}/></button></div></div>)}</div>
+        <div className="divide-y rounded-lg border">{data.faculty.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty logins registered.</p> : data.faculty.map(item => <div key={item.username} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name || item.username}</strong>{item.name && <p className="text-xs text-slate-500">{item.username}</p>}</div>{canManageYearOperations && <div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingFacultyUsername(item.username); setFacultyLogin({ username: item.username, password: '' }); }} title="Edit faculty" className="text-slate-500 hover:text-emerald-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/faculty-logins/${encodeURIComponent(item.username)}`, `Delete faculty ${item.username}?`)} title="Delete faculty" className="text-red-500"><Trash2 size={16}/></button></div>}</div>)}</div>
       </section>
     </div>}
 

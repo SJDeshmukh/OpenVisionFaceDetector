@@ -28,6 +28,7 @@ from services.academic_lifecycle_service import (
 from services.academic_access_service import (
     branch_admin_can_access_student,
     class_in_academic_actor_scope,
+    year_admin_has_active_scope,
 )
 
 bulk_registration_bp = Blueprint('bulk_registration_bp', __name__)
@@ -68,6 +69,17 @@ def _year_admin_scope_allowed(cursor, vendor_id, username, session_id, program_i
         (vendor_id, username, session_id, program_id, year_of_study),
     )
     return bool(cursor.fetchone())
+
+
+def _faculty_provisioning_scope_error():
+    """Reject faculty-account mutations from an unassigned Year Admin."""
+    conn = get_db_connection()
+    try:
+        if year_admin_has_active_scope(conn, g.vendor_id, g.username):
+            return None
+        return jsonify({"error": "An active academic year scope is required to manage faculty"}), 403
+    finally:
+        conn.close()
 
 
 def _validate_import_file(file):
@@ -1055,10 +1067,13 @@ def bulk_registration_upload():
 EMAIL_RE = re.compile(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}')
 
 @bulk_registration_bp.route("/bulk-registration/faculty", methods=["POST"])
-@require_auth(roles=['super_admin', 'vendor_admin', 'owner'])
+@require_auth(roles=['year_admin'])
 def create_faculty_single():
     """Create a single faculty login account."""
     from services.auth_service import hash_password
+    scope_error = _faculty_provisioning_scope_error()
+    if scope_error:
+        return scope_error
     vendor_id = g.vendor_id
     data = request.json or {}
 
@@ -1069,6 +1084,8 @@ def create_faculty_single():
     password = str(data.get('password') or '').strip()
     if len(password) < 8:
         return jsonify({"error": "Password must contain at least 8 characters"}), 400
+    if len(password) > 128:
+        return jsonify({"error": "Password must be 128 characters or fewer"}), 400
 
     if not email or not EMAIL_RE.match(email):
         return jsonify({"error": "A valid email address is required"}), 400
@@ -1111,10 +1128,13 @@ def create_faculty_single():
 
 
 @bulk_registration_bp.route("/bulk-registration/upload-faculty", methods=["POST"])
-@require_auth(roles=['super_admin', 'vendor_admin', 'owner'])
+@require_auth(roles=['year_admin'])
 def bulk_registration_upload_faculty():
     """Extract faculty logins and metadata (Name, Phone, Designation) from Excel/CSV."""
     from services.auth_service import hash_password
+    scope_error = _faculty_provisioning_scope_error()
+    if scope_error:
+        return scope_error
     vendor_id = g.vendor_id
 
     if 'file' not in request.files:
@@ -1283,9 +1303,12 @@ def list_faculty_logins():
 
 
 @bulk_registration_bp.route("/bulk-registration/faculty/<username>", methods=["DELETE"])
-@require_auth()
+@require_auth(roles=['year_admin'])
 def delete_faculty_login(username):
     """Delete a specific faculty login and its linked face record."""
+    scope_error = _faculty_provisioning_scope_error()
+    if scope_error:
+        return scope_error
     vendor_id = g.vendor_id
     conn = get_db_connection()
     c = conn.cursor()
@@ -1321,10 +1344,13 @@ def delete_faculty_login(username):
 
 
 @bulk_registration_bp.route("/bulk-registration/faculty/<username>", methods=["PUT"])
-@require_auth(roles=['super_admin', 'vendor_admin', 'owner'])
+@require_auth(roles=['year_admin'])
 def update_faculty_login(username):
     """Update metadata and password for a specific faculty login."""
     from services.auth_service import hash_password
+    scope_error = _faculty_provisioning_scope_error()
+    if scope_error:
+        return scope_error
     vendor_id = g.vendor_id
     data = request.json or {}
     

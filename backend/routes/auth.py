@@ -35,7 +35,7 @@ from services.subscription_capacity_service import (
     SubscriptionCapacityError,
     assert_capacity,
 )
-from utils import error_logger
+from utils import error_logger, log_audit
 
 logger = logging.getLogger(__name__)
 
@@ -1233,8 +1233,8 @@ def register_user():
     caller_vendor_id, error = authenticate_vendor_access()
     if error:
         return error
-    if g.user_role not in ['super_admin', 'vendor_admin', 'admin', 'owner', 'branch_admin']:
-        return jsonify({"error": "Access Denied: Admin or Owner privileges required"}), 403
+    if g.user_role not in ['super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin']:
+        return jsonify({"error": "Account provisioning permission required"}), 403
 
     data = request.json or {}
     username = normalize_login_email(data.get("username"))
@@ -1242,12 +1242,16 @@ def register_user():
     role = str(data.get("role") or "user").strip().lower()
     if role not in {"user", "faculty", "owner", "vendor_admin", "admin"}:
         return jsonify({"error": "Invalid account role"}), 400
-    if g.user_role == "branch_admin" and role != "faculty":
-        return jsonify({"error": "Branch Admins can only register faculty accounts"}), 403
+    if g.user_role == "year_admin" and role != "faculty":
+        return jsonify({"error": "Year Admins can only register faculty accounts"}), 403
+    if role == "faculty" and g.user_role != "year_admin":
+        return jsonify({"error": "Faculty accounts must be created by an assigned Year Admin"}), 403
     if not is_valid_login_email(username):
         return jsonify({"error": "A valid email address is required for login"}), 400
     if len(password) < 8:
         return jsonify({"error": "Password must contain at least 8 characters"}), 400
+    if len(password) > 128:
+        return jsonify({"error": "Password must be 128 characters or fewer"}), 400
 
     target_vendor_id = caller_vendor_id
     if not target_vendor_id and g.user_role == "super_admin":
@@ -1260,6 +1264,10 @@ def register_user():
     c = conn.cursor()
     try:
         acquire_vendor_mutation_locks(conn, [target_vendor_id])
+        if g.user_role == "year_admin":
+            from services.academic_access_service import year_admin_has_active_scope
+            if not year_admin_has_active_scope(conn, target_vendor_id, g.username):
+                return jsonify({"error": "An active academic year scope is required to create faculty"}), 403
         c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (username,))
         if c.fetchone():
             return jsonify({"error": "Email address is already registered"}), 409
@@ -1270,6 +1278,11 @@ def register_user():
             (username, hash_password(password), role, target_vendor_id),
         )
         conn.commit()
+        log_audit(
+            "faculty_login_created" if role == "faculty" else "system_user_created",
+            {"username": username, "role": role, "created_by_role": g.user_role},
+            target_vendor_id=target_vendor_id,
+        )
         return jsonify({"status": "success", "message": "User created"}), 201
     except sqlite3.IntegrityError:
         conn.rollback()

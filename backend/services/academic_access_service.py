@@ -1060,6 +1060,18 @@ def _branch_admin_scope_contains(conn, vendor_id, username, session_id, program_
     return bool(cursor.fetchone())
 
 
+def year_admin_has_active_scope(conn, vendor_id, username):
+    """Return whether a Year Admin currently owns at least one academic year scope."""
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT 1 FROM academic_admin_scopes
+           WHERE vendor_id = ? AND LOWER(username) = LOWER(?) AND is_active = 1
+           LIMIT 1""",
+        (vendor_id, username),
+    )
+    return bool(cursor.fetchone())
+
+
 def branch_admin_can_manage_year_admin(conn, vendor_id, branch_username, year_username):
     """A Branch Admin may manage only Year Admins wholly contained in their branch scopes."""
     cursor = conn.cursor()
@@ -1740,6 +1752,16 @@ def list_academic_access(conn, vendor_id, username, role):
         )
         scope_assignment_cols = ["id", "faculty_username", "academic_session_id", "program_id", "year_of_study", "semester", "subject_name", "assigned_by", "session_code", "program_code", "program_name"]
         scope_assignments = [_dict(row, scope_assignment_cols) for row in (cursor.fetchall() or [])]
+
+    if role == "branch_admin":
+        scoped_faculty = {
+            str(item.get("faculty_username") or "").strip().lower()
+            for item in scope_assignments
+        }
+        faculty = [
+            item for item in faculty
+            if str(item.get("username") or "").strip().lower() in scoped_faculty
+        ]
 
     class_ids = [int(item["id"]) for item in classes]
     assignments = []

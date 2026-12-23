@@ -2460,57 +2460,42 @@ def delete_all_faces():
     
     if not vendor_id:
         return jsonify({"error": "Vendor ID required"}), 400
+    if target == 'faculty':
+        return jsonify({
+            "error": "Bulk faculty deletion is disabled. A Year Admin must review and delete faculty accounts individually."
+        }), 403
     
     conn = get_db_connection()
     c = conn.cursor()
     try:
         acquire_vendor_mutation_locks(conn, [vendor_id])
-        if target == 'faculty':
-            # Collect faculty usernames before deletion so we can unassign from classes
-            c.execute("SELECT username FROM system_users WHERE vendor_id = ? AND role = 'faculty'", (vendor_id,))
-            faculty_usernames = [r[0] for r in (c.fetchall() or []) if r[0]]
+        # 1. Cleanup all related records for this vendor (Students)
+        c.execute("DELETE FROM attendance WHERE vendor_id = ?", (vendor_id,))
+        c.execute("DELETE FROM student_parents WHERE vendor_id = ?", (vendor_id,))
+        c.execute("DELETE FROM leave_requests WHERE vendor_id = ?", (vendor_id,))
+        c.execute("DELETE FROM lecture_attendance WHERE vendor_id = ?", (vendor_id,))
+        c.execute("DELETE FROM parent_tokens WHERE vendor_id = ?", (vendor_id,))
+        c.execute("DELETE FROM parent_users WHERE vendor_id = ? AND NOT EXISTS (SELECT 1 FROM student_parents WHERE parent_id = parent_users.id)", (vendor_id,))
+        c.execute("DELETE FROM system_users WHERE vendor_id = ? AND role = 'student'", (vendor_id,))
 
-            # Unassign these faculty from all class subject mappings
-            _unassign_faculty_from_classes(c, conn, vendor_id, faculty_usernames)
+        # 2. Delete student faces only — preserve faces linked to faculty accounts
+        c.execute("""
+            DELETE FROM faces WHERE vendor_id = ?
+            AND id NOT IN (
+                SELECT person_id FROM system_users
+                WHERE vendor_id = ? AND role = 'faculty' AND person_id IS NOT NULL
+            )
+        """, (vendor_id, vendor_id))
+        # Also scope embeddings to student-only faces
+        c.execute("""
+            DELETE FROM person_embeddings WHERE vendor_id = ?
+            AND person_id NOT IN (
+                SELECT person_id FROM system_users
+                WHERE vendor_id = ? AND role = 'faculty' AND person_id IS NOT NULL
+            )
+        """, (vendor_id, vendor_id))
 
-            c.execute("DELETE FROM active_sessions WHERE vendor_id = ? AND username IN (SELECT username FROM system_users WHERE vendor_id = ? AND role = 'faculty')", (vendor_id, vendor_id))
-
-            # Delete linked faces first to maintain integrity (if any)
-            c.execute("""
-                DELETE FROM faces
-                WHERE id IN (SELECT person_id FROM system_users WHERE vendor_id = ? AND role = 'faculty' AND person_id IS NOT NULL)
-            """, (vendor_id,))
-
-            c.execute("DELETE FROM system_users WHERE vendor_id = ? AND role = 'faculty'", (vendor_id,))
-            message = "All faculty logins and profile data cleared."
-        else:
-            # 1. Cleanup all related records for this vendor (Students)
-            c.execute("DELETE FROM attendance WHERE vendor_id = ?", (vendor_id,))
-            c.execute("DELETE FROM student_parents WHERE vendor_id = ?", (vendor_id,))
-            c.execute("DELETE FROM leave_requests WHERE vendor_id = ?", (vendor_id,))
-            c.execute("DELETE FROM lecture_attendance WHERE vendor_id = ?", (vendor_id,))
-            c.execute("DELETE FROM parent_tokens WHERE vendor_id = ?", (vendor_id,))
-            c.execute("DELETE FROM parent_users WHERE vendor_id = ? AND NOT EXISTS (SELECT 1 FROM student_parents WHERE parent_id = parent_users.id)", (vendor_id,))
-            c.execute("DELETE FROM system_users WHERE vendor_id = ? AND role = 'student'", (vendor_id,))
-
-            # 2. Delete student faces only â€” preserve faces linked to faculty accounts
-            c.execute("""
-                DELETE FROM faces WHERE vendor_id = ?
-                AND id NOT IN (
-                    SELECT person_id FROM system_users
-                    WHERE vendor_id = ? AND role = 'faculty' AND person_id IS NOT NULL
-                )
-            """, (vendor_id, vendor_id))
-            # Also scope embeddings to student-only faces
-            c.execute("""
-                DELETE FROM person_embeddings WHERE vendor_id = ?
-                AND person_id NOT IN (
-                    SELECT person_id FROM system_users
-                    WHERE vendor_id = ? AND role = 'faculty' AND person_id IS NOT NULL
-                )
-            """, (vendor_id, vendor_id))
-            
-            message = "All student data cleared. Registration configuration preserved."
+        message = "All student data cleared. Registration configuration preserved."
         
         try:
             compact_vendor_display_ids(conn, vendor_id)

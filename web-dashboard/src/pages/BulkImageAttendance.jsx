@@ -12,6 +12,7 @@ import { confirmDialog } from '../lib/dialogService';
 
 const BulkImageAttendance = () => {
   const { user } = useAuth();
+  const canMarkAttendance = String(user?.role || '').trim().toLowerCase() === 'faculty';
   const [searchParams] = useSearchParams();
   const requestedExamId = searchParams.get('exam_session_id') || '';
   const [attendanceMode, setAttendanceMode] = useState(requestedExamId ? 'exam' : 'lecture');
@@ -934,6 +935,14 @@ const BulkImageAttendance = () => {
 
 
   const markOne = async (f) => {
+    if (!canMarkAttendance) {
+      alert('Only the assigned faculty member can mark attendance.');
+      return;
+    }
+    if (!attendanceTargetReady) {
+      alert('Select an assigned lecture or examination room before marking attendance.');
+      return;
+    }
     const personId = assign[f.globalIndex];
     if (!personId) {
       alert('Select a person first');
@@ -968,15 +977,6 @@ const BulkImageAttendance = () => {
           if (exists) return prev.map(r => String(r.person_id) === String(personId) ? { ...r, status: 'present' } : r);
           return [...prev, { person_id: personId, status: 'present', name }];
         });
-      } else {
-        // Legacy mode: standard check-in/check-out
-        await axios.post(`${API_URL}/person-event`, {
-          detected: true,
-          recognized: true,
-          person_id: personId,
-          is_attendance: true,
-          image: f.thumbs?.face || f.thumb
-        });
       }
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Mark failed');
@@ -987,6 +987,14 @@ const BulkImageAttendance = () => {
 
   const markAll = async () => {
     if (isMarkingAll) return;
+    if (!canMarkAttendance) {
+      alert('Only the assigned faculty member can mark attendance.');
+      return;
+    }
+    if (!attendanceTargetReady) {
+      alert('Select an assigned lecture or examination room before marking attendance.');
+      return;
+    }
 
     const distinctPeople = new Set();
     faces.forEach(f => {
@@ -1003,6 +1011,16 @@ const BulkImageAttendance = () => {
   };
 
   const confirmMarking = async () => {
+    if (!canMarkAttendance) {
+      setShowConfirmModal(false);
+      alert('Only the assigned faculty member can mark attendance.');
+      return;
+    }
+    if (!attendanceTargetReady) {
+      setShowConfirmModal(false);
+      alert('Select an assigned lecture or examination room before marking attendance.');
+      return;
+    }
     setShowConfirmModal(false);
     setIsMarkingAll(true);
     try {
@@ -1312,17 +1330,26 @@ const BulkImageAttendance = () => {
             )}
           </button>
 
-          <button
-            onClick={markAll}
-            disabled={faces.length === 0 || isProcessing || isMarkingAll || isSavingAssignments || isEndingSession}
-            className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs text-white hover:bg-indigo-700 disabled:opacity-50 sm:w-auto sm:px-4 sm:text-sm"
-          >
-            {isMarkingAll ? (
-              <><Loader2 size={18} className="animate-spin" /><span>Marking...</span></>
-            ) : (
-              <span>Mark Attendance</span>
-            )}
-          </button>
+          {canMarkAttendance ? (
+            <button
+              onClick={markAll}
+              disabled={!attendanceTargetReady || faces.length === 0 || isProcessing || isMarkingAll || isSavingAssignments || isEndingSession}
+              className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs text-white hover:bg-indigo-700 disabled:opacity-50 sm:w-auto sm:px-4 sm:text-sm"
+            >
+              {isMarkingAll ? (
+                <><Loader2 size={18} className="animate-spin" /><span>Marking...</span></>
+              ) : (
+                <span>Mark Attendance</span>
+              )}
+            </button>
+          ) : (
+            <div
+              className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-center text-xs font-medium text-amber-800 sm:w-auto sm:text-sm"
+              role="status"
+            >
+              Review only · Assigned faculty marks attendance
+            </div>
+          )}
           <button
             onClick={endImageSession}
             disabled={!hasActiveImageSession || isEndingSession || loading || isMarkingAll || isSavingAssignments}
@@ -1749,7 +1776,7 @@ const BulkImageAttendance = () => {
         </div>
       )}
       {/* Confirmation Modal */}
-      {showConfirmModal && (
+      {canMarkAttendance && showConfirmModal && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-sm animate-in fade-in duration-200 sm:p-4">
           <div className="max-h-[calc(100dvh-1.5rem)] w-full max-w-md transform overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl animate-in zoom-in-95 duration-200 sm:max-h-[calc(100dvh-2rem)]">
             <div className="p-4 sm:p-6">

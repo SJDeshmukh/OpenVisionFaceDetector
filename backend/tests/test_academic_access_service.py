@@ -35,6 +35,7 @@ from services.academic_access_service import (
     save_academic_event_type,
     save_academic_subject,
     save_institution_holiday,
+    year_admin_has_active_scope,
 )
 from services.academic_lifecycle_service import AcademicLifecycleError, create_academic_program, create_academic_session
 
@@ -137,6 +138,15 @@ def test_year_admin_scope_filters_classes(access_db):
     assert result["classes"][0]["session_status"] == "ACTIVE"
     assert result["scopes"][0]["program_code"] == "BE-CSE"
     assert result["branch_scopes"][0]["program_code"] == "BE-CSE"
+
+
+def test_faculty_provisioning_requires_an_active_year_admin_scope(access_db):
+    assert not year_admin_has_active_scope(access_db, 8, "year1@example.edu")
+
+    _structure(access_db)
+
+    assert year_admin_has_active_scope(access_db, 8, "year1@example.edu")
+    assert not year_admin_has_active_scope(access_db, 8, "branch@example.edu")
 
 
 def test_branch_admin_cannot_mutate_year_owned_academic_data(access_db):
