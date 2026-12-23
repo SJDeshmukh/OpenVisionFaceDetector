@@ -3,6 +3,7 @@ import sqlite3
 import sys
 from types import SimpleNamespace
 
+import pytest
 from flask import Flask, g
 
 from routes import auth
@@ -190,6 +191,53 @@ def test_student_forgot_password_sends_single_use_five_minute_code(tmp_path, mon
     assert stored_hash == original_hash
     assert challenge[0] not in delivered["body"]
     assert challenge[1:] == ("web-browser-1", None)
+
+
+def test_sso_only_vendor_cannot_request_web_email_code(tmp_path, monkeypatch):
+    db_path = tmp_path / "sso-only-password-reset.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE vendors (
+            id INTEGER PRIMARY KEY, email TEXT, web_auth_mode TEXT
+        );
+        CREATE TABLE faces (id INTEGER PRIMARY KEY, vendor_id INTEGER, custom_data TEXT);
+        CREATE TABLE system_users (
+            username TEXT PRIMARY KEY, password TEXT, password_plain TEXT, role TEXT,
+            vendor_id INTEGER, person_id INTEGER, has_set_password INTEGER,
+            force_password_change INTEGER
+        );
+        CREATE TABLE active_sessions (token TEXT, username TEXT);
+        """
+    )
+    conn.execute("INSERT INTO vendors VALUES (1, 'office@example.com', 'sso_only')")
+    conn.execute(
+        "INSERT INTO system_users VALUES (?, NULL, NULL, 'student', 1, 10, 0, 0)",
+        ("student@example.com",),
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setitem(
+        sys.modules,
+        "app",
+        SimpleNamespace(get_db_connection=_connection_factory(db_path)),
+    )
+    monkeypatch.setattr(
+        email_service,
+        "send_email",
+        lambda *args, **kwargs: pytest.fail("SSO-only mode must not send a code"),
+    )
+    app = Flask(__name__)
+    with app.test_request_context(
+        "/auth/forgot-password",
+        method="POST",
+        json={"email": "student@example.com", "device_id": "web-browser-1"},
+    ):
+        response, status = _undecorated(auth.forgot_password)()
+
+    assert status == 403
+    assert response.get_json()["code"] == "WEB_PASSWORD_AUTH_DISABLED"
 
 
 def test_passwordless_student_cannot_set_a_web_password(tmp_path, monkeypatch):

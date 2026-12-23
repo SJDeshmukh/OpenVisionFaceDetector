@@ -230,6 +230,7 @@ const SuperAdminDashboard = () => {
     cooldown: 30,
     max_faces_per_frame: 5,
     attendance_action_mode: 'automatic',
+    web_auth_mode: 'both',
     kiosk_pin: '8888',
     owners: []
   });
@@ -1473,6 +1474,7 @@ const SuperAdminDashboard = () => {
           cooldown: newVendor.cooldown != null ? parseInt(newVendor.cooldown, 10) : 30,
           max_faces_per_frame: Math.max(1, Math.min(10, parseInt(newVendor.max_faces_per_frame, 10) || 5)),
           attendance_action_mode: newVendor.attendance_action_mode === 'manual' ? 'manual' : 'automatic',
+          web_auth_mode: newVendor.web_auth_mode || 'both',
           kiosk_pin: newVendor.kiosk_pin || '8888',
           owners: newVendor.owners || []
         }, {
@@ -1633,6 +1635,7 @@ const SuperAdminDashboard = () => {
         cooldown: 30,
         max_faces_per_frame: 5,
         attendance_action_mode: 'automatic',
+        web_auth_mode: 'both',
         kiosk_pin: '8888',
         owners: []
       });
@@ -1686,6 +1689,7 @@ const SuperAdminDashboard = () => {
       cooldown: vendor.cooldown != null ? parseInt(vendor.cooldown, 10) : 30,
       max_faces_per_frame: Math.max(1, Math.min(10, parseInt(vendor.max_faces_per_frame, 10) || 5)),
       attendance_action_mode: vendor.attendance_action_mode === 'manual' ? 'manual' : 'automatic',
+      web_auth_mode: vendor.web_auth_mode || 'both',
       kiosk_pin: vendor.kiosk_pin || '8888',
       owners: vendor.owners || []
     };
@@ -2338,6 +2342,7 @@ const SuperAdminDashboard = () => {
                   cooldown: 30,
                   max_faces_per_frame: 5,
                   attendance_action_mode: 'automatic',
+                  web_auth_mode: 'both',
                   kiosk_pin: '8888',
                   owners: []
                 });
@@ -4831,6 +4836,63 @@ const SuperAdminDashboard = () => {
                   <Lock size={16} /> Login Credentials
                 </h3>
 
+                <fieldset className="mb-5 rounded-xl border border-slate-200 bg-white p-4">
+                  <legend className="px-1 text-sm font-semibold text-slate-800">Web sign-in methods</legend>
+                  <p className="mb-3 text-xs leading-5 text-slate-500">
+                    Choose which authentication methods this vendor can use on the web application. Mobile and attendance-kiosk credentials are not affected.
+                  </p>
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+                    {[
+                      {
+                        value: 'sso_only',
+                        title: 'Google SSO only',
+                        description: 'Web users must sign in with their registered Google account.',
+                      },
+                      {
+                        value: 'password_only',
+                        title: 'Email and password only',
+                        description: 'Google sign-in is disabled; registered credentials or one-time codes are used.',
+                      },
+                      {
+                        value: 'both',
+                        title: 'Google SSO and password',
+                        description: 'Allow either Google SSO or registered email credentials.',
+                      },
+                    ].map((option) => {
+                      const selected = (newVendor.web_auth_mode || 'both') === option.value;
+                      return (
+                        <label
+                          key={option.value}
+                          className={`cursor-pointer rounded-xl border p-3 transition ${selected
+                            ? 'border-indigo-500 bg-indigo-50 ring-2 ring-indigo-100'
+                            : 'border-slate-200 bg-slate-50 hover:border-indigo-300'
+                          }`}
+                        >
+                          <span className="flex items-start gap-3">
+                            <input
+                              type="radio"
+                              name="web-auth-mode"
+                              value={option.value}
+                              checked={selected}
+                              onChange={() => setNewVendor({ ...newVendor, web_auth_mode: option.value })}
+                              className="mt-0.5 h-4 w-4 accent-indigo-600"
+                            />
+                            <span>
+                              <span className="block text-sm font-semibold text-slate-800">{option.title}</span>
+                              <span className="mt-1 block text-xs leading-5 text-slate-500">{option.description}</span>
+                            </span>
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {editingVendor && (
+                    <p className="mt-3 text-[11px] font-medium text-amber-700">
+                      Changing this policy signs out the vendor’s active web sessions so the new rule takes effect immediately.
+                    </p>
+                  )}
+                </fieldset>
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <div className="border p-3 rounded-lg bg-slate-50">
                     <div className="text-xs font-bold text-slate-500 mb-2 uppercase">Admin Login</div>
@@ -4842,13 +4904,19 @@ const SuperAdminDashboard = () => {
                         value={newVendor.admin_username}
                         onChange={e => setNewVendor({ ...newVendor, admin_username: e.target.value })}
                       />
-                      <input
-                        type="password"
-                        placeholder={editingVendor ? "New Password (Optional)" : "Admin Password"}
-                        className="w-full p-2 border rounded text-sm"
-                        value={newVendor.admin_password}
-                        onChange={e => setNewVendor({ ...newVendor, admin_password: e.target.value })}
-                      />
+                      {(newVendor.web_auth_mode || 'both') !== 'sso_only' ? (
+                        <input
+                          type="password"
+                          placeholder={editingVendor ? "New Password (Optional)" : "Admin Password"}
+                          className="w-full p-2 border rounded text-sm"
+                          value={newVendor.admin_password}
+                          onChange={e => setNewVendor({ ...newVendor, admin_password: e.target.value })}
+                        />
+                      ) : (
+                        <p className="rounded-lg border border-indigo-100 bg-white p-2 text-[11px] leading-5 text-slate-500">
+                          No web password will be created. The administrator’s Google email must match this registered email.
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="border p-3 rounded-lg bg-slate-50">
@@ -5019,9 +5087,9 @@ const SuperAdminDashboard = () => {
                           }}
                         />
                       </div>
-                      <div className="flex-1 w-full">
+                      {(newVendor.web_auth_mode || 'both') !== 'sso_only' && <div className="flex-1 w-full">
                         <input
-                          type="text"
+                          type="password"
                           placeholder={editingVendor ? "Update Password (Optional)" : "Password"}
                           className="w-full p-2 border rounded text-sm bg-white"
                           value={owner.password || ''}
@@ -5031,7 +5099,7 @@ const SuperAdminDashboard = () => {
                             setNewVendor({ ...newVendor, owners: updated });
                           }}
                         />
-                      </div>
+                      </div>}
                       <button
                         type="button"
                         onClick={() => {
@@ -5084,6 +5152,7 @@ const SuperAdminDashboard = () => {
                       cooldown: 30,
                       max_faces_per_frame: 5,
                       attendance_action_mode: 'automatic',
+                      web_auth_mode: 'both',
                       kiosk_pin: '8888',
                       owners: []
                     });

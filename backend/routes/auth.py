@@ -11,6 +11,10 @@ from services.login_identity_service import (
     kiosk_vendor_id_for_username,
 )
 from services.login_policy_service import can_use_password_login, uses_passwordless_web_login
+from services.vendor_web_auth_policy_service import (
+    allows_password_auth,
+    get_vendor_web_auth_mode,
+)
 from services.login_email_otp_service import (
     EmailOtpCooldownError,
     EmailOtpError,
@@ -130,6 +134,12 @@ def forgot_password():
                 }), 400
             username = passwordless_account["username"] if hasattr(passwordless_account, "keys") else passwordless_account[0]
             vendor_id = passwordless_account["vendor_id"] if hasattr(passwordless_account, "keys") else passwordless_account[2]
+            web_auth_mode = get_vendor_web_auth_mode(conn, vendor_id)
+            if not allows_password_auth(web_auth_mode):
+                return jsonify({
+                    "error": "This institution requires Google SSO for web sign-in.",
+                    "code": "WEB_PASSWORD_AUTH_DISABLED",
+                }), 403
             try:
                 challenge_id, verification_code = create_email_otp(
                     conn, username, vendor_id, device_id
@@ -207,6 +217,14 @@ def forgot_password():
             return jsonify({"error": "No web-login account is registered with this email"}), 404
 
         username = account["username"] if hasattr(account, "keys") else account[0]
+        account_vendor_id = account["vendor_id"] if hasattr(account, "keys") else account[2]
+        if platform == "web" and account_vendor_id is not None:
+            web_auth_mode = get_vendor_web_auth_mode(conn, account_vendor_id)
+            if not allows_password_auth(web_auth_mode):
+                return jsonify({
+                    "error": "This institution requires Google SSO for web sign-in.",
+                    "code": "WEB_PASSWORD_AUTH_DISABLED",
+                }), 403
         login_email = normalize_login_email(email)
         c.execute(
             f"""SELECT username FROM system_users
@@ -667,6 +685,22 @@ def login():
             "error": "Please sign in using your registered email address"
         }), 400
     username = str(user.get('username') or login_identity)
+
+    if (
+        platform.lower() == "web"
+        and user.get("role") != "super_admin"
+        and user.get("vendor_id") is not None
+    ):
+        policy_conn = get_db_connection()
+        try:
+            web_auth_mode = get_vendor_web_auth_mode(policy_conn, user.get("vendor_id"))
+        finally:
+            policy_conn.close()
+        if not allows_password_auth(web_auth_mode):
+            return jsonify({
+                "error": "This institution requires Google SSO for web sign-in.",
+                "code": "WEB_PASSWORD_AUTH_DISABLED",
+            }), 403
 
     passwordless_web_login = uses_passwordless_web_login(user.get("role"), platform)
     passwordless_authenticated = False

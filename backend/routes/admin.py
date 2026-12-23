@@ -41,7 +41,6 @@ from services.vendor_delete_service import (
 )
 from services.attendance_action_mode_service import record_action_mode_change
 from services.vendor_web_auth_policy_service import (
-    WEB_AUTH_SSO_ONLY,
     allows_password_auth,
     get_vendor_web_auth_mode,
     normalize_web_auth_mode,
@@ -4045,10 +4044,10 @@ def restore_vendor():
         is_pg = getattr(conn, "_is_pg", False)
         
         # 1. Restore Vendor
-        sql_insert_vendor = """INSERT INTO vendors (company_name, contact_person, phone, email, frontend_bundle_id, backend_service_id, registration_config, vertical, attendance_type, retention_days, status, created_at) 
-                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""" if is_pg else \
-                            """INSERT INTO vendors (company_name, contact_person, phone, email, frontend_bundle_id, backend_service_id, registration_config, vertical, attendance_type, retention_days, status, created_at) 
-                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+        sql_insert_vendor = """INSERT INTO vendors (company_name, contact_person, phone, email, frontend_bundle_id, backend_service_id, registration_config, vertical, attendance_type, retention_days, status, created_at, web_auth_mode)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""" if is_pg else \
+                            """INSERT INTO vendors (company_name, contact_person, phone, email, frontend_bundle_id, backend_service_id, registration_config, vertical, attendance_type, retention_days, status, created_at, web_auth_mode)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
         
         c.execute(sql_insert_vendor, (
             vendor_snapshot.get("company_name"),
@@ -4062,7 +4061,8 @@ def restore_vendor():
             vendor_snapshot.get("attendance_type") or "total_time",
             vendor_snapshot.get("retention_days") or 90,
             vendor_snapshot.get("status") or "active",
-            vendor_snapshot.get("created_at") or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            vendor_snapshot.get("created_at") or datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            normalize_web_auth_mode(vendor_snapshot.get("web_auth_mode")),
         ))
         
         new_vendor_id = None
@@ -4716,11 +4716,12 @@ def portable_import_vendor():
             if c.fetchone():
                 return jsonify({"error": f"Vendor with email {v_data.get('email')} already exists"}), 409
                 
-            c.execute("""INSERT INTO vendors (company_name, contact_person, phone, email, status, frontend_bundle_id, backend_service_id, registration_config, retention_days)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            c.execute("""INSERT INTO vendors (company_name, contact_person, phone, email, status, frontend_bundle_id, backend_service_id, registration_config, retention_days, web_auth_mode)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                       (v_data.get("company_name"), v_data.get("contact_person"), v_data.get("phone"), v_data.get("email"), 
                        v_data.get("status", "active"), v_data.get("frontend_bundle_id"), v_data.get("backend_service_id"),
-                       v_data.get("registration_config"), v_data.get("retention_days", 90)))
+                       v_data.get("registration_config"), v_data.get("retention_days", 90),
+                       normalize_web_auth_mode(v_data.get("web_auth_mode"))))
             
             new_vendor_id = None
             try:

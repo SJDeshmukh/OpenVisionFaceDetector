@@ -36,19 +36,12 @@ def get_vendor_web_auth_mode(conn, vendor_id):
     """Read a vendor policy, preserving legacy behavior before the migration runs."""
     if vendor_id is None:
         return WEB_AUTH_BOTH
-    try:
-        if "web_auth_mode" not in get_table_columns(conn, "vendors"):
-            return WEB_AUTH_BOTH
-        cursor = conn.cursor()
-        cursor.execute("SELECT web_auth_mode FROM vendors WHERE id = ?", (vendor_id,))
-        row = cursor.fetchone()
-        if not row:
-            return WEB_AUTH_BOTH
-        value = row["web_auth_mode"] if hasattr(row, "keys") else row[0]
-        return normalize_web_auth_mode(value)
-    except ValueError:
-        # A malformed legacy value must fail safely without locking out the
-        # institution. Super Admin will overwrite it on the next save.
+    if "web_auth_mode" not in get_table_columns(conn, "vendors"):
         return WEB_AUTH_BOTH
-    except Exception:
+    cursor = conn.cursor()
+    cursor.execute("SELECT web_auth_mode FROM vendors WHERE id = ?", (vendor_id,))
+    row = cursor.fetchone()
+    if not row:
         return WEB_AUTH_BOTH
+    value = row["web_auth_mode"] if hasattr(row, "keys") else row[0]
+    return normalize_web_auth_mode(value)

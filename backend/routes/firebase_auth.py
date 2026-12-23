@@ -32,6 +32,10 @@ from services.login_identity_service import (
 from services.staff_navigation_service import load_staff_nav_items_for_features
 from services.display_id_service import acquire_vendor_mutation_locks
 from services.subscription_capacity_service import SubscriptionCapacityError, assert_capacity
+from services.vendor_web_auth_policy_service import (
+    allows_google_sso,
+    get_vendor_web_auth_mode,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -330,6 +334,14 @@ def google_login():
         if not vendor_id:
             conn.rollback()
             return jsonify({"error": "This account has no institution assigned"}), 403
+
+        web_auth_mode = get_vendor_web_auth_mode(conn, vendor_id)
+        if not allows_google_sso(web_auth_mode):
+            conn.rollback()
+            return jsonify({
+                "error": "Google SSO is disabled for this institution.",
+                "code": "GOOGLE_SSO_DISABLED",
+            }), 403
 
         allowed, reason = check_vendor_status(vendor_id)
         if not allowed:
