@@ -5,6 +5,7 @@ import base64
 import time
 import sqlite3
 import json
+import hashlib
 from threading import Lock
 import os
 
@@ -223,6 +224,7 @@ def _ensure_vendor_emb_cache(
     branch: str | None = None,
     person_type: str | None = None,
     class_id: str | None = None,
+    person_ids: list[int] | tuple[int, ...] | set[int] | None = None,
     force_refresh: bool = False,
 ):
     conn = None
@@ -232,7 +234,20 @@ def _ensure_vendor_emb_cache(
         br = str(branch or "")
         requested_type_key = str(person_type or "").strip().lower()
         class_id_key = str(class_id or "").strip()
-        key = f"{vendor_id}_{requested_type_key}_{class_id_key}_{class_y}_{div}_{br}"
+        allowed_person_ids = None
+        person_scope_key = ""
+        if person_ids is not None:
+            allowed_person_ids = set()
+            for value in person_ids:
+                try:
+                    normalized_person_id = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if normalized_person_id > 0:
+                    allowed_person_ids.add(normalized_person_id)
+            digest_source = ",".join(str(value) for value in sorted(allowed_person_ids))
+            person_scope_key = hashlib.sha256(digest_source.encode("utf-8")).hexdigest()[:16]
+        key = f"{vendor_id}_{requested_type_key}_{class_id_key}_{class_y}_{div}_{br}_{person_scope_key}"
 
         conn = get_db_connection()
         set_row_factory(conn)
@@ -261,6 +276,8 @@ def _ensure_vendor_emb_cache(
             custom = parse_custom_data(metadata.get("custom_data"))
             resolved_type = person_type_for(custom, metadata.get("system_role"), vertical)
             if wanted_type and resolved_type != wanted_type:
+                continue
+            if allowed_person_ids is not None and int(metadata["id"]) not in allowed_person_ids:
                 continue
             if any((class_id, class_year, division, branch)) and not class_scope_matches(
                 custom, class_id=class_id, class_year=class_year,
@@ -750,6 +767,7 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
         division = params.get('division')
         branch = params.get('branch')
         class_id = params.get('class_id')
+        candidate_person_ids = params.get('candidate_person_ids')
         person_type = params.get('person_type')
         vcache = _ensure_vendor_emb_cache(
             vendor_id,
@@ -758,6 +776,7 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
             branch=branch,
             class_id=class_id,
             person_type=person_type,
+            person_ids=candidate_person_ids,
         )
 
         ih, iw = bgr.shape[:2]

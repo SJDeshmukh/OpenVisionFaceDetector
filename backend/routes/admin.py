@@ -2942,6 +2942,7 @@ def _legacy_delete_vendor(vendor_id):
             "advance_revisions", "advances", "leave_requests", "person_embeddings",
             "report_delivery_jobs", "automated_report_deliveries", "automated_report_schedules",
             "xchat_messages", "xchat_token_usage", "xchat_conversations", "class_thresholds",
+            "academic_exam_attendance", "academic_exam_candidates", "academic_exam_session_classes", "academic_exam_sessions",
             "academic_calendar_events", "academic_institution_holidays", "academic_timetable_entries", "academic_timetable_settings", "academic_faculty_scope_assignments", "faculty_academic_assignments",
             "academic_event_types", "academic_subjects",
             "academic_branch_admin_scopes", "academic_admin_scopes",

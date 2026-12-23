@@ -132,6 +132,7 @@ class ManualCheckoutUpdateSchema(BaseModel):
 
 class ClassBatchStartSchema(BaseModel):
     class_id: Optional[int] = None
+    exam_session_id: Optional[int] = None
     class_year: Optional[str] = ""
     division: Optional[str] = ""
     branch: Optional[str] = ""

@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Users, ClipboardList, Video, FileText, Settings,
   Shield, Bell, LogOut, CalendarClock, DollarSign, Activity,
-  Menu, X, FileCheck, Zap, ChevronRight, Building2, GraduationCap, UserCog, BookOpen, MessageCircle, Beaker
+  Menu, X, FileCheck, Zap, ChevronRight, Building2, GraduationCap, UserCog, BookOpen, MessageCircle, Beaker, DoorOpen
 } from 'lucide-react';
 import { Image as ImageIcon } from 'lucide-react';
 import BrandLogo from './BrandLogo';
@@ -63,6 +63,7 @@ const facultyNavItems = [
   { name: 'My Students',      path: '/faculty-students',      icon: GraduationCap },
   { name: 'Attendance',       path: '/academic-attendance',   icon: ClipboardList },
   { name: 'Academic Reports', path: '/academic-reports',      icon: FileText },
+  { name: 'Examinations',    path: '/exam-rooms',            icon: DoorOpen },
   { name: 'Bulk Attendance',  path: '/bulk-image-attendance',icon: ClipboardList },
 ];
 
@@ -76,6 +77,7 @@ const branchAdminNavItems = [
   { name: 'Year Assignments', path: '/branch-assignments', icon: UserCog },
   { name: 'Year Timetables', path: '/branch-timetable', icon: CalendarClock },
   { name: 'Year Calendars', path: '/branch-calendar', icon: CalendarClock },
+  { name: 'Exam Rooms', path: '/exam-rooms', icon: DoorOpen },
   { name: 'Attendance', path: '/academic-attendance', icon: ClipboardList },
   { name: 'Academic Reports', path: '/academic-reports', icon: FileText },
   { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
@@ -90,6 +92,7 @@ const yearAdminNavItems = [
   { name: 'Faculty Assignments', path: '/branch-assignments', icon: UserCog },
   { name: 'Timetable', path: '/branch-timetable', icon: CalendarClock },
   { name: 'Academic Calendar', path: '/branch-calendar', icon: CalendarClock },
+  { name: 'Exam Rooms', path: '/exam-rooms', icon: DoorOpen },
   { name: 'Attendance', path: '/academic-attendance', icon: ClipboardList },
   { name: 'Academic Reports', path: '/academic-reports', icon: FileText },
   { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
@@ -288,6 +291,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
         { name: 'College Holidays', path: '/institution-holidays', icon: CalendarClock },
         { name: 'Academic Attendance', path: '/academic-attendance', icon: ClipboardList },
         { name: 'Academic Reports', path: '/academic-reports', icon: FileText },
+        { name: 'Exam Rooms', path: '/exam-rooms', icon: DoorOpen },
         { name: 'Students', path: '/students', icon: GraduationCap },
         { name: 'Parent WhatsApp', path: '/parent-whatsapp-notifications', icon: MessageCircle },
         { name: 'Activity Log', path: '/audit-logs', icon: Shield },

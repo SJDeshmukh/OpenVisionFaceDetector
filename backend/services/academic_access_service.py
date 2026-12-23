@@ -481,7 +481,7 @@ def delete_planned_academic_session(conn, vendor_id, session_id):
             "SESSION_HISTORY_LOCKED", 409,
         )
 
-    operational_checks = (
+    operational_checks = [
         (
             """SELECT COUNT(*) FROM student_enrollments
                WHERE vendor_id = ? AND academic_session_id = ?""",
@@ -505,7 +505,22 @@ def delete_planned_academic_session(conn, vendor_id, session_id):
             "attendance records",
             (vendor_id, session_id),
         ),
-    )
+    ]
+    if getattr(conn, "_is_pg", False):
+        cursor.execute("SELECT to_regclass('academic_exam_sessions')")
+        exam_table_exists = bool((cursor.fetchone() or [None])[0])
+    else:
+        cursor.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'academic_exam_sessions'"
+        )
+        exam_table_exists = bool(cursor.fetchone())
+    if exam_table_exists:
+        operational_checks.append((
+            """SELECT COUNT(*) FROM academic_exam_sessions
+               WHERE vendor_id = ? AND academic_session_id = ?""",
+            "examination rooms",
+            (vendor_id, session_id),
+        ))
     for query, label, params in operational_checks:
         cursor.execute(query, params)
         if int(cursor.fetchone()[0] or 0):

@@ -70,6 +70,15 @@ from services.practical_group_service import (
     save_practical,
     save_practical_group,
 )
+from services.exam_session_service import (
+    EXAM_MANAGER_ROLES,
+    delete_exam_session,
+    list_exam_sessions,
+    preview_exam_candidates,
+    save_exam_attendance,
+    save_exam_session,
+    update_exam_status,
+)
 from utils import log_audit, require_feature
 from services.display_id_service import acquire_vendor_mutation_locks
 from services.subscription_capacity_service import SubscriptionCapacityError, assert_capacity
@@ -117,6 +126,150 @@ def _year_admin_error():
     if not getattr(g, "vendor_id", None):
         return jsonify({"error": "Vendor context is required", "code": "MISSING_VENDOR"}), 400
     return None
+
+
+@academic_bp.route("/academic/exam-sessions", methods=["GET", "POST"])
+@require_auth()
+@require_feature("academic_management", "classes", "bulk_image_attendance")
+def academic_exam_sessions():
+    role = str(g.user_role or "").lower()
+    if role not in EXAM_MANAGER_ROLES | {"faculty"}:
+        return jsonify({"error": "Examination-room access is unavailable for this role", "code": "FORBIDDEN"}), 403
+    if request.method == "POST" and role not in EXAM_MANAGER_ROLES:
+        return jsonify({"error": "Exam-room configuration permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        if request.method == "GET":
+            sessions = list_exam_sessions(conn, g.vendor_id, g.username, role)
+            return jsonify({"success": True, "exam_sessions": sessions})
+        exam_id = save_exam_session(
+            conn, g.vendor_id, g.username, role, request.get_json(silent=True) or {},
+        )
+        conn.commit()
+        log_audit(
+            "academic_exam_room_saved", {"exam_session_id": exam_id},
+            target_vendor_id=g.vendor_id,
+        )
+        return jsonify({"success": True, "id": exam_id}), 201
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/exam-sessions/preview", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes", "bulk_image_attendance")
+def academic_exam_session_preview():
+    role = str(g.user_role or "").lower()
+    if role not in EXAM_MANAGER_ROLES:
+        return jsonify({"error": "Exam-room configuration permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        result = preview_exam_candidates(
+            conn, g.vendor_id, g.username, role, request.get_json(silent=True) or {},
+        )
+        return jsonify({"success": True, **result})
+    except Exception as exc:
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/exam-sessions/<int:exam_session_id>", methods=["GET", "DELETE"])
+@require_auth()
+@require_feature("academic_management", "classes", "bulk_image_attendance")
+def academic_exam_session_detail(exam_session_id):
+    role = str(g.user_role or "").lower()
+    if role not in EXAM_MANAGER_ROLES | {"faculty"}:
+        return jsonify({"error": "Examination-room access is unavailable for this role", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        if request.method == "GET":
+            rows = list_exam_sessions(
+                conn, g.vendor_id, g.username, role, exam_session_id=exam_session_id,
+            )
+            if not rows:
+                return jsonify({"error": "Examination room not found", "code": "NOT_FOUND"}), 404
+            return jsonify({"success": True, "exam_session": rows[0]})
+        if role not in EXAM_MANAGER_ROLES:
+            return jsonify({"error": "Exam-room configuration permission required", "code": "FORBIDDEN"}), 403
+        delete_exam_session(conn, g.vendor_id, g.username, role, exam_session_id)
+        conn.commit()
+        log_audit(
+            "academic_exam_room_deleted", {"exam_session_id": exam_session_id},
+            target_vendor_id=g.vendor_id,
+        )
+        return jsonify({"success": True})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/exam-sessions/<int:exam_session_id>/status", methods=["PUT", "PATCH"])
+@require_auth()
+@require_feature("academic_management", "classes", "bulk_image_attendance")
+def academic_exam_session_status(exam_session_id):
+    role = str(g.user_role or "").lower()
+    if role not in EXAM_MANAGER_ROLES | {"faculty"}:
+        return jsonify({"error": "Examination-room access is unavailable for this role", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        status = update_exam_status(
+            conn, g.vendor_id, g.username, role, exam_session_id,
+            (request.get_json(silent=True) or {}).get("status"),
+        )
+        conn.commit()
+        log_audit(
+            "academic_exam_room_status_changed",
+            {"exam_session_id": exam_session_id, "status": status},
+            target_vendor_id=g.vendor_id,
+        )
+        return jsonify({"success": True, "status": status})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/exam-sessions/<int:exam_session_id>/attendance", methods=["POST"])
+@require_auth()
+@require_feature("bulk_image_attendance", "academic_management", "classes")
+def academic_exam_session_attendance(exam_session_id):
+    data = request.get_json(silent=True) or {}
+    entries = data.get("entries")
+    if entries is None:
+        entries = [{
+            "person_id": data.get("person_id"),
+            "status": data.get("status", "present"),
+            "image": data.get("image", ""),
+        }]
+    if not isinstance(entries, list) or not entries:
+        return jsonify({"error": "At least one attendance entry is required"}), 400
+    if len(entries) > 1000:
+        return jsonify({"error": "A maximum of 1000 attendance entries can be submitted at once"}), 413
+    conn = get_db_connection()
+    try:
+        marked = save_exam_attendance(
+            conn, g.vendor_id, g.username, str(g.user_role or "").lower(),
+            exam_session_id, entries,
+        )
+        conn.commit()
+        log_audit(
+            "academic_exam_attendance_marked",
+            {"exam_session_id": exam_session_id, "marked": marked},
+            target_vendor_id=g.vendor_id,
+        )
+        return jsonify({"success": True, "marked": marked})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
 
 
 @academic_bp.route("/academic/practicals", methods=["GET", "POST"])

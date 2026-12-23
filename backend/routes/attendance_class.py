@@ -33,6 +33,11 @@ from utils import require_feature
 from services.person_scope_service import class_scope_matches, person_type_for, vendor_vertical
 from services.subscription_capacity_service import SubscriptionCapacityError, assert_face_profile_capacity
 from services.display_id_service import acquire_vendor_mutation_locks
+from services.exam_session_service import (
+    can_access_exam_session,
+    exam_candidate_allowed,
+    exam_candidate_ids,
+)
 from middleware.validation import validate_request
 from schemas import (
     ClassBatchStartSchema, ClassBatchAddSchema, 
@@ -45,7 +50,9 @@ logger = logging.getLogger(__name__)
 MAX_CLASS_BATCH_IMAGE_BYTES = 20 * 1024 * 1024
 
 
-def _class_batch_scope_allowed(conn, class_year, division, branch, *, class_id=None, write=False):
+def _class_batch_scope_allowed(
+    conn, class_year, division, branch, *, class_id=None, exam_session_id=None, write=False,
+):
     """Authorize every batch operation from server-owned academic scope."""
     role = str(g.user_role or "").lower()
     allowed_roles = set(INSTITUTION_ADMIN_ROLES) | {"year_admin", "faculty"}
@@ -53,6 +60,14 @@ def _class_batch_scope_allowed(conn, class_year, division, branch, *, class_id=N
         allowed_roles.add("branch_admin")
     if role not in allowed_roles:
         return False
+    if exam_session_id not in (None, ""):
+        try:
+            normalized_exam_id = int(exam_session_id)
+        except (TypeError, ValueError):
+            return False
+        return can_access_exam_session(
+            conn, g.vendor_id, g.username, role, normalized_exam_id, write=write,
+        )
     cursor = conn.cursor()
     resolved_class_id = None
     if class_id not in (None, ""):
@@ -100,10 +115,31 @@ def _class_batch_scope_allowed(conn, class_year, division, branch, *, class_id=N
 @validate_request(ClassBatchStartSchema)
 def class_batch_start(valid_data: ClassBatchStartSchema):
     vendor_id = g.vendor_id
+    if valid_data.exam_session_id is not None and valid_data.class_id is not None:
+        return jsonify({"error": "Select either a class or an examination room, not both"}), 400
     bid = str(uuid.uuid4())[:12]
     conn = get_db_connection()
     _ensure_class_batch_tables(conn)
     c = conn.cursor()
+    if valid_data.exam_session_id is not None:
+        exam_session_id = int(valid_data.exam_session_id)
+        if not _class_batch_scope_allowed(
+            conn, "", "", "", exam_session_id=exam_session_id, write=True,
+        ):
+            conn.close()
+            return jsonify({"error": "This examination room is not assigned to you"}), 403
+        candidates = exam_candidate_ids(conn, vendor_id, exam_session_id)
+        if not candidates:
+            conn.close()
+            return jsonify({"error": "This examination room has no approved candidates"}), 409
+        c.execute(
+            """INSERT INTO class_batches
+               (id, vendor_id, class_id, exam_session_id, class_year, division, branch, status)
+               VALUES (?, ?, NULL, ?, '', '', '', 'active')""",
+            (bid, vendor_id, exam_session_id),
+        )
+        conn.commit(); conn.close()
+        return jsonify({"batch_id": bid, "exam_session_id": exam_session_id})
     if valid_data.class_id is not None:
         c.execute(
             """SELECT id, class_year, division, branch FROM classes
@@ -131,8 +167,8 @@ def class_batch_start(valid_data: ClassBatchStartSchema):
         return jsonify({"error": "This class is not assigned to you"}), 403
     c.execute(
         """INSERT INTO class_batches
-           (id, vendor_id, class_id, class_year, division, branch, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+           (id, vendor_id, class_id, exam_session_id, class_year, division, branch, status)
+           VALUES (?, ?, ?, NULL, ?, ?, ?, ?)""",
         (bid, vendor_id, class_id, class_year or '', division or '', branch or '', 'active'),
     )
     conn.commit(); conn.close()
@@ -157,30 +193,34 @@ def class_batch_add(valid_data: ClassBatchAddSchema):
     _ensure_class_batch_tables(conn)
     c = conn.cursor()
     c.execute(
-        "SELECT class_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
+        "SELECT class_id, exam_session_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
     )
     batch_row = c.fetchone()
     if not batch_row:
         conn.close(); return jsonify({"error": "batch not found"}), 404
-    stored_scope = tuple(str(value or '').strip().lower() for value in batch_row[1:4])
+    exam_session_id = batch_row[1]
+    stored_scope = tuple(str(value or '').strip().lower() for value in batch_row[2:5])
     requested_scope = tuple(str(value or '').strip().lower() for value in (
         valid_data.class_year, valid_data.division, valid_data.branch,
     ))
-    if stored_scope != requested_scope:
+    if not exam_session_id and stored_scope != requested_scope:
         conn.close()
         return jsonify({"error": "Selected class changed. End the current scan session before uploading another class."}), 409
     if not _class_batch_scope_allowed(
-        conn, batch_row[1], batch_row[2], batch_row[3], class_id=batch_row[0], write=True,
+        conn, batch_row[2], batch_row[3], batch_row[4], class_id=batch_row[0],
+        exam_session_id=exam_session_id, write=True,
     ):
         conn.close()
         return jsonify({"error": "This class is not assigned to you"}), 403
     params.update({
         "class_id": batch_row[0],
-        "class_year": batch_row[1] or '',
-        "division": batch_row[2] or '',
-        "branch": batch_row[3] or '',
+        "class_year": batch_row[2] or '',
+        "division": batch_row[3] or '',
+        "branch": batch_row[4] or '',
     })
+    if exam_session_id:
+        params["candidate_person_ids"] = exam_candidate_ids(conn, vendor_id, int(exam_session_id))
     files = request.files.getlist('images')
     if not files and 'image' in request.files: files = [request.files['image']]
     if not files: conn.close(); return jsonify({"error": "no images"}), 400
@@ -266,20 +306,23 @@ def class_batch_add_inferred():
     _ensure_class_batch_tables(conn)
     c = conn.cursor()
     c.execute(
-        "SELECT id, class_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
+        "SELECT id, class_id, exam_session_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
     )
     batch_row = c.fetchone()
     if not batch_row: conn.close(); return jsonify({"error": "batch not found"}), 404
-    class_id, class_year, division, branch = batch_row[1], batch_row[2], batch_row[3], batch_row[4]
+    class_id, exam_session_id = batch_row[1], batch_row[2]
+    class_year, division, branch = batch_row[3], batch_row[4], batch_row[5]
     if not _class_batch_scope_allowed(
-        conn, class_year, division, branch, class_id=class_id, write=True,
+        conn, class_year, division, branch, class_id=class_id,
+        exam_session_id=exam_session_id, write=True,
     ):
         conn.close()
         return jsonify({"error": "This class is not assigned to you"}), 403
     vcache = _ensure_vendor_emb_cache(
         vendor_id, class_year=class_year, division=division,
         branch=branch, class_id=class_id, person_type="student",
+        person_ids=(exam_candidate_ids(conn, vendor_id, int(exam_session_id)) if exam_session_id else None),
     )
     created_ids = []
     for item in items_data:
@@ -344,7 +387,7 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
     c = conn.cursor()
     acquire_vendor_mutation_locks(conn, [vendor_id])
     c.execute(
-        "SELECT class_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
+        "SELECT class_id, exam_session_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
     )
     batch_row = c.fetchone()
@@ -354,16 +397,18 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
     # The persisted batch is authoritative; browser-supplied scope must never
     # be able to broaden the gallery or relabel somebody across classes.
     class_id = batch_row['class_id'] if isinstance(batch_row, sqlite3.Row) else batch_row[0]
-    class_year = batch_row['class_year'] if isinstance(batch_row, sqlite3.Row) else batch_row[1]
-    division = batch_row['division'] if isinstance(batch_row, sqlite3.Row) else batch_row[2]
-    branch = batch_row['branch'] if isinstance(batch_row, sqlite3.Row) else batch_row[3]
+    exam_session_id = batch_row['exam_session_id'] if isinstance(batch_row, sqlite3.Row) else batch_row[1]
+    class_year = batch_row['class_year'] if isinstance(batch_row, sqlite3.Row) else batch_row[2]
+    division = batch_row['division'] if isinstance(batch_row, sqlite3.Row) else batch_row[3]
+    branch = batch_row['branch'] if isinstance(batch_row, sqlite3.Row) else batch_row[4]
     if not _class_batch_scope_allowed(
-        conn, class_year, division, branch, class_id=class_id, write=True,
+        conn, class_year, division, branch, class_id=class_id,
+        exam_session_id=exam_session_id, write=True,
     ):
         conn.close()
         return jsonify({"error": "This class is not assigned to you"}), 403
     vertical = vendor_vertical(c, vendor_id)
-    if threshold is not None:
+    if threshold is not None and not exam_session_id:
         try:
             c.execute("INSERT INTO class_thresholds (vendor_id, class_year, division, branch, threshold) VALUES (?, ?, ?, ?, ?) ON CONFLICT(vendor_id, class_year, division, branch) DO UPDATE SET threshold=excluded.threshold, updated_at=CURRENT_TIMESTAMP", (vendor_id, str(class_year), str(division), str(branch), float(threshold)))
             conn.commit()
@@ -394,11 +439,15 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 raise ValueError('Detected face was not found in this batch item')
             uri = (face['thumbs'].get('face') if isinstance(face.get('thumbs'), dict) else None) or face.get('thumb')
             pid_key = int(person_id)
-            if g.user_role == 'faculty' and not faculty_can_access_student(
+            if exam_session_id and not exam_candidate_allowed(
+                conn, vendor_id, int(exam_session_id), pid_key,
+            ):
+                raise ValueError('Assigned student is not in this examination room')
+            if not exam_session_id and g.user_role == 'faculty' and not faculty_can_access_student(
                 conn, vendor_id, g.username, pid_key,
             ):
                 raise ValueError('Assigned student is not in your academic scope')
-            if g.user_role == 'year_admin' and not branch_admin_can_access_student(
+            if not exam_session_id and g.user_role == 'year_admin' and not branch_admin_can_access_student(
                 conn, vendor_id, g.username, pid_key, g.user_role,
             ):
                 raise ValueError('Assigned student is not in your academic year')
@@ -415,16 +464,33 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 else:
                     custom = rname['custom_data'] if isinstance(rname, sqlite3.Row) else rname[1]
                     role = rname['system_role'] if isinstance(rname, sqlite3.Row) else rname[2]
-                    if person_type_for(custom, role, vertical) != 'student' or not class_scope_matches(
+                    in_requested_scope = bool(exam_session_id) or class_scope_matches(
                         custom, class_id=class_id, class_year=class_year,
                         division=division, branch=branch,
-                    ):
+                    )
+                    is_student = bool(exam_session_id) or person_type_for(custom, role, vertical) == 'student'
+                    if not is_student or not in_requested_scope:
                         person_name_cache[pid_key] = ''
                     else:
                         person_name_cache[pid_key] = rname['name'] if isinstance(rname, sqlite3.Row) else rname[0]
             assigned_name = person_name_cache.get(pid_key, '')
             if not assigned_name:
-                raise ValueError('Assigned student is not in this class')
+                raise ValueError('Assigned student is not in this attendance roster')
+            embedding_class_year, embedding_division, embedding_branch = class_year, division, branch
+            if exam_session_id:
+                c.execute(
+                    """SELECT cl.class_year, ec.division, cl.branch
+                       FROM academic_exam_candidates ec
+                       LEFT JOIN classes cl ON cl.id = ec.class_id AND cl.vendor_id = ec.vendor_id
+                       WHERE ec.vendor_id = ? AND ec.exam_session_id = ?
+                         AND ec.person_id = ? AND ec.is_active = 1 LIMIT 1""",
+                    (vendor_id, int(exam_session_id), pid_key),
+                )
+                candidate_scope = c.fetchone()
+                if candidate_scope:
+                    embedding_class_year = candidate_scope[0] or ''
+                    embedding_division = candidate_scope[1] or ''
+                    embedding_branch = candidate_scope[2] or ''
             
             suggestions = face.get('suggestions') or []
             suggested_pid = suggestions[0].get('person_id') if suggestions else None
@@ -619,7 +685,8 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                         source, status, confirmed_by, confirmed_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'trusted', ?, CURRENT_TIMESTAMP)""",
                     (
-                        vendor_id, int(person_id), str(class_year), str(division), str(branch),
+                        vendor_id, int(person_id), str(embedding_class_year),
+                        str(embedding_division), str(embedding_branch),
                         vec_blob, dim, struct_blob, lmks_json, EMBEDDING_MODEL_VERSION,
                         sharpness, observation_source,
                         str(getattr(g, 'username', '') or ''),
@@ -722,12 +789,14 @@ def class_batch_status(valid_data: ClassBatchStatusSchema):
     _ensure_class_batch_tables(conn)
     c = conn.cursor()
     c.execute(
-        "SELECT id, class_id, class_year, division, branch, status FROM class_batches WHERE id = ? AND vendor_id = ?",
+        "SELECT id, class_id, exam_session_id, class_year, division, branch, status FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
     )
     b = c.fetchone()
     if not b: conn.close(); return jsonify({"error": "batch not found"}), 404
-    if not _class_batch_scope_allowed(conn, b[2], b[3], b[4], class_id=b[1]):
+    if not _class_batch_scope_allowed(
+        conn, b[3], b[4], b[5], class_id=b[1], exam_session_id=b[2],
+    ):
         conn.close(); return jsonify({"error": "batch not found"}), 404
     
     if exclude_images:
@@ -741,7 +810,7 @@ def class_batch_status(valid_data: ClassBatchStatusSchema):
         conn.close()
         items = [{"id": r[0], "seq": r[1], "image": r[2], "annotated": r[3], "faces": json.loads(r[4] or "[]"), "status": r[5]} for r in rows]
         
-    return jsonify({"batch": {"id": b[0], "class_id": b[1], "class_year": b[2], "division": b[3], "branch": b[4], "status": b[5]}, "items": items})
+    return jsonify({"batch": {"id": b[0], "class_id": b[1], "exam_session_id": b[2], "class_year": b[3], "division": b[4], "branch": b[5], "status": b[6]}, "items": items})
 
 @attendance_class_bp.route("/class-batch/item-image/<item_id>", methods=["GET"])
 @require_feature("bulk_image_attendance")
@@ -760,14 +829,17 @@ def class_batch_item_image(item_id):
     
     # Verify that the item belongs to a batch owned by this vendor
     c.execute("""
-        SELECT i.image_b64, i.annotated_b64, b.class_id, b.class_year, b.division, b.branch
+        SELECT i.image_b64, i.annotated_b64, b.class_id, b.exam_session_id,
+               b.class_year, b.division, b.branch
         FROM class_batch_items i
         JOIN class_batches b ON i.batch_id = b.id
         WHERE i.id = ? AND b.vendor_id = ?
     """, (item_id, vendor_id))
     
     row = c.fetchone()
-    if row and not _class_batch_scope_allowed(conn, row[3], row[4], row[5], class_id=row[2]):
+    if row and not _class_batch_scope_allowed(
+        conn, row[4], row[5], row[6], class_id=row[2], exam_session_id=row[3],
+    ):
         row = None
     conn.close()
     
@@ -802,12 +874,13 @@ def class_batch_clear():
     if not bid: return jsonify({"error": "batch_id required"}), 400
     conn = get_db_connection(); _ensure_class_batch_tables(conn); c = conn.cursor()
     c.execute(
-        "SELECT class_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
+        "SELECT class_id, exam_session_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
     )
     batch = c.fetchone()
     if not batch or not _class_batch_scope_allowed(
-        conn, batch[1], batch[2], batch[3], class_id=batch[0], write=True,
+        conn, batch[2], batch[3], batch[4], class_id=batch[0],
+        exam_session_id=batch[1], write=True,
     ):
         conn.close(); return jsonify({"error": "batch not found"}), 404
     c.execute("DELETE FROM class_batch_items WHERE batch_id = ?", (bid,))
@@ -825,17 +898,22 @@ def class_batch_refresh():
     if not bid: return jsonify({"error": "batch_id required"}), 400
     conn = get_db_connection(); _ensure_class_batch_tables(conn); c = conn.cursor()
     c.execute(
-        "SELECT id, vendor_id, class_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
+        "SELECT id, vendor_id, class_id, exam_session_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
     )
     row = c.fetchone()
     if not row: conn.close(); return jsonify({"error": "batch not found"}), 404
-    if not _class_batch_scope_allowed(conn, row[3], row[4], row[5], class_id=row[2], write=True):
+    if not _class_batch_scope_allowed(
+        conn, row[4], row[5], row[6], class_id=row[2],
+        exam_session_id=row[3], write=True,
+    ):
         conn.close(); return jsonify({"error": "batch not found"}), 404
     params = {
-        "class_id": row[2], "class_year": str(row[3] or ""), "division": str(row[4] or ""),
-        "branch": str(row[5] or ""), "person_type": "student",
+        "class_id": row[2], "class_year": str(row[4] or ""), "division": str(row[5] or ""),
+        "branch": str(row[6] or ""), "person_type": "student",
     }
+    if row[3]:
+        params["candidate_person_ids"] = exam_candidate_ids(conn, vendor_id, int(row[3]))
     try:
         if 'fast' in data: params["fast"] = bool(data.get('fast'))
         if 'det_max_side' in data and data.get('det_max_side') is not None: params["det_max_side"] = int(data.get('det_max_side'))

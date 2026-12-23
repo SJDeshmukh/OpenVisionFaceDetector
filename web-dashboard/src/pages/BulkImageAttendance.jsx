@@ -1,6 +1,7 @@
 import SearchableSelect from "../components/SearchableSelect";
 import { AUTO_MAP_MIN_SIMILARITY, strongestUniqueAutoSuggestions } from '../utils/faceAutoMapping';
 import { useEffect, useMemo, useState, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import Webcam from 'react-webcam';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
@@ -11,6 +12,11 @@ import { confirmDialog } from '../lib/dialogService';
 
 const BulkImageAttendance = () => {
   const { user } = useAuth();
+  const [searchParams] = useSearchParams();
+  const requestedExamId = searchParams.get('exam_session_id') || '';
+  const [attendanceMode, setAttendanceMode] = useState(requestedExamId ? 'exam' : 'lecture');
+  const [examSessions, setExamSessions] = useState([]);
+  const [selectedExamId, setSelectedExamId] = useState(requestedExamId);
   const [faces, setFaces] = useState([]);
   const [people, setPeople] = useState([]);
   const [assign, setAssign] = useState({});
@@ -46,7 +52,10 @@ const BulkImageAttendance = () => {
   });
   const [lectureRoster, setLectureRoster] = useState([]); // [{person_id, status, name}]
   const [rosterMarking, setRosterMarking] = useState({});
-  const batchLsKey = user?.id ? `class_batch_id_${user.id}` : null;
+  const principalKey = user?.id || user?.username || user?.email || '';
+  const batchLsKey = principalKey
+    ? `class_batch_id_${principalKey}_${attendanceMode}_${attendanceMode === 'exam' ? selectedExamId || 'unselected' : selectedClass.id || 'unselected'}`
+    : null;
   const [batchId, setBatchId] = useState('');
   const [batchItems, setBatchItems] = useState([]);
   const [showWebcam, setShowWebcam] = useState(false);
@@ -85,6 +94,10 @@ const BulkImageAttendance = () => {
     () => todaySchedule.find(item => `${item.source}:${item.id}` === selectedScheduleKey),
     [todaySchedule, selectedScheduleKey],
   );
+  const selectedExam = useMemo(
+    () => examSessions.find(item => String(item.id) === String(selectedExamId)),
+    [examSessions, selectedExamId],
+  );
   const attendanceSchedule = useMemo(
     () => todaySchedule.filter(item => item.attendance_mode !== 'DISABLED' && item.subject_name),
     [todaySchedule],
@@ -112,7 +125,7 @@ const BulkImageAttendance = () => {
   useEffect(() => {
     if (batchLsKey) {
       const stored = localStorage.getItem(batchLsKey);
-      if (stored) setBatchId(stored);
+      setBatchId(stored || '');
     }
   }, [batchLsKey]);
 
@@ -146,15 +159,17 @@ const BulkImageAttendance = () => {
     });
   };
 
-  const scopeSelected = Boolean(
-    (selectedClass.class_year && selectedClass.class_year.trim()) ||
-    (selectedClass.division && selectedClass.division.trim()) ||
-    (selectedClass.branch && selectedClass.branch.trim())
-  );
+  const scopeSelected = attendanceMode === 'exam'
+    ? Boolean(selectedExamId)
+    : Boolean(
+      (selectedClass.class_year && selectedClass.class_year.trim()) ||
+      (selectedClass.division && selectedClass.division.trim()) ||
+      (selectedClass.branch && selectedClass.branch.trim())
+    );
 
   const captureAndUpload = async () => {
     if (!scopeSelected) {
-      alert('Select class scope first');
+      alert(attendanceMode === 'exam' ? 'Select an examination room first' : 'Select class scope first');
       return;
     }
     const video = webcamRef.current?.video;
@@ -205,6 +220,48 @@ const BulkImageAttendance = () => {
   };
 
   useEffect(() => {
+    axios.get(`${API_URL}/academic/exam-sessions`)
+      .then(response => {
+        const rows = response.data?.exam_sessions || [];
+        setExamSessions(rows);
+        if (requestedExamId && rows.some(item => String(item.id) === String(requestedExamId))) {
+          setAttendanceMode('exam');
+          setSelectedExamId(String(requestedExamId));
+        }
+      })
+      .catch(() => setExamSessions([]));
+  }, [user?.id, requestedExamId]);
+
+  useEffect(() => {
+    if (attendanceMode !== 'exam' || !selectedExamId) return;
+    axios.get(`${API_URL}/academic/exam-sessions/${selectedExamId}`)
+      .then(response => {
+        const exam = response.data?.exam_session;
+        const roster = exam?.candidates || [];
+        setLectureRoster(roster.map(item => ({
+          person_id: item.person_id,
+          status: item.status || 'absent',
+          marked_at: item.marked_at,
+          name: item.name,
+          display_id: item.display_id,
+        })));
+        setPeople(roster.map(item => ({
+          id: item.person_id,
+          name: item.name,
+          display_id: item.display_id,
+        })));
+        setSelectedSubject(exam?.paper_name || '');
+        setSessionError('');
+      })
+      .catch(error => {
+        setLectureRoster([]);
+        setPeople([]);
+        setSessionError(error.response?.data?.error || 'Could not load the examination-room roster.');
+      });
+  }, [attendanceMode, selectedExamId]);
+
+  useEffect(() => {
+    if (attendanceMode === 'exam') return;
     const fetchPeople = async () => {
       try {
         const res = await axios.get(`${API_URL}/persons`, {
@@ -257,7 +314,7 @@ const BulkImageAttendance = () => {
       } catch (_) { }
     })();
     // Load threshold for selected class if any
-  }, [user, selectedClass.id, selectedClass.class_year, selectedClass.division, selectedClass.branch, selectedClassRecord?.id]);
+  }, [attendanceMode, user, selectedClass.id, selectedClass.class_year, selectedClass.division, selectedClass.branch, selectedClassRecord?.id]);
 
   useEffect(() => {
     if (!selectedClassRecord?.id || String(selectedClass.id || '') === String(selectedClassRecord.id)) return;
@@ -281,10 +338,15 @@ const BulkImageAttendance = () => {
   };
 
   useEffect(() => {
-    fetchLectures();
-  }, [user?.id]);
+    if (attendanceMode === 'lecture') fetchLectures();
+  }, [attendanceMode, user?.id]);
 
   useEffect(() => {
+    if (attendanceMode === 'exam') {
+      setTodaySchedule([]);
+      setSelectedScheduleKey('');
+      return;
+    }
     if (!selectedClassRecord?.id) {
       setTodaySchedule([]);
       setSelectedScheduleKey('');
@@ -311,11 +373,12 @@ const BulkImageAttendance = () => {
         setSelectedScheduleKey('');
         setSelectedSubject(assignedSubjects.length === 1 ? assignedSubjects[0].subject : '');
       });
-  }, [selectedClassRecord?.id, user?.username, assignedSubjects]);
+  }, [attendanceMode, selectedClassRecord?.id, user?.username, assignedSubjects]);
 
   // Implicitly handle lecture creation/selection based on Subject Dropdown
   useEffect(() => {
     const manageLectureAssoc = async () => {
+      if (attendanceMode === 'exam') return;
       if (!selectedClass.class_year || !selectedSubject) {
         return;
       }
@@ -384,10 +447,11 @@ const BulkImageAttendance = () => {
       }
     };
     manageLectureAssoc();
-  }, [selectedClass, selectedClassRecord, selectedSubject, selectedSchedule, lectures]); // Re-evaluate when the server lecture list is refreshed.
+  }, [attendanceMode, selectedClass, selectedClassRecord, selectedSubject, selectedSchedule, lectures]); // Re-evaluate when the server lecture list is refreshed.
 
   // Fetch roster whenever selected lecture changes
   useEffect(() => {
+    if (attendanceMode === 'exam') return;
     if (!selectedLectureId) { setLectureRoster([]); return; }
     (async () => {
       try {
@@ -395,15 +459,18 @@ const BulkImageAttendance = () => {
         setLectureRoster(res.data.attendance || []);
       } catch (_) { }
     })();
-  }, [selectedLectureId]);
+  }, [attendanceMode, selectedLectureId]);
 
 
   const toggleRosterStudent = async (personId, currentStatus) => {
-    if (!selectedLectureId) return;
+    if (attendanceMode === 'exam' ? !selectedExamId : !selectedLectureId) return;
     const newStatus = currentStatus === 'present' ? 'absent' : 'present';
     setRosterMarking(p => ({ ...p, [personId]: true }));
     try {
-      await axios.post(`${API_URL}/bulk-attendance/lectures/${selectedLectureId}/mark`, { person_id: personId, status: newStatus });
+      const endpoint = attendanceMode === 'exam'
+        ? `${API_URL}/academic/exam-sessions/${selectedExamId}/attendance`
+        : `${API_URL}/bulk-attendance/lectures/${selectedLectureId}/mark`;
+      await axios.post(endpoint, { person_id: personId, status: newStatus });
       setLectureRoster(prev => {
         const exists = prev.find(r => String(r.person_id) === String(personId));
         if (exists) return prev.map(r => String(r.person_id) === String(personId) ? { ...r, status: newStatus } : r);
@@ -419,6 +486,7 @@ const BulkImageAttendance = () => {
 
   useEffect(() => {
     const loadThreshold = async () => {
+      if (attendanceMode === 'exam') return;
       const y = selectedClass.class_year || '';
       const d = selectedClass.division || '';
       const b = selectedClass.branch || '';
@@ -435,7 +503,7 @@ const BulkImageAttendance = () => {
     };
     loadThreshold();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedClass.class_year, selectedClass.division, selectedClass.branch, user?.id]);
+  }, [attendanceMode, selectedClass.class_year, selectedClass.division, selectedClass.branch, user?.id]);
 
   const ensureBatch = async () => {
     // If we have a stored batchId, verify it still exists in the backend
@@ -443,7 +511,11 @@ const BulkImageAttendance = () => {
       try {
         const status = await axios.get(`${API_URL}/class-batch/status?batch_id=${batchId}`);
         const batchClassId = status.data?.batch?.class_id;
-        if (!selectedClassRecord?.id || String(batchClassId || '') === String(selectedClassRecord.id)) {
+        const batchExamId = status.data?.batch?.exam_session_id;
+        const matchesScope = attendanceMode === 'exam'
+          ? String(batchExamId || '') === String(selectedExamId || '')
+          : (!selectedClassRecord?.id || String(batchClassId || '') === String(selectedClassRecord.id));
+        if (matchesScope) {
           return batchId; // batch is valid for the selected exact class
         }
       } catch (e) {
@@ -453,8 +525,12 @@ const BulkImageAttendance = () => {
       setBatchId('');
     }
     const res = await axios.post(`${API_URL}/class-batch/start`, {
-      ...selectedClass,
-      class_id: selectedClassRecord?.id,
+      ...(attendanceMode === 'exam' ? {
+        exam_session_id: Number(selectedExamId),
+      } : {
+        ...selectedClass,
+        class_id: selectedClassRecord?.id,
+      }),
     });
     const id = res.data?.batch_id;
     if (id) {
@@ -580,7 +656,7 @@ const BulkImageAttendance = () => {
     const rawArr = Array.from(files || []).filter(f => f.type.startsWith('image/'));
     if (rawArr.length === 0) return false;
     if (!scopeSelected) {
-      alert('Select class scope first');
+      alert(attendanceMode === 'exam' ? 'Select an examination room first' : 'Select class scope first');
       return false;
     }
 
@@ -639,9 +715,9 @@ const BulkImageAttendance = () => {
       }
 
       fd.append('batch_id', id || '');
-      fd.append('class_year', selectedClass.class_year || '');
-      fd.append('division', selectedClass.division || '');
-      fd.append('branch', selectedClass.branch || '');
+      fd.append('class_year', attendanceMode === 'exam' ? '' : selectedClass.class_year || '');
+      fd.append('division', attendanceMode === 'exam' ? '' : selectedClass.division || '');
+      fd.append('branch', attendanceMode === 'exam' ? '' : selectedClass.branch || '');
       fd.append('fast', 'true');
 
       const params = new URLSearchParams();
@@ -849,7 +925,7 @@ const BulkImageAttendance = () => {
       // Refreshing lectures also re-runs the implicit lecture association. This
       // repairs an already-missing lecture ID immediately, without requiring a
       // browser refresh, while retaining the selected academic filters.
-      if (!selectedLectureId) await fetchLectures();
+      if (attendanceMode === 'lecture' && !selectedLectureId) await fetchLectures();
     } finally {
       setIsEndingSession(false);
     }
@@ -865,7 +941,18 @@ const BulkImageAttendance = () => {
     }
     setMarking(prev => ({ ...prev, [f.globalIndex]: true }));
     try {
-      if (selectedLectureId) {
+      if (attendanceMode === 'exam' && selectedExamId) {
+        const localNow = new Date().toLocaleString('sv-SE').replace(' ', 'T');
+        await axios.post(`${API_URL}/academic/exam-sessions/${selectedExamId}/attendance`, {
+          person_id: personId,
+          status: 'present',
+          image: f.thumbs?.face || f.thumb,
+          timestamp: localNow,
+        });
+        setLectureRoster(prev => prev.map(row => (
+          String(row.person_id) === String(personId) ? { ...row, status: 'present' } : row
+        )));
+      } else if (selectedLectureId) {
         // Lecture mode: mark present for the selected lecture (no check-in/check-out)
         const localNow = new Date().toLocaleString('sv-SE').replace(' ', 'T');
         const res = await axios.post(`${API_URL}/bulk-attendance/lectures/${selectedLectureId}/mark`, {
@@ -939,7 +1026,18 @@ const BulkImageAttendance = () => {
       if (entries.length > 0) {
         // Persist assignments and teach AdaFace embeddings alongside attendance marking.
         await commitBatchAssignments({ silent: true });
-        if (selectedLectureId) {
+        if (attendanceMode === 'exam' && selectedExamId) {
+          const localNow = new Date().toLocaleString('sv-SE').replace(' ', 'T');
+          await axios.post(`${API_URL}/academic/exam-sessions/${selectedExamId}/attendance`, {
+            entries,
+            timestamp: localNow,
+          });
+          setLectureRoster(prev => prev.map(row => (
+            entries.some(entry => String(entry.person_id) === String(row.person_id))
+              ? { ...row, status: 'present' }
+              : row
+          )));
+        } else if (selectedLectureId) {
           const localNow = new Date().toLocaleString('sv-SE').replace(' ', 'T');
           await axios.post(`${API_URL}/bulk-attendance/lectures/${selectedLectureId}/mark`, {
             entries,
@@ -1024,7 +1122,8 @@ const BulkImageAttendance = () => {
 
   // True while any batch item is still being processed — blocks new uploads
   const isProcessing = batchItems.some(i => i.status === 'processing' || i.status === 'pending');
-  const canUpload = Boolean(scopeSelected && selectedSubject && selectedLectureId && !isProcessing && !loading && !isSavingAssignments && !isEndingSession);
+  const attendanceTargetReady = attendanceMode === 'exam' ? Boolean(selectedExamId) : Boolean(selectedLectureId);
+  const canUpload = Boolean(scopeSelected && selectedSubject && attendanceTargetReady && !isProcessing && !loading && !isSavingAssignments && !isEndingSession);
   const hasActiveImageSession = Boolean(batchId || batchItems.length > 0 || pendingFiles.length > 0);
 
   return (
@@ -1034,7 +1133,28 @@ const BulkImageAttendance = () => {
       </div>
 
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+        <div className="mb-4 inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
+          <button type="button" onClick={() => { setAttendanceMode('lecture'); setSelectedExamId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`rounded-md px-4 py-2 text-sm font-semibold ${attendanceMode === 'lecture' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Lecture / Practical</button>
+          <button type="button" onClick={() => { setAttendanceMode('exam'); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`rounded-md px-4 py-2 text-sm font-semibold ${attendanceMode === 'exam' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Examination Room</button>
+        </div>
         <div className="flex flex-wrap items-center gap-3">
+          {attendanceMode === 'exam' ? <>
+            <SearchableSelect
+              className="min-w-[280px] rounded-lg border border-slate-200 bg-white p-2"
+              value={selectedExamId}
+              onChange={event => {
+                setSelectedExamId(event.target.value);
+                setBatchItems([]); setFaces([]); setAssign({}); setAssignmentSources({});
+              }}
+            >
+              <option value="">Select assigned examination room</option>
+              {examSessions.filter(item => ['READY', 'ACTIVE'].includes(item.status)).map(item => <option key={item.id} value={String(item.id)}>{String(item.exam_date).slice(0, 10)} · {item.room} · {item.paper_name} · {item.candidate_count} candidates</option>)}
+            </SearchableSelect>
+            {selectedExam && <>
+              <span className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-sm font-medium text-violet-800">{selectedExam.scope_type} · {selectedExam.start_time?.slice(0, 5)}–{selectedExam.end_time?.slice(0, 5)}</span>
+              <span className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">Paper: {selectedExam.paper_code ? `${selectedExam.paper_code} · ` : ''}{selectedExam.paper_name}</span>
+            </>}
+          </> : <>
           <SearchableSelect
             className="p-2 border rounded-lg bg-white appearance-none pr-8 relative"
             value={selectedClassRecord?.id ? String(selectedClassRecord.id) : ''}
@@ -1114,17 +1234,18 @@ const BulkImageAttendance = () => {
             }
             return null;
           })()}
+          </>}
 
-          {selectedLectureId ? (
+          {attendanceTargetReady ? (
             <span className="text-sm font-semibold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-200 ml-auto">
               {presentCount} / {lectureRoster.length || availablePeople.length} present (Roster Synced)
             </span>
-          ) : selectedSubject && !sessionError ? (
+          ) : attendanceMode === 'lecture' && selectedSubject && !sessionError ? (
             <span className="inline-flex items-center gap-2 text-sm font-medium text-blue-700 bg-blue-50 px-3 py-1.5 rounded-full border border-blue-200 ml-auto">
               <Loader2 size={14} className="animate-spin" /> Preparing attendance session…
             </span>
           ) : (
-            <span className="text-sm font-medium text-orange-600 bg-orange-50 px-3 py-1.5 rounded-full border border-orange-200 ml-auto">Select Subject to sync Roster</span>
+            <span className="text-sm font-medium text-orange-600 bg-orange-50 px-3 py-1.5 rounded-full border border-orange-200 ml-auto">{attendanceMode === 'exam' ? 'Select an assigned exam room' : 'Select Subject to sync Roster'}</span>
           )}
         </div>
       </div>
@@ -1140,7 +1261,7 @@ const BulkImageAttendance = () => {
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
         <div className="flex flex-wrap items-center gap-3">
           <label
-            title={!scopeSelected ? 'Select a class first' : !selectedLectureId ? 'Waiting for the attendance session and roster' : isProcessing ? 'Wait for the current images to finish processing' : 'Upload attendance images'}
+            title={!scopeSelected ? (attendanceMode === 'exam' ? 'Select an examination room first' : 'Select a class first') : !attendanceTargetReady ? 'Waiting for the attendance session and roster' : isProcessing ? 'Wait for the current images to finish processing' : 'Upload attendance images'}
             className={`inline-flex items-center gap-2 px-4 py-2 ${!canUpload ? 'bg-slate-200 text-slate-500 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer'} rounded-lg transition-colors`}
           >
             <><Upload size={18} /><span>Select Images</span></>
@@ -1228,7 +1349,7 @@ const BulkImageAttendance = () => {
               <button
                 type="button"
                 onClick={scanPendingFiles}
-                disabled={!scopeSelected || !selectedLectureId || isProcessing || loading || isSavingAssignments}
+                disabled={!scopeSelected || !attendanceTargetReady || isProcessing || loading || isSavingAssignments}
                 className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                 title="Upload and process the selected images"
               >

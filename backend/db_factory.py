@@ -740,7 +740,7 @@ def _init_pg_schema_on_conn(conn):
         "CREATE TABLE IF NOT EXISTS vendor_device_tokens (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), device_id TEXT, fcm_token TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, fcm_token))",
         "CREATE INDEX IF NOT EXISTS idx_vendor_device_tokens_vendor ON vendor_device_tokens(vendor_id)",
         "CREATE TABLE IF NOT EXISTS person_embeddings (id SERIAL PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), person_id INTEGER REFERENCES faces(id), class_year TEXT, division TEXT, branch TEXT, vec BYTEA, dim INTEGER, struct_vec BYTEA, landmarks_3d TEXT, model_version TEXT DEFAULT 'adaface-ir101-webface12m-v1', quality_score REAL, source TEXT DEFAULT 'registration', status TEXT DEFAULT 'trusted', confirmed_by TEXT, confirmed_at TIMESTAMP, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
-        "CREATE TABLE IF NOT EXISTS class_batches (id TEXT PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), class_id INTEGER, class_year TEXT, division TEXT, branch TEXT, status TEXT DEFAULT 'active', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS class_batches (id TEXT PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), class_id INTEGER, exam_session_id INTEGER, class_year TEXT, division TEXT, branch TEXT, status TEXT DEFAULT 'active', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS class_batch_items (id TEXT PRIMARY KEY, batch_id TEXT REFERENCES class_batches(id), seq INTEGER, image_b64 TEXT, annotated_b64 TEXT, faces_json TEXT, status TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_staff (id SERIAL PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), name TEXT, email TEXT, role TEXT, pin TEXT, department TEXT, navbar_items TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_workflows (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), name TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, is_active INTEGER NOT NULL DEFAULT 1, created_by TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, version))",
@@ -768,6 +768,10 @@ def _init_pg_schema_on_conn(conn):
         "CREATE TABLE IF NOT EXISTS academic_practicals (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE, class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE, name TEXT NOT NULL, subject_name TEXT NOT NULL, session_type TEXT NOT NULL, faculty_username TEXT, room TEXT, status TEXT NOT NULL DEFAULT 'DRAFT', created_by TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS academic_practical_groups (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE, practical_id INTEGER NOT NULL REFERENCES academic_practicals(id) ON DELETE CASCADE, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 1, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, practical_id, name))",
         "CREATE TABLE IF NOT EXISTS academic_practical_group_members (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE, practical_id INTEGER NOT NULL REFERENCES academic_practicals(id) ON DELETE CASCADE, group_id INTEGER NOT NULL REFERENCES academic_practical_groups(id) ON DELETE CASCADE, person_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE, assigned_by TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, practical_id, person_id))",
+        "CREATE TABLE IF NOT EXISTS academic_exam_sessions (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE, academic_session_id INTEGER NOT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE, scope_type TEXT NOT NULL DEFAULT 'BRANCH', exam_name TEXT NOT NULL, paper_code TEXT, paper_name TEXT NOT NULL, exam_date DATE NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, room TEXT NOT NULL, invigilator_username TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'DRAFT', created_by TEXT NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS academic_exam_session_classes (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE, exam_session_id INTEGER NOT NULL REFERENCES academic_exam_sessions(id) ON DELETE CASCADE, class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE, added_by TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, exam_session_id, class_id))",
+        "CREATE TABLE IF NOT EXISTS academic_exam_candidates (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE, exam_session_id INTEGER NOT NULL REFERENCES academic_exam_sessions(id) ON DELETE CASCADE, person_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE, enrollment_id INTEGER, class_id INTEGER REFERENCES classes(id), academic_session_id INTEGER, program_id INTEGER, year_of_study INTEGER, semester INTEGER, division TEXT, roll_number TEXT, source TEXT NOT NULL DEFAULT 'CLASS_ROSTER', is_active INTEGER NOT NULL DEFAULT 1, added_by TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, exam_session_id, person_id))",
+        "CREATE TABLE IF NOT EXISTS academic_exam_attendance (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE, exam_session_id INTEGER NOT NULL REFERENCES academic_exam_sessions(id) ON DELETE CASCADE, person_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE, status TEXT NOT NULL DEFAULT 'absent', marked_at TIMESTAMP, marked_by TEXT, evidence_image TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, exam_session_id, person_id))",
         "CREATE TABLE IF NOT EXISTS student_enrollments (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE, person_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE, academic_session_id INTEGER NOT NULL REFERENCES academic_sessions(id), program_id INTEGER NOT NULL REFERENCES academic_programs(id), class_id INTEGER REFERENCES classes(id), year_of_study INTEGER NOT NULL, semester INTEGER, division TEXT NOT NULL, roll_number TEXT, status TEXT NOT NULL DEFAULT 'ACTIVE', effective_from DATE NOT NULL, effective_to DATE, source TEXT NOT NULL DEFAULT 'MANUAL', change_reason TEXT NOT NULL DEFAULT 'Initial enrollment', created_by TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS academic_promotion_batches (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE, source_class_id INTEGER NOT NULL REFERENCES classes(id), source_session_id INTEGER NOT NULL REFERENCES academic_sessions(id), target_session_id INTEGER NOT NULL REFERENCES academic_sessions(id), program_id INTEGER NOT NULL REFERENCES academic_programs(id), source_year_of_study INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'DRAFT', created_by TEXT NOT NULL, submitted_by TEXT, reviewed_by TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, submitted_at TIMESTAMP, applied_at TIMESTAMP, cancelled_at TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS academic_promotion_items (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE, batch_id INTEGER NOT NULL REFERENCES academic_promotion_batches(id) ON DELETE CASCADE, person_id INTEGER NOT NULL REFERENCES faces(id), source_enrollment_id INTEGER NOT NULL REFERENCES student_enrollments(id), selected INTEGER NOT NULL DEFAULT 1, action TEXT NOT NULL, reason TEXT, target_division TEXT, target_roll_number TEXT, is_open INTEGER NOT NULL DEFAULT 1, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(batch_id, person_id))",
@@ -1036,6 +1040,7 @@ def _init_pg_schema_on_conn(conn):
         ("lectures", "academic_calendar_event_id", "INTEGER"),
         ("lectures", "timetable_entry_id", "INTEGER"),
         ("class_batches", "class_id", "INTEGER"),
+        ("class_batches", "exam_session_id", "INTEGER"),
         ("person_embeddings", "struct_vec", "BYTEA"),
         ("person_embeddings", "landmarks_3d", "TEXT"),
         ("person_embeddings", "model_version", "TEXT DEFAULT 'faceplugin-onnx-v1'"),
@@ -1063,6 +1068,26 @@ def _init_pg_schema_on_conn(conn):
     run_migration(
         "CREATE INDEX IF NOT EXISTS idx_class_batches_class ON class_batches(vendor_id, class_id, status)",
         "Index exact academic class batches",
+    )
+    run_migration(
+        "CREATE INDEX IF NOT EXISTS idx_class_batches_exam ON class_batches(vendor_id, exam_session_id, status)",
+        "Index examination-room batches",
+    )
+    run_migration(
+        "CREATE INDEX IF NOT EXISTS idx_exam_sessions_schedule ON academic_exam_sessions(vendor_id, exam_date, start_time, end_time, status)",
+        "Index examination-room schedules",
+    )
+    run_migration(
+        "CREATE INDEX IF NOT EXISTS idx_exam_sessions_invigilator ON academic_exam_sessions(vendor_id, invigilator_username, exam_date, status)",
+        "Index examination-room invigilators",
+    )
+    run_migration(
+        "CREATE INDEX IF NOT EXISTS idx_exam_candidates_room ON academic_exam_candidates(vendor_id, exam_session_id, is_active, person_id)",
+        "Index examination-room candidates",
+    )
+    run_migration(
+        "CREATE INDEX IF NOT EXISTS idx_exam_candidates_conflict ON academic_exam_candidates(vendor_id, person_id, exam_session_id)",
+        "Index examination candidate conflicts",
     )
 
     try:
@@ -1418,7 +1443,7 @@ def init_sqlite_schema(conn):
         "CREATE TABLE IF NOT EXISTS vendor_device_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, device_id TEXT, fcm_token TEXT NOT NULL, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, fcm_token))",
         "CREATE INDEX IF NOT EXISTS idx_vendor_device_tokens_vendor ON vendor_device_tokens(vendor_id)",
         "CREATE TABLE IF NOT EXISTS person_embeddings (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, person_id INTEGER, class_year TEXT, division TEXT, branch TEXT, vec BLOB, dim INTEGER, struct_vec BLOB, landmarks_3d TEXT, model_version TEXT DEFAULT 'adaface-ir101-webface12m-v1', quality_score REAL, source TEXT DEFAULT 'registration', status TEXT DEFAULT 'trusted', confirmed_by TEXT, confirmed_at DATETIME, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
-        "CREATE TABLE IF NOT EXISTS class_batches (id TEXT PRIMARY KEY, vendor_id INTEGER, class_id INTEGER, class_year TEXT, division TEXT, branch TEXT, status TEXT DEFAULT 'active', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS class_batches (id TEXT PRIMARY KEY, vendor_id INTEGER, class_id INTEGER, exam_session_id INTEGER, class_year TEXT, division TEXT, branch TEXT, status TEXT DEFAULT 'active', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS class_batch_items (id TEXT PRIMARY KEY, batch_id TEXT, seq INTEGER, image_b64 TEXT, annotated_b64 TEXT, faces_json TEXT, status TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_staff (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, name TEXT, email TEXT, role TEXT, pin TEXT, department TEXT, navbar_items TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_workflows (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, is_active INTEGER NOT NULL DEFAULT 1, created_by TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, version))",
@@ -1446,6 +1471,10 @@ def init_sqlite_schema(conn):
         "CREATE TABLE IF NOT EXISTS academic_practicals (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, class_id INTEGER NOT NULL, name TEXT NOT NULL, subject_name TEXT NOT NULL, session_type TEXT NOT NULL, faculty_username TEXT, room TEXT, status TEXT NOT NULL DEFAULT 'DRAFT', created_by TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS academic_practical_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, practical_id INTEGER NOT NULL, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 1, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, practical_id, name))",
         "CREATE TABLE IF NOT EXISTS academic_practical_group_members (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, practical_id INTEGER NOT NULL, group_id INTEGER NOT NULL, person_id INTEGER NOT NULL, assigned_by TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, practical_id, person_id))",
+        "CREATE TABLE IF NOT EXISTS academic_exam_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, academic_session_id INTEGER NOT NULL, scope_type TEXT NOT NULL DEFAULT 'BRANCH', exam_name TEXT NOT NULL, paper_code TEXT, paper_name TEXT NOT NULL, exam_date DATE NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, room TEXT NOT NULL, invigilator_username TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'DRAFT', created_by TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS academic_exam_session_classes (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, exam_session_id INTEGER NOT NULL, class_id INTEGER NOT NULL, added_by TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, exam_session_id, class_id))",
+        "CREATE TABLE IF NOT EXISTS academic_exam_candidates (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, exam_session_id INTEGER NOT NULL, person_id INTEGER NOT NULL, enrollment_id INTEGER, class_id INTEGER, academic_session_id INTEGER, program_id INTEGER, year_of_study INTEGER, semester INTEGER, division TEXT, roll_number TEXT, source TEXT NOT NULL DEFAULT 'CLASS_ROSTER', is_active INTEGER NOT NULL DEFAULT 1, added_by TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, exam_session_id, person_id))",
+        "CREATE TABLE IF NOT EXISTS academic_exam_attendance (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, exam_session_id INTEGER NOT NULL, person_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'absent', marked_at DATETIME, marked_by TEXT, evidence_image TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, exam_session_id, person_id))",
         "CREATE TABLE IF NOT EXISTS student_enrollments (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, person_id INTEGER NOT NULL, academic_session_id INTEGER NOT NULL, program_id INTEGER NOT NULL, class_id INTEGER, year_of_study INTEGER NOT NULL, semester INTEGER, division TEXT NOT NULL, roll_number TEXT, status TEXT NOT NULL DEFAULT 'ACTIVE', effective_from DATE NOT NULL, effective_to DATE, source TEXT NOT NULL DEFAULT 'MANUAL', change_reason TEXT NOT NULL DEFAULT 'Initial enrollment', created_by TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS academic_promotion_batches (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, source_class_id INTEGER NOT NULL, source_session_id INTEGER NOT NULL, target_session_id INTEGER NOT NULL, program_id INTEGER NOT NULL, source_year_of_study INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'DRAFT', created_by TEXT NOT NULL, submitted_by TEXT, reviewed_by TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, submitted_at DATETIME, applied_at DATETIME, cancelled_at DATETIME)",
         "CREATE TABLE IF NOT EXISTS academic_promotion_items (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, batch_id INTEGER NOT NULL, person_id INTEGER NOT NULL, source_enrollment_id INTEGER NOT NULL, selected INTEGER NOT NULL DEFAULT 1, action TEXT NOT NULL, reason TEXT, target_division TEXT, target_roll_number TEXT, is_open INTEGER NOT NULL DEFAULT 1, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(batch_id, person_id))",
@@ -1720,12 +1749,33 @@ def init_sqlite_schema(conn):
     except Exception:
         pass
     try:
+        cur.execute("ALTER TABLE class_batches ADD COLUMN exam_session_id INTEGER")
+    except Exception:
+        pass
+    try:
         cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_class_batches_class "
             "ON class_batches(vendor_id, class_id, status)"
         )
     except Exception:
         pass
+    try:
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_class_batches_exam "
+            "ON class_batches(vendor_id, exam_session_id, status)"
+        )
+    except Exception:
+        pass
+    for exam_index in (
+        "CREATE INDEX IF NOT EXISTS idx_exam_sessions_schedule ON academic_exam_sessions(vendor_id, exam_date, start_time, end_time, status)",
+        "CREATE INDEX IF NOT EXISTS idx_exam_sessions_invigilator ON academic_exam_sessions(vendor_id, invigilator_username, exam_date, status)",
+        "CREATE INDEX IF NOT EXISTS idx_exam_candidates_room ON academic_exam_candidates(vendor_id, exam_session_id, is_active, person_id)",
+        "CREATE INDEX IF NOT EXISTS idx_exam_candidates_conflict ON academic_exam_candidates(vendor_id, person_id, exam_session_id)",
+    ):
+        try:
+            cur.execute(exam_index)
+        except Exception:
+            pass
 
     for col in ["device_id TEXT", "platform TEXT", "last_active DATETIME", "created_at DATETIME"]:
         try:
