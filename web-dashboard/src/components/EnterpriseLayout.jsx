@@ -68,10 +68,24 @@ const facultyNavItems = [
 
 const branchAdminNavItems = [
   { name: 'Year Administrators', path: '/branch-year-admins', icon: UserCog },
-  { name: 'Class Setup', path: '/branch-classes', icon: Building2 },
+  { name: 'Faculty', path: '/branch-faculty', icon: Users },
+  { name: 'Year Classes', path: '/branch-classes', icon: Building2 },
+  { name: 'Year Students', path: '/branch-students', icon: GraduationCap },
+  { name: 'Year Practicals', path: '/branch-practicals', icon: Beaker },
+  { name: 'Year Subjects', path: '/branch-subjects', icon: BookOpen },
+  { name: 'Year Assignments', path: '/branch-assignments', icon: UserCog },
+  { name: 'Year Timetables', path: '/branch-timetable', icon: CalendarClock },
+  { name: 'Year Calendars', path: '/branch-calendar', icon: CalendarClock },
+  { name: 'Attendance', path: '/academic-attendance', icon: ClipboardList },
+  { name: 'Academic Reports', path: '/academic-reports', icon: FileText },
+  { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
+  { name: 'Activity Log', path: '/audit-logs', icon: Shield },
+];
+
+const yearAdminNavItems = [
+  { name: 'Class & Division Setup', path: '/branch-classes', icon: Building2 },
   { name: 'Students', path: '/branch-students', icon: GraduationCap },
   { name: 'Practical Groups', path: '/branch-practicals', icon: Beaker },
-  { name: 'Faculty', path: '/branch-faculty', icon: Users },
   { name: 'Subjects', path: '/branch-subjects', icon: BookOpen },
   { name: 'Faculty Assignments', path: '/branch-assignments', icon: UserCog },
   { name: 'Timetable', path: '/branch-timetable', icon: CalendarClock },
@@ -80,12 +94,6 @@ const branchAdminNavItems = [
   { name: 'Academic Reports', path: '/academic-reports', icon: FileText },
   { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
   { name: 'Bulk Attendance', path: '/bulk-image-attendance', icon: ClipboardList },
-  { name: 'Activity Log', path: '/audit-logs', icon: Shield },
-];
-
-const yearAdminNavItems = [
-  { name: 'Year Overview', path: '/institution-access', icon: UserCog },
-  { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
   { name: 'Activity Log', path: '/audit-logs', icon: Shield },
 ];
 

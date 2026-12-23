@@ -865,6 +865,64 @@ def _class_in_actor_scope(conn, vendor_id, username, role, class_id):
     return False
 
 
+def class_in_academic_actor_scope(conn, vendor_id, username, role, class_id):
+    """Public, tenant-safe class scope check for academic administrator routes."""
+    return _class_in_actor_scope(conn, vendor_id, username, role, class_id)
+
+
+def _session_program_year_in_actor_scope(
+    conn, vendor_id, username, role, session_id, program_id, year_of_study,
+):
+    """Check an exact Session/Branch/Year boundary for an academic actor."""
+    if role in INSTITUTION_ADMIN_ROLES:
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT 1 FROM academic_sessions s
+               JOIN academic_programs p ON p.vendor_id = s.vendor_id
+               WHERE s.vendor_id = ? AND s.id = ? AND p.id = ?
+                 AND ? BETWEEN 1 AND p.duration_years AND p.is_active = 1 LIMIT 1""",
+            (vendor_id, session_id, program_id, year_of_study),
+        )
+        return bool(cursor.fetchone())
+    if role == "year_admin":
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT 1 FROM academic_admin_scopes
+               WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
+                 AND academic_session_id = ? AND program_id = ?
+                 AND year_of_study = ? AND is_active = 1 LIMIT 1""",
+            (vendor_id, username, session_id, program_id, year_of_study),
+        )
+        return bool(cursor.fetchone())
+    if role == "branch_admin":
+        return _session_program_in_branch_scope(
+            conn, vendor_id, username, session_id, program_id,
+        )
+    return False
+
+
+def _program_in_actor_scope(conn, vendor_id, username, role, program_id):
+    if role in INSTITUTION_ADMIN_ROLES:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT 1 FROM academic_programs WHERE vendor_id = ? AND id = ? AND is_active = 1",
+            (vendor_id, program_id),
+        )
+        return bool(cursor.fetchone())
+    if role == "year_admin":
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT 1 FROM academic_admin_scopes
+               WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
+                 AND program_id = ? AND is_active = 1 LIMIT 1""",
+            (vendor_id, username, program_id),
+        )
+        return bool(cursor.fetchone())
+    if role == "branch_admin":
+        return _program_in_branch_scope(conn, vendor_id, username, program_id)
+    return False
+
+
 def ensure_default_academic_event_types(conn, vendor_id, program_ids, actor):
     cursor = conn.cursor()
     for program_id in sorted({int(value) for value in program_ids if value not in (None, "")}):
@@ -880,16 +938,16 @@ def ensure_default_academic_event_types(conn, vendor_id, program_ids, actor):
 
 def save_academic_event_type(conn, vendor_id, actor, actor_role, payload):
     ensure_academic_access_tables(conn)
-    if actor_role != "branch_admin":
-        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
     if not isinstance(payload, dict):
         raise AcademicLifecycleError("Academic event type payload must be an object")
     try:
         program_id = int(payload.get("program_id"))
     except (TypeError, ValueError) as exc:
         raise AcademicLifecycleError("A branch/program is required") from exc
-    if not _program_in_branch_scope(conn, vendor_id, actor, program_id):
-        raise AcademicLifecycleError("This event type is outside your assigned branch", "FORBIDDEN", 403)
+    if not _program_in_actor_scope(conn, vendor_id, actor, actor_role, program_id):
+        raise AcademicLifecycleError("This event type is outside your assigned academic scope", "FORBIDDEN", 403)
     cursor = conn.cursor()
     cursor.execute("SELECT 1 FROM academic_programs WHERE id = ? AND vendor_id = ? AND is_active = 1", (program_id, vendor_id))
     if not cursor.fetchone():
@@ -925,8 +983,8 @@ def save_academic_event_type(conn, vendor_id, actor, actor_role, payload):
 
 
 def delete_academic_event_type(conn, vendor_id, actor, actor_role, event_type_id):
-    if actor_role != "branch_admin":
-        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
     cursor = conn.cursor()
     cursor.execute("SELECT program_id, name FROM academic_event_types WHERE id = ? AND vendor_id = ?", (event_type_id, vendor_id))
     row = cursor.fetchone()
@@ -935,8 +993,8 @@ def delete_academic_event_type(conn, vendor_id, actor, actor_role, event_type_id
     program_id = int(row[0])
     if str(row[1]) in {item[0] for item in DEFAULT_ACADEMIC_EVENT_TYPES}:
         raise AcademicLifecycleError("Default academic event types cannot be deleted", "DEFAULT_EVENT_TYPE", 409)
-    if not _program_in_branch_scope(conn, vendor_id, actor, program_id):
-        raise AcademicLifecycleError("This event type is outside your assigned branch", "FORBIDDEN", 403)
+    if not _program_in_actor_scope(conn, vendor_id, actor, actor_role, program_id):
+        raise AcademicLifecycleError("This event type is outside your assigned academic scope", "FORBIDDEN", 403)
     cursor.execute("SELECT 1 FROM academic_calendar_events WHERE vendor_id = ? AND event_type_id = ? LIMIT 1", (vendor_id, event_type_id))
     if cursor.fetchone():
         raise AcademicLifecycleError("This event type is used by scheduled events", "EVENT_TYPE_IN_USE", 409)
@@ -1179,8 +1237,10 @@ def class_in_branch_admin_scope(conn, vendor_id, username, class_id):
     return bool(cursor.fetchone())
 
 
-def branch_admin_can_access_student(conn, vendor_id, username, person_id):
-    """Return whether a student currently belongs to the admin's branch scope."""
+def branch_admin_can_access_student(
+    conn, vendor_id, username, person_id, actor_role="branch_admin",
+):
+    """Return whether a student belongs to an academic admin's effective scope."""
     try:
         person_id = int(person_id)
     except (TypeError, ValueError):
@@ -1201,14 +1261,26 @@ def branch_admin_can_access_student(conn, vendor_id, username, person_id):
     from services.person_scope_service import class_scope_matches, person_type_for
     if person_type_for(face[0], face[1], "college") != "student":
         return False
-    cursor.execute(
-        """SELECT DISTINCT c.id, c.class_year, c.division, c.branch
-           FROM classes c JOIN academic_branch_admin_scopes s
-             ON s.vendor_id = c.vendor_id AND s.academic_session_id = c.academic_session_id
-            AND s.program_id = c.program_id
-           WHERE c.vendor_id = ? AND LOWER(s.username) = LOWER(?) AND s.is_active = 1""",
-        (vendor_id, username),
-    )
+    if actor_role == "year_admin":
+        cursor.execute(
+            """SELECT DISTINCT c.id, c.class_year, c.division, c.branch
+               FROM classes c JOIN academic_admin_scopes s
+                 ON s.vendor_id = c.vendor_id AND s.academic_session_id = c.academic_session_id
+                AND s.program_id = c.program_id AND s.year_of_study = c.year_of_study
+               WHERE c.vendor_id = ? AND LOWER(s.username) = LOWER(?) AND s.is_active = 1""",
+            (vendor_id, username),
+        )
+    elif actor_role == "branch_admin":
+        cursor.execute(
+            """SELECT DISTINCT c.id, c.class_year, c.division, c.branch
+               FROM classes c JOIN academic_branch_admin_scopes s
+                 ON s.vendor_id = c.vendor_id AND s.academic_session_id = c.academic_session_id
+                AND s.program_id = c.program_id
+               WHERE c.vendor_id = ? AND LOWER(s.username) = LOWER(?) AND s.is_active = 1""",
+            (vendor_id, username),
+        )
+    else:
+        return False
     classes = [
         {"id": row[0], "class_year": row[1], "division": row[2], "branch": row[3]}
         for row in (cursor.fetchall() or [])
@@ -1300,8 +1372,10 @@ def delete_institution_holiday(conn, vendor_id, holiday_id):
         raise AcademicLifecycleError("Holiday not found", "HOLIDAY_NOT_FOUND", 404)
 
 
-def save_academic_subject(conn, vendor_id, actor, payload):
+def save_academic_subject(conn, vendor_id, actor, payload, actor_role="year_admin"):
     ensure_academic_access_tables(conn)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
     if not isinstance(payload, dict):
         raise AcademicLifecycleError("Subject payload must be an object")
     name = " ".join(str(payload.get("name") or "").strip().split())
@@ -1313,8 +1387,8 @@ def save_academic_subject(conn, vendor_id, actor, payload):
             class_id = int(payload.get("class_id"))
         except (TypeError, ValueError) as exc:
             raise AcademicLifecycleError("A valid branch and year class is required") from exc
-        if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
-            raise AcademicLifecycleError("This branch and year are outside your assigned branch", "FORBIDDEN", 403)
+        if not _class_in_actor_scope(conn, vendor_id, actor, actor_role, class_id):
+            raise AcademicLifecycleError("This class is outside your assigned academic year", "FORBIDDEN", 403)
         cursor.execute(
             "SELECT academic_session_id, program_id, year_of_study, semester FROM classes WHERE id = ? AND vendor_id = ?",
             (class_id, vendor_id),
@@ -1327,8 +1401,10 @@ def save_academic_subject(conn, vendor_id, actor, payload):
             year_of_study = int(payload.get("year_of_study"))
         except (TypeError, ValueError) as exc:
             raise AcademicLifecycleError("Session, branch and year are required") from exc
-        if not _session_program_in_branch_scope(conn, vendor_id, actor, session_id, program_id):
-            raise AcademicLifecycleError("This session and branch are outside your assigned scope", "FORBIDDEN", 403)
+        if not _session_program_year_in_actor_scope(
+            conn, vendor_id, actor, actor_role, session_id, program_id, year_of_study,
+        ):
+            raise AcademicLifecycleError("This session, branch and year are outside your assigned scope", "FORBIDDEN", 403)
         cursor.execute(
             "SELECT duration_years, structure, semesters_per_year FROM academic_programs WHERE id = ? AND vendor_id = ? AND is_active = 1",
             (program_id, vendor_id),
@@ -1361,8 +1437,38 @@ def save_academic_subject(conn, vendor_id, actor, payload):
     )
 
 
-def delete_academic_subject(conn, vendor_id, actor, subject_id):
+def update_academic_subject(conn, vendor_id, actor, actor_role, subject_id, name):
     ensure_academic_access_tables(conn)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
+    subject_name = " ".join(str(name or "").strip().split())
+    if not subject_name or len(subject_name) > 150:
+        raise AcademicLifecycleError("Subject name is required and must be 150 characters or fewer")
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT academic_session_id, program_id, year_of_study
+           FROM academic_subjects WHERE id = ? AND vendor_id = ?""",
+        (subject_id, vendor_id),
+    )
+    subject = cursor.fetchone()
+    if not subject:
+        raise AcademicLifecycleError("Subject not found", "SUBJECT_NOT_FOUND", 404)
+    if not _session_program_year_in_actor_scope(
+        conn, vendor_id, actor, actor_role,
+        int(subject[0]), int(subject[1]), int(subject[2]),
+    ):
+        raise AcademicLifecycleError("This subject is outside your assigned academic year", "FORBIDDEN", 403)
+    cursor.execute(
+        """UPDATE academic_subjects SET name = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND vendor_id = ?""",
+        (subject_name, subject_id, vendor_id),
+    )
+
+
+def delete_academic_subject(conn, vendor_id, actor, subject_id, actor_role="year_admin"):
+    ensure_academic_access_tables(conn)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
     cursor = conn.cursor()
     cursor.execute(
         "SELECT academic_session_id, program_id, year_of_study, semester, name FROM academic_subjects WHERE id = ? AND vendor_id = ?",
@@ -1372,8 +1478,10 @@ def delete_academic_subject(conn, vendor_id, actor, subject_id):
     if not subject:
         raise AcademicLifecycleError("Subject not found", "SUBJECT_NOT_FOUND", 404)
     session_id, program_id, year_of_study, semester, name = int(subject[0]), int(subject[1]), int(subject[2]), subject[3], subject[4]
-    if not _program_in_branch_scope(conn, vendor_id, actor, program_id):
-        raise AcademicLifecycleError("This subject is outside your assigned branch", "FORBIDDEN", 403)
+    if not _session_program_year_in_actor_scope(
+        conn, vendor_id, actor, actor_role, session_id, program_id, year_of_study,
+    ):
+        raise AcademicLifecycleError("This subject is outside your assigned academic year", "FORBIDDEN", 403)
     cursor.execute(
         """SELECT 1 FROM faculty_academic_assignments a JOIN classes c ON c.id = a.class_id AND c.vendor_id = a.vendor_id
            WHERE a.vendor_id = ? AND c.academic_session_id = ? AND c.program_id = ? AND c.year_of_study = ?
@@ -1452,6 +1560,22 @@ def list_academic_access(conn, vendor_id, username, role):
                JOIN academic_sessions ses ON ses.id = s.academic_session_id AND ses.vendor_id = s.vendor_id
                JOIN academic_programs p ON p.id = s.program_id AND p.vendor_id = s.vendor_id
                WHERE s.vendor_id = ? AND LOWER(s.username) = LOWER(?) AND s.is_active = 1
+               ORDER BY ses.start_date DESC, p.code""",
+            (vendor_id, username),
+        )
+    elif role == "year_admin":
+        cursor.execute(
+            """SELECT MIN(s.id) AS id, s.username, s.academic_session_id, s.program_id,
+                      MIN(s.is_active) AS is_active, ses.code AS session_code,
+                      p.code AS program_code, p.name AS program_name,
+                      p.duration_years, p.structure, p.semesters_per_year
+               FROM academic_admin_scopes s
+               JOIN academic_sessions ses ON ses.id = s.academic_session_id AND ses.vendor_id = s.vendor_id
+               JOIN academic_programs p ON p.id = s.program_id AND p.vendor_id = s.vendor_id
+               WHERE s.vendor_id = ? AND LOWER(s.username) = LOWER(?) AND s.is_active = 1
+               GROUP BY s.username, s.academic_session_id, s.program_id, ses.code,
+                        ses.start_date, p.code, p.name, p.duration_years,
+                        p.structure, p.semesters_per_year
                ORDER BY ses.start_date DESC, p.code""",
             (vendor_id, username),
         )
@@ -1543,7 +1667,7 @@ def list_academic_access(conn, vendor_id, username, role):
         (vendor_id,),
     )
     scope_assignments = []
-    if role == "branch_admin":
+    if role in {"branch_admin", "year_admin"}:
         cursor.execute(
             """SELECT a.id, a.faculty_username, a.academic_session_id, a.program_id,
                       a.year_of_study, a.semester, a.subject_name, a.assigned_by,
@@ -1552,13 +1676,30 @@ def list_academic_access(conn, vendor_id, username, role):
                JOIN academic_sessions ses ON ses.id = a.academic_session_id AND ses.vendor_id = a.vendor_id
                JOIN academic_programs p ON p.id = a.program_id AND p.vendor_id = a.vendor_id
                WHERE a.vendor_id = ? AND EXISTS (
-                   SELECT 1 FROM academic_branch_admin_scopes bas
-                   WHERE bas.vendor_id = a.vendor_id AND LOWER(bas.username) = LOWER(?)
-                     AND bas.academic_session_id = a.academic_session_id
-                     AND bas.program_id = a.program_id AND bas.is_active = 1)
+                   SELECT 1 FROM academic_admin_scopes aas
+                   WHERE aas.vendor_id = a.vendor_id AND LOWER(aas.username) = LOWER(?)
+                     AND aas.academic_session_id = a.academic_session_id
+                     AND aas.program_id = a.program_id
+                     AND aas.year_of_study = a.year_of_study AND aas.is_active = 1)
                ORDER BY ses.start_date DESC, p.code, a.year_of_study, a.semester, a.subject_name""",
             (vendor_id, username),
         )
+        if role == "branch_admin":
+            cursor.execute(
+                """SELECT a.id, a.faculty_username, a.academic_session_id, a.program_id,
+                          a.year_of_study, a.semester, a.subject_name, a.assigned_by,
+                          ses.code AS session_code, p.code AS program_code, p.name AS program_name
+                   FROM academic_faculty_scope_assignments a
+                   JOIN academic_sessions ses ON ses.id = a.academic_session_id AND ses.vendor_id = a.vendor_id
+                   JOIN academic_programs p ON p.id = a.program_id AND p.vendor_id = a.vendor_id
+                   WHERE a.vendor_id = ? AND EXISTS (
+                       SELECT 1 FROM academic_branch_admin_scopes bas
+                       WHERE bas.vendor_id = a.vendor_id AND LOWER(bas.username) = LOWER(?)
+                         AND bas.academic_session_id = a.academic_session_id
+                         AND bas.program_id = a.program_id AND bas.is_active = 1)
+                   ORDER BY ses.start_date DESC, p.code, a.year_of_study, a.semester, a.subject_name""",
+                (vendor_id, username),
+            )
         scope_assignment_cols = ["id", "faculty_username", "academic_session_id", "program_id", "year_of_study", "semester", "subject_name", "assigned_by", "session_code", "program_code", "program_name"]
         scope_assignments = [_dict(row, scope_assignment_cols) for row in (cursor.fetchall() or [])]
 
@@ -1744,8 +1885,8 @@ def list_academic_access(conn, vendor_id, username, role):
 
 def assign_faculty(conn, vendor_id, actor, actor_role, payload):
     ensure_academic_access_tables(conn)
-    if actor_role != "branch_admin":
-        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
     email = str(payload.get("faculty_username") or "").strip().lower()
     subject = " ".join(str(payload.get("subject_name") or "").strip().split())
     if not email or not subject or len(subject) > 150:
@@ -1764,8 +1905,10 @@ def assign_faculty(conn, vendor_id, actor, actor_role, payload):
             year_of_study = int(payload.get("year_of_study"))
         except (TypeError, ValueError) as exc:
             raise AcademicLifecycleError("Session, branch and year are required") from exc
-        if not _session_program_in_branch_scope(conn, vendor_id, actor, session_id, program_id):
-            raise AcademicLifecycleError("This session and branch are outside your assigned scope", "FORBIDDEN", 403)
+        if not _session_program_year_in_actor_scope(
+            conn, vendor_id, actor, actor_role, session_id, program_id, year_of_study,
+        ):
+            raise AcademicLifecycleError("This session, branch and year are outside your assigned scope", "FORBIDDEN", 403)
         cursor.execute(
             "SELECT duration_years, structure, semesters_per_year FROM academic_programs WHERE id = ? AND vendor_id = ? AND is_active = 1",
             (program_id, vendor_id),
@@ -1819,8 +1962,8 @@ def assign_faculty(conn, vendor_id, actor, actor_role, payload):
     class_row = cursor.fetchone()
     if not class_row:
         raise AcademicLifecycleError("Class not found", "CLASS_NOT_FOUND", 404)
-    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
-        raise AcademicLifecycleError("This class is outside your assigned branch", "FORBIDDEN", 403)
+    if not _class_in_actor_scope(conn, vendor_id, actor, actor_role, class_id):
+        raise AcademicLifecycleError("This class is outside your assigned academic year", "FORBIDDEN", 403)
     cursor.execute(
         """SELECT 1 FROM academic_subjects
            WHERE vendor_id = ? AND academic_session_id = ? AND program_id = ? AND year_of_study = ?
@@ -1890,8 +2033,8 @@ def sync_class_faculty_assignments(conn, vendor_id, class_id, mapped_subjects, a
 
 def remove_faculty_assignment(conn, vendor_id, actor, actor_role, assignment_id):
     ensure_academic_access_tables(conn)
-    if actor_role != "branch_admin":
-        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
     cursor = conn.cursor()
     cursor.execute(
         "SELECT faculty_username, class_id, subject_name FROM faculty_academic_assignments WHERE id = ? AND vendor_id = ?",
@@ -1901,8 +2044,8 @@ def remove_faculty_assignment(conn, vendor_id, actor, actor_role, assignment_id)
     if not row:
         raise AcademicLifecycleError("Faculty assignment not found", "ASSIGNMENT_NOT_FOUND", 404)
     faculty, class_id, subject = row[0], int(row[1]), row[2]
-    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
-        raise AcademicLifecycleError("This class is outside your assigned branch", "FORBIDDEN", 403)
+    if not _class_in_actor_scope(conn, vendor_id, actor, actor_role, class_id):
+        raise AcademicLifecycleError("This class is outside your assigned academic year", "FORBIDDEN", 403)
     cursor.execute(
         """SELECT 1 FROM academic_calendar_events
            WHERE vendor_id = ? AND class_id = ? AND LOWER(faculty_username) = LOWER(?)
@@ -1937,8 +2080,8 @@ def remove_faculty_assignment(conn, vendor_id, actor, actor_role, assignment_id)
 
 def remove_faculty_scope_assignment(conn, vendor_id, actor, actor_role, assignment_id):
     ensure_academic_access_tables(conn)
-    if actor_role != "branch_admin":
-        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
     cursor = conn.cursor()
     cursor.execute(
         """SELECT faculty_username, academic_session_id, program_id, year_of_study,
@@ -1950,8 +2093,11 @@ def remove_faculty_scope_assignment(conn, vendor_id, actor, actor_role, assignme
     if not row:
         raise AcademicLifecycleError("Faculty assignment not found", "ASSIGNMENT_NOT_FOUND", 404)
     faculty, session_id, program_id, year_of_study, semester, subject = row
-    if not _session_program_in_branch_scope(conn, vendor_id, actor, int(session_id), int(program_id)):
-        raise AcademicLifecycleError("This assignment is outside your assigned branch", "FORBIDDEN", 403)
+    if not _session_program_year_in_actor_scope(
+        conn, vendor_id, actor, actor_role,
+        int(session_id), int(program_id), int(year_of_study),
+    ):
+        raise AcademicLifecycleError("This assignment is outside your assigned academic year", "FORBIDDEN", 403)
     cursor.execute(
         """SELECT 1 FROM academic_timetable_entries t JOIN classes c ON c.id = t.class_id AND c.vendor_id = t.vendor_id
            WHERE t.vendor_id = ? AND c.academic_session_id = ? AND c.program_id = ? AND c.year_of_study = ?
@@ -2040,16 +2186,16 @@ def _timetable_settings_for_class(cursor, vendor_id, class_id):
 
 def save_timetable_settings(conn, vendor_id, actor, actor_role, payload):
     ensure_academic_access_tables(conn)
-    if actor_role != "branch_admin":
-        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
     if not isinstance(payload, dict):
         raise AcademicLifecycleError("Academic day settings payload must be an object")
     try:
         class_id = int(payload.get("class_id"))
     except (TypeError, ValueError) as exc:
         raise AcademicLifecycleError("Select a valid class") from exc
-    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
-        raise AcademicLifecycleError("This class is outside your assigned branch", "FORBIDDEN", 403)
+    if not _class_in_actor_scope(conn, vendor_id, actor, actor_role, class_id):
+        raise AcademicLifecycleError("This class is outside your assigned academic year", "FORBIDDEN", 403)
     day_start = _normalize_timetable_time(payload.get("day_start_time"), "Academic day start time")
     day_end = _normalize_timetable_time(payload.get("day_end_time"), "Academic day end time")
     if day_start >= day_end:
@@ -2101,8 +2247,8 @@ def save_timetable_settings(conn, vendor_id, actor, actor_role, payload):
 
 
 def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
-    if actor_role != "branch_admin":
-        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
     if not isinstance(payload, dict):
         raise AcademicLifecycleError("Timetable payload must be an object")
     try:
@@ -2113,8 +2259,8 @@ def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
         raise AcademicLifecycleError("Class, weekday and period number are required") from exc
     if weekday < 1 or weekday > 7 or period_number < 1 or period_number > 20:
         raise AcademicLifecycleError("Weekday must be 1-7 and period must be 1-20")
-    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
-        raise AcademicLifecycleError("This class is outside your assigned branch", "FORBIDDEN", 403)
+    if not _class_in_actor_scope(conn, vendor_id, actor, actor_role, class_id):
+        raise AcademicLifecycleError("This class is outside your assigned academic year", "FORBIDDEN", 403)
     faculty = str(payload.get("faculty_username") or "").strip().lower()
     subject = " ".join(str(payload.get("subject_name") or "").strip().split())[:150]
     start_time = _normalize_timetable_time(payload.get("start_time"), "Start time")
@@ -2160,8 +2306,8 @@ def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
         existing_entry = cursor.fetchone()
         if not existing_entry:
             raise AcademicLifecycleError("Timetable entry not found", "TIMETABLE_NOT_FOUND", 404)
-        if not class_in_branch_admin_scope(conn, vendor_id, actor, int(existing_entry[0])):
-            raise AcademicLifecycleError("This timetable entry is outside your assigned branch", "FORBIDDEN", 403)
+        if not _class_in_actor_scope(conn, vendor_id, actor, actor_role, int(existing_entry[0])):
+            raise AcademicLifecycleError("This timetable entry is outside your assigned academic year", "FORBIDDEN", 403)
 
     # Serialize scheduling for a tenant and weekday on PostgreSQL. This closes the
     # check-then-insert race where two requests could otherwise create overlaps.
@@ -2232,8 +2378,8 @@ def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
 
 
 def delete_timetable_entry(conn, vendor_id, actor, actor_role, entry_id):
-    if actor_role != "branch_admin":
-        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
     cursor = conn.cursor()
     cursor.execute(
         "SELECT class_id FROM academic_timetable_entries WHERE id = ? AND vendor_id = ?",
@@ -2243,15 +2389,15 @@ def delete_timetable_entry(conn, vendor_id, actor, actor_role, entry_id):
     if not row:
         raise AcademicLifecycleError("Timetable entry not found", "TIMETABLE_NOT_FOUND", 404)
     class_id = int(row[0])
-    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
-        raise AcademicLifecycleError("This class is outside your assigned branch", "FORBIDDEN", 403)
+    if not _class_in_actor_scope(conn, vendor_id, actor, actor_role, class_id):
+        raise AcademicLifecycleError("This class is outside your assigned academic year", "FORBIDDEN", 403)
     cursor.execute("DELETE FROM academic_timetable_entries WHERE id = ? AND vendor_id = ?", (entry_id, vendor_id))
 
 
 def save_academic_calendar_event(conn, vendor_id, actor, actor_role, payload):
     ensure_academic_access_tables(conn)
-    if actor_role != "branch_admin":
-        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
     if not isinstance(payload, dict):
         raise AcademicLifecycleError("Academic calendar event payload must be an object")
     try:
@@ -2368,8 +2514,8 @@ def save_academic_calendar_event(conn, vendor_id, actor, actor_role, payload):
 
 
 def delete_academic_calendar_event(conn, vendor_id, actor, actor_role, event_id):
-    if actor_role != "branch_admin":
-        raise AcademicLifecycleError("Branch Admin permission required", "FORBIDDEN", 403)
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
     cursor = conn.cursor()
     cursor.execute("SELECT class_id FROM academic_calendar_events WHERE id = ? AND vendor_id = ?", (event_id, vendor_id))
     row = cursor.fetchone()

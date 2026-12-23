@@ -64,7 +64,7 @@ const RootRedirect = () => {
     return <Navigate to="/leave-management" replace />;
   }
   if (user?.role === 'year_admin') {
-    return <Navigate to="/institution-access" replace />;
+    return <Navigate to="/branch-classes" replace />;
   }
   if (user?.role === 'branch_admin') {
     return <Navigate to="/branch-classes" replace />;
@@ -108,7 +108,7 @@ const ProtectedRoute = ({ allowedRoles }) => {
   if (allowedRoles && !allowedRoles.includes(user.role)) {
     // If role not allowed, redirect to home or authorized page
     if (user.role === 'super_admin') return <Navigate to="/admin/vendors" replace />;
-    if (user.role === 'year_admin') return <Navigate to="/institution-access" replace />;
+    if (user.role === 'year_admin') return <Navigate to="/branch-classes" replace />;
     if (user.role === 'branch_admin') return <Navigate to="/branch-classes" replace />;
     if (user.role === 'faculty') return <Navigate to="/faculty-dashboard" replace />;
     if (user.role === 'staff') return <Navigate to="/leave-management" replace />;
@@ -135,7 +135,7 @@ const FeatureRoute = ({ anyOf, children }) => {
 const InstitutionClassesRoute = ({ children }) => {
   const { user } = useAuth();
   if (user?.role === 'branch_admin') return <Navigate to="/branch-classes" replace />;
-  if (user?.role === 'year_admin') return <Navigate to="/institution-access" replace />;
+  if (user?.role === 'year_admin') return <Navigate to="/branch-classes" replace />;
   const vertical = String(user?.vertical || '').trim().toLowerCase();
   if (!['school', 'college'].includes(vertical)) return children;
   if (['admin', 'vendor_admin', 'owner'].includes(user?.role)) {
@@ -220,7 +220,7 @@ function App() {
                 <Route path="/owner/advances" element={<FeatureRoute anyOf={['payroll', 'report_payroll']}><OwnerAdvances /></FeatureRoute>} />
               </Route>
 
-              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin']} />}>
+              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner']} />}>
                 <Route path="/institution-access" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="overview" /></FeatureRoute>} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner']} />}>
@@ -244,10 +244,12 @@ function App() {
               <Route element={<ProtectedRoute allowedRoles={['branch_admin']} />}>
                 <Route path="/branch-workspace" element={<Navigate to="/branch-classes" replace />} />
                 <Route path="/branch-year-admins" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="admins" /></FeatureRoute>} />
+                <Route path="/branch-faculty" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchWorkspace section="faculty" /></FeatureRoute>} />
+              </Route>
+              <Route element={<ProtectedRoute allowedRoles={['branch_admin', 'year_admin']} />}>
                 <Route path="/branch-classes" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><Classes branchSetup /></FeatureRoute>} />
                 <Route path="/branch-students" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchStudents /></FeatureRoute>} />
                 <Route path="/branch-practicals" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><PracticalGroups /></FeatureRoute>} />
-                <Route path="/branch-faculty" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchWorkspace section="faculty" /></FeatureRoute>} />
                 <Route path="/branch-subjects" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchWorkspace section="subjects" /></FeatureRoute>} />
                 <Route path="/branch-assignments" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchWorkspace section="assignments" /></FeatureRoute>} />
                 <Route path="/branch-timetable" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchWorkspace section="timetable" /></FeatureRoute>} />
@@ -257,10 +259,10 @@ function App() {
                 <Route path="/faculty-dashboard" element={<FeatureRoute anyOf={['bulk_image_attendance', 'classes', 'lecture_wise_reports']}><FacultyDashboard /></FeatureRoute>} />
                 <Route path="/faculty-students" element={<FeatureRoute anyOf={['bulk_image_attendance', 'classes']}><FacultyStudents /></FeatureRoute>} />
               </Route>
-              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'rector', 'hod', 'faculty', 'branch_admin']} />}>
+              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'rector', 'hod', 'faculty', 'year_admin']} />}>
                 <Route path="/bulk-image-attendance" element={<FeatureRoute anyOf={['bulk_image_attendance']}><BulkImageAttendance /></FeatureRoute>} />
               </Route>
-              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'faculty', 'branch_admin']} />}>
+              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'faculty', 'branch_admin', 'year_admin']} />}>
                 <Route path="/academic-attendance" element={<FeatureRoute anyOf={['bulk_image_attendance', 'classes', 'lecture_wise_reports']}><AcademicAttendance /></FeatureRoute>} />
                 <Route path="/academic-reports" element={<FeatureRoute anyOf={['bulk_image_attendance', 'classes', 'lecture_wise_reports']}><AcademicReports /></FeatureRoute>} />
               </Route>

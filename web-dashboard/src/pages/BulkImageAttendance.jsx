@@ -27,8 +27,12 @@ const BulkImageAttendance = () => {
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [classes, setClasses] = useState([]);
   const [selectedClass, setSelectedClass] = useState(() => {
-    const saved = localStorage.getItem('lastClassFilter');
-    return saved ? JSON.parse(saved) : { class_year: '', division: '', branch: '' };
+    try {
+      const saved = localStorage.getItem('lastClassFilter');
+      return saved ? JSON.parse(saved) : { id: '', class_year: '', division: '', branch: '' };
+    } catch (_) {
+      return { id: '', class_year: '', division: '', branch: '' };
+    }
   });
   const [selectedSubject, setSelectedSubject] = useState('');
   const [sessionError, setSessionError] = useState('');
@@ -62,7 +66,13 @@ const BulkImageAttendance = () => {
   const [frameViews, setFrameViews] = useState({}); // item id -> annotated | original
   const [faceViews, setFaceViews] = useState({}); // global face index -> face | portrait | lmk
   const selectedClassRecord = useMemo(
-    () => classes.find(c => c.class_year === selectedClass.class_year && c.division === selectedClass.division && c.branch === selectedClass.branch),
+    () => classes.find(c => (
+      selectedClass.id
+        ? String(c.id) === String(selectedClass.id)
+        : c.class_year === selectedClass.class_year
+          && c.division === selectedClass.division
+          && c.branch === selectedClass.branch
+    )),
     [classes, selectedClass],
   );
   const assignedSubjects = useMemo(() => {
@@ -200,6 +210,7 @@ const BulkImageAttendance = () => {
         const res = await axios.get(`${API_URL}/persons`, {
           params: {
             person_type: 'student',
+            class_id: selectedClassRecord?.id || selectedClass.id || '',
             class_year: selectedClass.class_year,
             division: selectedClass.division,
             branch: selectedClass.branch
@@ -225,15 +236,18 @@ const BulkImageAttendance = () => {
         setClasses(rows);
         if (user?.role === 'faculty' && rows.length === 1) {
           const onlyClass = {
+            id: rows[0].id,
             class_year: rows[0].class_year || '',
             division: rows[0].division || '',
             branch: rows[0].branch || '',
           };
           setSelectedClass(current => {
             const alreadySelected = rows.some(item =>
-              item.class_year === current.class_year
-              && item.division === current.division
-              && item.branch === current.branch
+              (current.id && String(item.id) === String(current.id))
+              || (!current.id
+                && item.class_year === current.class_year
+                && item.division === current.division
+                && item.branch === current.branch)
             );
             if (alreadySelected) return current;
             localStorage.setItem('lastClassFilter', JSON.stringify(onlyClass));
@@ -243,7 +257,19 @@ const BulkImageAttendance = () => {
       } catch (_) { }
     })();
     // Load threshold for selected class if any
-  }, [user, selectedClass.class_year, selectedClass.division, selectedClass.branch]);
+  }, [user, selectedClass.id, selectedClass.class_year, selectedClass.division, selectedClass.branch, selectedClassRecord?.id]);
+
+  useEffect(() => {
+    if (!selectedClassRecord?.id || String(selectedClass.id || '') === String(selectedClassRecord.id)) return;
+    const normalized = {
+      id: selectedClassRecord.id,
+      class_year: selectedClassRecord.class_year || '',
+      division: selectedClassRecord.division || '',
+      branch: selectedClassRecord.branch || '',
+    };
+    setSelectedClass(normalized);
+    localStorage.setItem('lastClassFilter', JSON.stringify(normalized));
+  }, [selectedClass.id, selectedClassRecord]);
 
   const fetchLectures = async () => {
     try {
@@ -299,6 +325,7 @@ const BulkImageAttendance = () => {
         const lec = lectures.find(l => String(l.id) === String(selectedLectureId));
         const sameLectureScope = lec
           && lec.subject === selectedSubject
+          && (!selectedClassRecord?.id || String(lec.class_id || '') === String(selectedClassRecord.id))
           && String(lec.class_year || '') === String(selectedClass.class_year || '')
           && String(lec.division || '') === String(selectedClass.division || '')
           && String(lec.branch || '') === String(selectedClass.branch || '');
@@ -310,6 +337,7 @@ const BulkImageAttendance = () => {
 
       const today = new Date().toLocaleDateString('en-CA');
       const match = lectures.find(l =>
+        (!selectedClassRecord?.id || String(l.class_id || '') === String(selectedClassRecord.id)) &&
         l.class_year === selectedClass.class_year &&
         l.division === selectedClass.division &&
         l.branch === selectedClass.branch &&
@@ -327,12 +355,13 @@ const BulkImageAttendance = () => {
         localStorage.setItem('active_lecture_id', String(match.id));
         setSessionError('');
       } else {
-        const mapped = classes.find(c => c.class_year === selectedClass.class_year && c.division === selectedClass.division && c.branch === selectedClass.branch)?.mapped_subjects || [];
+        const mapped = selectedClassRecord?.mapped_subjects || [];
         const matchRow = mapped.find(m => m.subject === selectedSubject);
         const autoTeacher = matchRow?.faculty || '';
 
         try {
           const res = await axios.post(`${API_URL}/bulk-attendance/lectures`, {
+            class_id: selectedClassRecord?.id,
             class_year: selectedClass.class_year,
             division: selectedClass.division,
             branch: selectedClass.branch,
@@ -355,7 +384,7 @@ const BulkImageAttendance = () => {
       }
     };
     manageLectureAssoc();
-  }, [selectedClass, selectedSubject, selectedSchedule, lectures]); // Re-evaluate when the server lecture list is refreshed.
+  }, [selectedClass, selectedClassRecord, selectedSubject, selectedSchedule, lectures]); // Re-evaluate when the server lecture list is refreshed.
 
   // Fetch roster whenever selected lecture changes
   useEffect(() => {
@@ -412,15 +441,21 @@ const BulkImageAttendance = () => {
     // If we have a stored batchId, verify it still exists in the backend
     if (batchId) {
       try {
-        await axios.get(`${API_URL}/class-batch/status?batch_id=${batchId}`);
-        return batchId; // batch is valid
+        const status = await axios.get(`${API_URL}/class-batch/status?batch_id=${batchId}`);
+        const batchClassId = status.data?.batch?.class_id;
+        if (!selectedClassRecord?.id || String(batchClassId || '') === String(selectedClassRecord.id)) {
+          return batchId; // batch is valid for the selected exact class
+        }
       } catch (e) {
-        // Batch is stale/gone — clear it and create a new one
-        if (batchLsKey) localStorage.removeItem(batchLsKey);
-        setBatchId('');
+        // Batch is stale/gone; the cleanup below prepares a new draft.
       }
+      if (batchLsKey) localStorage.removeItem(batchLsKey);
+      setBatchId('');
     }
-    const res = await axios.post(`${API_URL}/class-batch/start`, selectedClass);
+    const res = await axios.post(`${API_URL}/class-batch/start`, {
+      ...selectedClass,
+      class_id: selectedClassRecord?.id,
+    });
     const id = res.data?.batch_id;
     if (id) {
       if (batchLsKey) localStorage.setItem(batchLsKey, id);
@@ -1002,10 +1037,12 @@ const BulkImageAttendance = () => {
         <div className="flex flex-wrap items-center gap-3">
           <SearchableSelect
             className="p-2 border rounded-lg bg-white appearance-none pr-8 relative"
-            value={`${selectedClass.class_year}|${selectedClass.division}|${selectedClass.branch}`}
+            value={selectedClassRecord?.id ? String(selectedClassRecord.id) : ''}
             onChange={(e) => {
-              const [y, d, b] = e.target.value.split('|');
-              const newClass = { class_year: y || '', division: d || '', branch: b || '' };
+              const row = classes.find(item => String(item.id) === String(e.target.value));
+              const newClass = row
+                ? { id: row.id, class_year: row.class_year || '', division: row.division || '', branch: row.branch || '' }
+                : { id: '', class_year: '', division: '', branch: '' };
               setSelectedClass(newClass);
               localStorage.setItem('lastClassFilter', JSON.stringify(newClass));
               setSelectedSubject(''); // reset subject on class change
@@ -1014,9 +1051,9 @@ const BulkImageAttendance = () => {
               setSelectedLectureId('');
             }}
           >
-            <option value="||">Select Class Scope</option>
+            <option value="">Select Class Scope</option>
             {classes.map(c => (
-              <option key={c.id} value={`${c.class_year}|${c.division}|${c.branch}`}>
+              <option key={c.id} value={String(c.id)}>
                 {c.label || `${c.class_year} ${c.branch} ${c.division}`}
               </option>
             ))}
@@ -1043,7 +1080,7 @@ const BulkImageAttendance = () => {
           )}
 
           {(() => {
-            const currentClass = selectedClass && selectedClass.class_year ? classes.find(c => c.class_year === selectedClass.class_year && c.division === selectedClass.division && c.branch === selectedClass.branch) : null;
+            const currentClass = selectedClassRecord || null;
             const mapped = currentClass?.mapped_subjects || [];
 
             if (!currentClass) {
@@ -1070,7 +1107,7 @@ const BulkImageAttendance = () => {
 
           {(() => {
             if (!selectedSubject) return null;
-            const currentClass = classes.find(c => c.class_year === selectedClass.class_year && c.division === selectedClass.division && c.branch === selectedClass.branch);
+            const currentClass = selectedClassRecord;
             const sub = (currentClass?.mapped_subjects || []).find(m => m.subject === selectedSubject);
             if (sub && sub.faculty) {
               return <span className="text-sm font-medium text-slate-600 bg-slate-100 px-3 py-1.5 rounded-lg border border-slate-200">Teacher: {sub.faculty}</span>;

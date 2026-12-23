@@ -57,7 +57,7 @@ from services.login_identity_service import (
 )
 from services.academic_access_service import (
     branch_admin_can_access_student,
-    class_in_branch_admin_scope,
+    class_in_academic_actor_scope,
     list_academic_access,
 )
 
@@ -205,8 +205,8 @@ def person_image(person_id):
             from services.academic_access_service import faculty_can_access_student
             if not faculty_can_access_student(conn, vendor_id, g.username, person_id):
                 return jsonify({"error": "Face image not found"}), 404
-        if getattr(g, "user_role", None) == "branch_admin" and not branch_admin_can_access_student(
-            conn, vendor_id, g.username, person_id,
+        if getattr(g, "user_role", None) in {"branch_admin", "year_admin"} and not branch_admin_can_access_student(
+            conn, vendor_id, g.username, person_id, g.user_role,
         ):
             return jsonify({"error": "Face image not found"}), 404
         if vendor_id:
@@ -623,8 +623,8 @@ def get_persons():
                 "division": lecture_row[1],
                 "branch": lecture_row[2],
             })
-    elif vendor_id and getattr(g, "user_role", None) == "branch_admin":
-        access = list_academic_access(conn, vendor_id, g.username, "branch_admin")
+    elif vendor_id and getattr(g, "user_role", None) in {"branch_admin", "year_admin"}:
+        access = list_academic_access(conn, vendor_id, g.username, g.user_role)
         assigned_classes = access.get("classes") or []
     try:
         c.execute(query, params)
@@ -643,7 +643,7 @@ def get_persons():
     class_year = request.args.get("class_year")
     division = request.args.get("division")
     branch = request.args.get("branch")
-    if getattr(g, "user_role", None) == "branch_admin" and class_id:
+    if getattr(g, "user_role", None) in {"branch_admin", "year_admin"} and class_id:
         if not any(str(scope.get("id")) == str(class_id) for scope in (assigned_classes or [])):
             conn.close()
             return jsonify({"error": "This class is outside your assigned branch"}), 403
@@ -729,7 +729,7 @@ def upload_face():
     # Auth Check
     caller_vendor_id, error = authenticate_vendor_access()
     if error: return error
-    if getattr(g, "user_role", None) not in {"super_admin", "vendor_admin", "admin", "branch_admin"}:
+    if getattr(g, "user_role", None) not in {"super_admin", "vendor_admin", "admin", "year_admin"}:
         return jsonify({"error": "Vendor administrator access is required to enrol people"}), 403
 
     data = request.get_json(silent=True) or {}
@@ -808,11 +808,11 @@ def upload_face():
     if not name:
         return jsonify({"error": "Missing name"}), 400
 
-    if getattr(g, "user_role", None) == "branch_admin" and person_id:
+    if getattr(g, "user_role", None) == "year_admin" and person_id:
         scope_conn = get_db_connection()
         try:
             if not branch_admin_can_access_student(
-                scope_conn, vendor_id, g.username, person_id,
+                scope_conn, vendor_id, g.username, person_id, g.user_role,
             ):
                 return jsonify({"error": "This student is outside your assigned branch"}), 403
         finally:
@@ -985,10 +985,10 @@ def upload_face():
             class_row = class_cursor.fetchone()
             if not class_row:
                 return jsonify({"error": "The selected class does not belong to this business"}), 400
-            if getattr(g, "user_role", None) == "branch_admin" and not class_in_branch_admin_scope(
-                class_conn, vendor_id, g.username, submitted_class_id,
+            if getattr(g, "user_role", None) == "year_admin" and not class_in_academic_actor_scope(
+                class_conn, vendor_id, g.username, g.user_role, submitted_class_id,
             ):
-                return jsonify({"error": "This class is outside your assigned branch"}), 403
+                return jsonify({"error": "This class is outside your assigned academic year"}), 403
             if class_row[3] and str(class_row[7] or '').upper() != 'ACTIVE':
                 return jsonify({"error": "The selected class is no longer active"}), 409
             class_year, division, branch = class_row[0], class_row[1], class_row[2]
@@ -1110,11 +1110,11 @@ def upload_face():
                     person_id = str(row_id[0] if not isinstance(row_id, dict) else row_id.get("id"))
                     logger.info(f"[UPLOAD] Auto-matched name '{name}' to existing ID {person_id}")
 
-        if getattr(g, "user_role", None) == "branch_admin" and person_id and not branch_admin_can_access_student(
-            conn_check, vendor_id, g.username, person_id,
+        if getattr(g, "user_role", None) == "year_admin" and person_id and not branch_admin_can_access_student(
+            conn_check, vendor_id, g.username, person_id, g.user_role,
         ):
             conn_check.close()
-            return jsonify({"error": "A matching student exists outside your assigned branch. Ask the College Admin to review or transfer the record."}), 403
+            return jsonify({"error": "A matching student exists outside your assigned academic year. Ask the Branch Admin to coordinate the transfer."}), 403
 
         if is_student_vertical(vertical) and student_number and not person_id:
             # Only block if we STILL haven't found a person to update
@@ -2883,7 +2883,7 @@ def update_person_status(person_id):
     if error:
         return error
 
-    if getattr(g, "user_role", None) not in {"admin", "vendor_admin", "owner", "super_admin", "branch_admin"}:
+    if getattr(g, "user_role", None) not in {"admin", "vendor_admin", "owner", "super_admin", "year_admin"}:
         return jsonify({"error": "Admin privileges required to update student lifecycle status"}), 403
 
     data = request.get_json(silent=True) or {}
@@ -2913,10 +2913,10 @@ def update_person_status(person_id):
     set_row_factory(conn)
     c = conn.cursor()
     try:
-        if getattr(g, "user_role", None) == "branch_admin" and not branch_admin_can_access_student(
-            conn, vendor_id, g.username, person_id,
+        if getattr(g, "user_role", None) == "year_admin" and not branch_admin_can_access_student(
+            conn, vendor_id, g.username, person_id, g.user_role,
         ):
-            return jsonify({"error": "This student is outside your assigned branch"}), 403
+            return jsonify({"error": "This student is outside your assigned academic year"}), 403
         acquire_vendor_mutation_locks(conn, [vendor_id])
         vertical = vendor_vertical(c, vendor_id) if vendor_id else ""
         c.execute(

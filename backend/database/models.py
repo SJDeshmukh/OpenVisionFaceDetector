@@ -606,6 +606,7 @@ class ClassBatch(Base):
     __tablename__ = 'class_batches'
     id = Column(String(255), primary_key=True)
     vendor_id = Column(Integer)
+    class_id = Column(Integer)
     class_year = Column(String(50))
     division = Column(String(50))
     branch = Column(String(255))

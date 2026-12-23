@@ -740,7 +740,7 @@ def _init_pg_schema_on_conn(conn):
         "CREATE TABLE IF NOT EXISTS vendor_device_tokens (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), device_id TEXT, fcm_token TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, fcm_token))",
         "CREATE INDEX IF NOT EXISTS idx_vendor_device_tokens_vendor ON vendor_device_tokens(vendor_id)",
         "CREATE TABLE IF NOT EXISTS person_embeddings (id SERIAL PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), person_id INTEGER REFERENCES faces(id), class_year TEXT, division TEXT, branch TEXT, vec BYTEA, dim INTEGER, struct_vec BYTEA, landmarks_3d TEXT, model_version TEXT DEFAULT 'adaface-ir101-webface12m-v1', quality_score REAL, source TEXT DEFAULT 'registration', status TEXT DEFAULT 'trusted', confirmed_by TEXT, confirmed_at TIMESTAMP, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
-        "CREATE TABLE IF NOT EXISTS class_batches (id TEXT PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), class_year TEXT, division TEXT, branch TEXT, status TEXT DEFAULT 'active', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS class_batches (id TEXT PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), class_id INTEGER, class_year TEXT, division TEXT, branch TEXT, status TEXT DEFAULT 'active', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS class_batch_items (id TEXT PRIMARY KEY, batch_id TEXT REFERENCES class_batches(id), seq INTEGER, image_b64 TEXT, annotated_b64 TEXT, faces_json TEXT, status TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_staff (id SERIAL PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), name TEXT, email TEXT, role TEXT, pin TEXT, department TEXT, navbar_items TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_workflows (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), name TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, is_active INTEGER NOT NULL DEFAULT 1, created_by TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, version))",
@@ -1035,6 +1035,7 @@ def _init_pg_schema_on_conn(conn):
         ("lectures", "program_id", "INTEGER"),
         ("lectures", "academic_calendar_event_id", "INTEGER"),
         ("lectures", "timetable_entry_id", "INTEGER"),
+        ("class_batches", "class_id", "INTEGER"),
         ("person_embeddings", "struct_vec", "BYTEA"),
         ("person_embeddings", "landmarks_3d", "TEXT"),
         ("person_embeddings", "model_version", "TEXT DEFAULT 'faceplugin-onnx-v1'"),
@@ -1058,6 +1059,11 @@ def _init_pg_schema_on_conn(conn):
             run_migration(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {col_type}", f"Add {col} to {table}")
         else:
             run_migration(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}", f"Add {col} to {table}")
+
+    run_migration(
+        "CREATE INDEX IF NOT EXISTS idx_class_batches_class ON class_batches(vendor_id, class_id, status)",
+        "Index exact academic class batches",
+    )
 
     try:
         cur.execute("UPDATE faces SET student_status = 'active' WHERE student_status IS NULL")
@@ -1412,7 +1418,7 @@ def init_sqlite_schema(conn):
         "CREATE TABLE IF NOT EXISTS vendor_device_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, device_id TEXT, fcm_token TEXT NOT NULL, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, fcm_token))",
         "CREATE INDEX IF NOT EXISTS idx_vendor_device_tokens_vendor ON vendor_device_tokens(vendor_id)",
         "CREATE TABLE IF NOT EXISTS person_embeddings (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, person_id INTEGER, class_year TEXT, division TEXT, branch TEXT, vec BLOB, dim INTEGER, struct_vec BLOB, landmarks_3d TEXT, model_version TEXT DEFAULT 'adaface-ir101-webface12m-v1', quality_score REAL, source TEXT DEFAULT 'registration', status TEXT DEFAULT 'trusted', confirmed_by TEXT, confirmed_at DATETIME, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
-        "CREATE TABLE IF NOT EXISTS class_batches (id TEXT PRIMARY KEY, vendor_id INTEGER, class_year TEXT, division TEXT, branch TEXT, status TEXT DEFAULT 'active', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS class_batches (id TEXT PRIMARY KEY, vendor_id INTEGER, class_id INTEGER, class_year TEXT, division TEXT, branch TEXT, status TEXT DEFAULT 'active', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS class_batch_items (id TEXT PRIMARY KEY, batch_id TEXT, seq INTEGER, image_b64 TEXT, annotated_b64 TEXT, faces_json TEXT, status TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_staff (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, name TEXT, email TEXT, role TEXT, pin TEXT, department TEXT, navbar_items TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_workflows (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, is_active INTEGER NOT NULL DEFAULT 1, created_by TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, version))",
@@ -1708,6 +1714,18 @@ def init_sqlite_schema(conn):
             cur.execute(f"ALTER TABLE lectures ADD COLUMN {col}")
         except Exception:
             pass
+
+    try:
+        cur.execute("ALTER TABLE class_batches ADD COLUMN class_id INTEGER")
+    except Exception:
+        pass
+    try:
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_class_batches_class "
+            "ON class_batches(vendor_id, class_id, status)"
+        )
+    except Exception:
+        pass
 
     for col in ["device_id TEXT", "platform TEXT", "last_active DATETIME", "created_at DATETIME"]:
         try:

@@ -41,13 +41,14 @@ from services.academic_access_service import (
     replace_year_admin_scopes,
     branch_admin_can_manage_year_admin,
     branch_admin_can_access_student,
-    class_in_branch_admin_scope,
+    class_in_academic_actor_scope,
     save_timetable_entry,
     save_timetable_settings,
     save_academic_calendar_event,
     save_academic_event_type,
     save_academic_subject,
     save_institution_holiday,
+    update_academic_subject,
 )
 from services.promotion_queue_service import (
     COLLEGE_ADMIN_ROLES,
@@ -110,18 +111,33 @@ def _branch_admin_error():
     return None
 
 
+def _year_admin_error():
+    if getattr(g, "user_role", None) != "year_admin":
+        return jsonify({"error": "Year Admin permission required", "code": "FORBIDDEN"}), 403
+    if not getattr(g, "vendor_id", None):
+        return jsonify({"error": "Vendor context is required", "code": "MISSING_VENDOR"}), 400
+    return None
+
+
 @academic_bp.route("/academic/practicals", methods=["GET", "POST"])
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_practicals():
-    role_error = _branch_admin_error()
-    if role_error:
-        return role_error
+    if g.user_role not in {"year_admin", "branch_admin"}:
+        return jsonify({"error": "Academic administrator permission required", "code": "FORBIDDEN"}), 403
+    if request.method == "POST":
+        role_error = _year_admin_error()
+        if role_error:
+            return role_error
     conn = get_db_connection()
     try:
         if request.method == "GET":
-            return jsonify({"success": True, "practicals": list_practicals(conn, g.vendor_id, g.username)})
-        practical_id = save_practical(conn, g.vendor_id, g.username, request.get_json(silent=True) or {})
+            return jsonify({"success": True, "practicals": list_practicals(
+                conn, g.vendor_id, g.username, g.user_role,
+            )})
+        practical_id = save_practical(
+            conn, g.vendor_id, g.username, request.get_json(silent=True) or {}, g.user_role,
+        )
         conn.commit()
         log_audit("academic_practical_saved", {"practical_id": practical_id}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True, "id": practical_id}), 201
@@ -136,12 +152,12 @@ def academic_practicals():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_practical_delete(practical_id):
-    role_error = _branch_admin_error()
+    role_error = _year_admin_error()
     if role_error:
         return role_error
     conn = get_db_connection()
     try:
-        delete_practical(conn, g.vendor_id, g.username, practical_id)
+        delete_practical(conn, g.vendor_id, g.username, practical_id, g.user_role)
         conn.commit()
         log_audit("academic_practical_deleted", {"practical_id": practical_id}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True})
@@ -156,12 +172,14 @@ def academic_practical_delete(practical_id):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_practical_group_save():
-    role_error = _branch_admin_error()
+    role_error = _year_admin_error()
     if role_error:
         return role_error
     conn = get_db_connection()
     try:
-        group_id = save_practical_group(conn, g.vendor_id, g.username, request.get_json(silent=True) or {})
+        group_id = save_practical_group(
+            conn, g.vendor_id, g.username, request.get_json(silent=True) or {}, g.user_role,
+        )
         conn.commit()
         return jsonify({"success": True, "id": group_id}), 201
     except Exception as exc:
@@ -175,7 +193,7 @@ def academic_practical_group_save():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_practical_group_members_save(group_id):
-    role_error = _branch_admin_error()
+    role_error = _year_admin_error()
     if role_error:
         return role_error
     conn = get_db_connection()
@@ -183,6 +201,7 @@ def academic_practical_group_members_save(group_id):
         count = replace_practical_group_members(
             conn, g.vendor_id, g.username, group_id,
             (request.get_json(silent=True) or {}).get("person_ids") or [],
+            g.user_role,
         )
         conn.commit()
         log_audit("academic_practical_members_saved", {"group_id": group_id, "student_count": count}, target_vendor_id=g.vendor_id)
@@ -198,12 +217,12 @@ def academic_practical_group_members_save(group_id):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_practical_group_delete(group_id):
-    role_error = _branch_admin_error()
+    role_error = _year_admin_error()
     if role_error:
         return role_error
     conn = get_db_connection()
     try:
-        delete_practical_group(conn, g.vendor_id, g.username, group_id)
+        delete_practical_group(conn, g.vendor_id, g.username, group_id, g.user_role)
         conn.commit()
         return jsonify({"success": True})
     except Exception as exc:
@@ -441,7 +460,7 @@ def academic_branch_admin_delete(username):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_timetable_save():
-    if g.user_role != "branch_admin":
+    if g.user_role != "year_admin":
         return jsonify({"error": "Academic timetable permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -461,7 +480,7 @@ def academic_timetable_save():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_timetable_settings_save():
-    if g.user_role != "branch_admin":
+    if g.user_role != "year_admin":
         return jsonify({"error": "Academic timetable permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -490,7 +509,7 @@ def academic_timetable_settings_save():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_timetable_delete(entry_id):
-    if g.user_role != "branch_admin":
+    if g.user_role != "year_admin":
         return jsonify({"error": "Academic timetable permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -510,7 +529,7 @@ def academic_timetable_delete(entry_id):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_event_type_save():
-    if g.user_role != "branch_admin":
+    if g.user_role != "year_admin":
         return jsonify({"error": "Academic calendar permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -531,7 +550,7 @@ def academic_event_type_save():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_event_type_delete(event_type_id):
-    if g.user_role != "branch_admin":
+    if g.user_role != "year_admin":
         return jsonify({"error": "Academic calendar permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -551,7 +570,7 @@ def academic_event_type_delete(event_type_id):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_calendar_event_save():
-    if g.user_role != "branch_admin":
+    if g.user_role != "year_admin":
         return jsonify({"error": "Academic calendar permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -572,7 +591,7 @@ def academic_calendar_event_save():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_calendar_event_delete(event_id):
-    if g.user_role != "branch_admin":
+    if g.user_role != "year_admin":
         return jsonify({"error": "Academic calendar permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -652,11 +671,13 @@ def academic_institution_holiday_delete(holiday_id):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_subject_save():
-    if g.user_role != "branch_admin":
-        return jsonify({"error": "Branch Admin permission required", "code": "FORBIDDEN"}), 403
+    if g.user_role != "year_admin":
+        return jsonify({"error": "Year Admin permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
-        save_academic_subject(conn, g.vendor_id, g.username, request.get_json(silent=True) or {})
+        save_academic_subject(
+            conn, g.vendor_id, g.username, request.get_json(silent=True) or {}, g.user_role,
+        )
         conn.commit()
         log_audit("academic_subject_saved", {}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True}), 201
@@ -671,21 +692,17 @@ def academic_subject_save():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_subject_update(subject_id):
-    if g.user_role != "branch_admin":
-        return jsonify({"error": "Branch Admin permission required", "code": "FORBIDDEN"}), 403
+    if g.user_role != "year_admin":
+        return jsonify({"error": "Year Admin permission required", "code": "FORBIDDEN"}), 403
     data = request.get_json(silent=True) or {}
     name = str(data.get("name") or "").strip()
     if not name:
         return jsonify({"error": "Subject name is required"}), 400
     conn = get_db_connection()
     try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "UPDATE academic_subjects SET name = %s WHERE id = %s AND vendor_id = %s",
-                (name, subject_id, g.vendor_id),
-            )
-            if cur.rowcount == 0:
-                return jsonify({"error": "Subject not found"}), 404
+        update_academic_subject(
+            conn, g.vendor_id, g.username, g.user_role, subject_id, name,
+        )
         conn.commit()
         log_audit("academic_subject_updated", {"subject_id": subject_id, "name": name}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True})
@@ -700,11 +717,11 @@ def academic_subject_update(subject_id):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_subject_delete(subject_id):
-    if g.user_role != "branch_admin":
-        return jsonify({"error": "Branch Admin permission required", "code": "FORBIDDEN"}), 403
+    if g.user_role != "year_admin":
+        return jsonify({"error": "Year Admin permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
-        delete_academic_subject(conn, g.vendor_id, g.username, subject_id)
+        delete_academic_subject(conn, g.vendor_id, g.username, subject_id, g.user_role)
         conn.commit()
         log_audit("academic_subject_deleted", {"subject_id": subject_id}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True})
@@ -719,7 +736,7 @@ def academic_subject_delete(subject_id):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_faculty_assignment_create():
-    if g.user_role != "branch_admin":
+    if g.user_role != "year_admin":
         return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -739,7 +756,7 @@ def academic_faculty_assignment_create():
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_faculty_assignment_delete(assignment_id):
-    if g.user_role != "branch_admin":
+    if g.user_role != "year_admin":
         return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -758,30 +775,15 @@ def academic_faculty_assignment_delete(assignment_id):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_faculty_scope_assignment_update(assignment_id):
-    if g.user_role != "branch_admin":
+    if g.user_role != "year_admin":
         return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
     data = request.get_json(silent=True) or {}
     conn = get_db_connection()
     try:
-        with conn.cursor() as cur:
-            cur.execute(
-                """UPDATE faculty_scope_assignments
-                   SET faculty_username = COALESCE(NULLIF(%s, ''), faculty_username),
-                       year_of_study = COALESCE(%s, year_of_study),
-                       semester = %s,
-                       subject_name = COALESCE(NULLIF(%s, ''), subject_name)
-                   WHERE id = %s AND vendor_id = %s""",
-                (
-                    str(data.get("faculty_username") or "").strip(),
-                    int(data["year_of_study"]) if data.get("year_of_study") else None,
-                    int(data["semester"]) if data.get("semester") else None,
-                    str(data.get("subject_name") or "").strip(),
-                    assignment_id,
-                    g.vendor_id,
-                ),
-            )
-            if cur.rowcount == 0:
-                return jsonify({"error": "Assignment not found"}), 404
+        remove_faculty_scope_assignment(
+            conn, g.vendor_id, g.username, g.user_role, assignment_id,
+        )
+        assign_faculty(conn, g.vendor_id, g.username, g.user_role, data)
         conn.commit()
         log_audit("faculty_scope_assignment_updated", {"assignment_id": assignment_id}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True})
@@ -856,7 +858,7 @@ def academic_faculty_login_delete(username):
 @require_auth()
 @require_feature("academic_management", "classes")
 def academic_faculty_scope_assignment_delete(assignment_id):
-    if g.user_role != "branch_admin":
+    if g.user_role != "year_admin":
         return jsonify({"error": "Academic access permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
@@ -1252,7 +1254,7 @@ def academic_enrollments():
 @require_feature("academic_management", "classes")
 def transfer_student_enrollment():
     """Move a student to a new academic class without rewriting history."""
-    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
+    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"year_admin"}):
         return jsonify({"error": "Student transfer permission required", "code": "FORBIDDEN"}), 403
     data = request.get_json(silent=True) or {}
     try:
@@ -1270,11 +1272,15 @@ def transfer_student_enrollment():
 
     conn = get_db_connection()
     try:
-        if g.user_role == "branch_admin":
-            if not branch_admin_can_access_student(conn, g.vendor_id, g.username, person_id):
-                return jsonify({"error": "The student is outside your assigned branch", "code": "FORBIDDEN"}), 403
-            if not class_in_branch_admin_scope(conn, g.vendor_id, g.username, class_id):
-                return jsonify({"error": "The target class is outside your assigned branch", "code": "FORBIDDEN"}), 403
+        if g.user_role == "year_admin":
+            if not branch_admin_can_access_student(
+                conn, g.vendor_id, g.username, person_id, g.user_role,
+            ):
+                return jsonify({"error": "The student is outside your assigned academic year", "code": "FORBIDDEN"}), 403
+            if not class_in_academic_actor_scope(
+                conn, g.vendor_id, g.username, g.user_role, class_id,
+            ):
+                return jsonify({"error": "The target class is outside your assigned academic year", "code": "FORBIDDEN"}), 403
 
         cursor = conn.cursor()
         cursor.execute(
@@ -1341,14 +1347,14 @@ def transfer_student_enrollment():
 @require_feature("academic_management", "classes")
 def student_enrollment_history(person_id):
     """Show every academic home and correction without rewriting old rows."""
-    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
+    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin", "year_admin"}):
         return jsonify({"error": "Student history permission required", "code": "FORBIDDEN"}), 403
     conn = get_db_connection()
     try:
-        if g.user_role == "branch_admin" and not branch_admin_can_access_student(
-            conn, g.vendor_id, g.username, person_id,
+        if g.user_role in {"branch_admin", "year_admin"} and not branch_admin_can_access_student(
+            conn, g.vendor_id, g.username, person_id, g.user_role,
         ):
-            return jsonify({"error": "The student is outside your assigned branch", "code": "FORBIDDEN"}), 403
+            return jsonify({"error": "The student is outside your assigned academic scope", "code": "FORBIDDEN"}), 403
         cursor = conn.cursor()
         cursor.execute(
             "SELECT id, name FROM faces WHERE id = ? AND vendor_id = ?",
@@ -1372,7 +1378,7 @@ def student_enrollment_history(person_id):
 @require_feature("academic_management", "classes")
 def correct_student_enrollment():
     """Replace an incorrect active enrollment while preserving it as CORRECTED."""
-    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"branch_admin"}):
+    if g.user_role not in (INSTITUTION_ADMIN_ROLES | {"year_admin"}):
         return jsonify({"error": "Enrollment correction permission required", "code": "FORBIDDEN"}), 403
     data = request.get_json(silent=True) or {}
     try:
@@ -1390,11 +1396,15 @@ def correct_student_enrollment():
 
     conn = get_db_connection()
     try:
-        if g.user_role == "branch_admin":
-            if not branch_admin_can_access_student(conn, g.vendor_id, g.username, person_id):
-                return jsonify({"error": "The student is outside your assigned branch", "code": "FORBIDDEN"}), 403
-            if not class_in_branch_admin_scope(conn, g.vendor_id, g.username, class_id):
-                return jsonify({"error": "The corrected class is outside your assigned branch", "code": "FORBIDDEN"}), 403
+        if g.user_role == "year_admin":
+            if not branch_admin_can_access_student(
+                conn, g.vendor_id, g.username, person_id, g.user_role,
+            ):
+                return jsonify({"error": "The student is outside your assigned academic year", "code": "FORBIDDEN"}), 403
+            if not class_in_academic_actor_scope(
+                conn, g.vendor_id, g.username, g.user_role, class_id,
+            ):
+                return jsonify({"error": "The corrected class is outside your assigned academic year", "code": "FORBIDDEN"}), 403
 
         cursor = conn.cursor()
         cursor.execute(

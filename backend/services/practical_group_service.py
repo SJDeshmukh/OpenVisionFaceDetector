@@ -6,7 +6,7 @@ import json
 import math
 
 from services.academic_lifecycle_service import AcademicLifecycleError
-from services.academic_access_service import class_in_branch_admin_scope, ensure_academic_access_tables
+from services.academic_access_service import class_in_academic_actor_scope, ensure_academic_access_tables
 from services.person_scope_service import class_scope_matches, person_type_for
 
 
@@ -61,13 +61,13 @@ def _clean_text(value, label, max_length, required=True):
     return text
 
 
-def _scoped_class(conn, vendor_id, actor, class_id):
+def _scoped_class(conn, vendor_id, actor, actor_role, class_id):
     try:
         class_id = int(class_id)
     except (TypeError, ValueError) as exc:
         raise AcademicLifecycleError("Select a valid class") from exc
-    if not class_in_branch_admin_scope(conn, vendor_id, actor, class_id):
-        raise AcademicLifecycleError("This class is outside your assigned branch", "FORBIDDEN", 403)
+    if not class_in_academic_actor_scope(conn, vendor_id, actor, actor_role, class_id):
+        raise AcademicLifecycleError("This class is outside your assigned academic scope", "FORBIDDEN", 403)
     cursor = conn.cursor()
     cursor.execute(
         """SELECT id, academic_session_id, program_id, year_of_study, semester,
@@ -176,11 +176,17 @@ def _replace_members(conn, vendor_id, actor, practical_id, group_id, person_ids,
     return len(normalized)
 
 
-def save_practical(conn, vendor_id, actor, payload):
+def _require_year_admin(actor_role):
+    if actor_role != "year_admin":
+        raise AcademicLifecycleError("Year Admin permission required", "FORBIDDEN", 403)
+
+
+def save_practical(conn, vendor_id, actor, payload, actor_role="year_admin"):
     ensure_practical_group_tables(conn)
+    _require_year_admin(actor_role)
     if not isinstance(payload, dict):
         raise AcademicLifecycleError("Practical configuration must be an object")
-    class_row = _scoped_class(conn, vendor_id, actor, payload.get("class_id"))
+    class_row = _scoped_class(conn, vendor_id, actor, actor_role, payload.get("class_id"))
     name = _clean_text(payload.get("name"), "Practical name", 120)
     subject_name = _clean_text(payload.get("subject_name"), "Subject", 150)
     session_type = _clean_text(payload.get("session_type") or "Practical/Lab", "Session type", 60)
@@ -202,7 +208,9 @@ def save_practical(conn, vendor_id, actor, payload):
             (practical_id, vendor_id),
         )
         existing = cursor.fetchone()
-        if not existing or not class_in_branch_admin_scope(conn, vendor_id, actor, int(existing[0])):
+        if not existing or not class_in_academic_actor_scope(
+            conn, vendor_id, actor, actor_role, int(existing[0]),
+        ):
             raise AcademicLifecycleError("Practical not found", "PRACTICAL_NOT_FOUND", 404)
         if int(existing[0]) != int(class_row["id"]):
             cursor.execute(
@@ -284,8 +292,9 @@ def save_practical(conn, vendor_id, actor, payload):
     return practical_id
 
 
-def save_practical_group(conn, vendor_id, actor, payload):
+def save_practical_group(conn, vendor_id, actor, payload, actor_role="year_admin"):
     ensure_practical_group_tables(conn)
+    _require_year_admin(actor_role)
     try:
         practical_id = int(payload.get("practical_id"))
     except (TypeError, ValueError) as exc:
@@ -293,7 +302,9 @@ def save_practical_group(conn, vendor_id, actor, payload):
     cursor = conn.cursor()
     cursor.execute("SELECT class_id FROM academic_practicals WHERE id = ? AND vendor_id = ?", (practical_id, vendor_id))
     practical = cursor.fetchone()
-    if not practical or not class_in_branch_admin_scope(conn, vendor_id, actor, int(practical[0])):
+    if not practical or not class_in_academic_actor_scope(
+        conn, vendor_id, actor, actor_role, int(practical[0]),
+    ):
         raise AcademicLifecycleError("Practical not found", "PRACTICAL_NOT_FOUND", 404)
     name = _clean_text(payload.get("name"), "Group name", 80)
     group_id = payload.get("id")
@@ -320,8 +331,11 @@ def save_practical_group(conn, vendor_id, actor, payload):
     return int(cursor.lastrowid)
 
 
-def replace_practical_group_members(conn, vendor_id, actor, group_id, person_ids):
+def replace_practical_group_members(
+    conn, vendor_id, actor, group_id, person_ids, actor_role="year_admin",
+):
     ensure_practical_group_tables(conn)
+    _require_year_admin(actor_role)
     cursor = conn.cursor()
     cursor.execute(
         """SELECT g.practical_id, p.class_id FROM academic_practical_groups g
@@ -333,12 +347,13 @@ def replace_practical_group_members(conn, vendor_id, actor, group_id, person_ids
     if not row:
         raise AcademicLifecycleError("Practical group not found", "GROUP_NOT_FOUND", 404)
     practical_id, class_id = int(row[0]), int(row[1])
-    class_row = _scoped_class(conn, vendor_id, actor, class_id)
+    class_row = _scoped_class(conn, vendor_id, actor, actor_role, class_id)
     return _replace_members(conn, vendor_id, actor, practical_id, int(group_id), person_ids, class_row)
 
 
-def delete_practical_group(conn, vendor_id, actor, group_id):
+def delete_practical_group(conn, vendor_id, actor, group_id, actor_role="year_admin"):
     ensure_practical_group_tables(conn)
+    _require_year_admin(actor_role)
     cursor = conn.cursor()
     cursor.execute(
         """SELECT p.class_id FROM academic_practical_groups g JOIN academic_practicals p
@@ -347,37 +362,52 @@ def delete_practical_group(conn, vendor_id, actor, group_id):
         (group_id, vendor_id),
     )
     row = cursor.fetchone()
-    if not row or not class_in_branch_admin_scope(conn, vendor_id, actor, int(row[0])):
+    if not row or not class_in_academic_actor_scope(
+        conn, vendor_id, actor, actor_role, int(row[0]),
+    ):
         raise AcademicLifecycleError("Practical group not found", "GROUP_NOT_FOUND", 404)
     cursor.execute("DELETE FROM academic_practical_group_members WHERE vendor_id = ? AND group_id = ?", (vendor_id, group_id))
     cursor.execute("DELETE FROM academic_practical_groups WHERE vendor_id = ? AND id = ?", (vendor_id, group_id))
 
 
-def delete_practical(conn, vendor_id, actor, practical_id):
+def delete_practical(conn, vendor_id, actor, practical_id, actor_role="year_admin"):
     ensure_practical_group_tables(conn)
+    _require_year_admin(actor_role)
     cursor = conn.cursor()
     cursor.execute("SELECT class_id FROM academic_practicals WHERE id = ? AND vendor_id = ?", (practical_id, vendor_id))
     row = cursor.fetchone()
-    if not row or not class_in_branch_admin_scope(conn, vendor_id, actor, int(row[0])):
+    if not row or not class_in_academic_actor_scope(
+        conn, vendor_id, actor, actor_role, int(row[0]),
+    ):
         raise AcademicLifecycleError("Practical not found", "PRACTICAL_NOT_FOUND", 404)
     cursor.execute("DELETE FROM academic_practical_group_members WHERE vendor_id = ? AND practical_id = ?", (vendor_id, practical_id))
     cursor.execute("DELETE FROM academic_practical_groups WHERE vendor_id = ? AND practical_id = ?", (vendor_id, practical_id))
     cursor.execute("DELETE FROM academic_practicals WHERE vendor_id = ? AND id = ?", (vendor_id, practical_id))
 
 
-def list_practicals(conn, vendor_id, actor):
+def list_practicals(conn, vendor_id, actor, actor_role="branch_admin"):
     ensure_practical_group_tables(conn)
     cursor = conn.cursor()
+    if actor_role == "year_admin":
+        scope_join = """JOIN academic_admin_scopes scope ON scope.vendor_id = c.vendor_id
+             AND scope.academic_session_id = c.academic_session_id
+             AND scope.program_id = c.program_id AND scope.year_of_study = c.year_of_study
+             AND LOWER(scope.username) = LOWER(?) AND scope.is_active = 1"""
+    elif actor_role == "branch_admin":
+        scope_join = """JOIN academic_branch_admin_scopes scope ON scope.vendor_id = c.vendor_id
+             AND scope.academic_session_id = c.academic_session_id
+             AND scope.program_id = c.program_id
+             AND LOWER(scope.username) = LOWER(?) AND scope.is_active = 1"""
+    else:
+        raise AcademicLifecycleError("Academic administrator permission required", "FORBIDDEN", 403)
     cursor.execute(
-        """SELECT p.id, p.class_id, p.name, p.subject_name, p.session_type,
+        f"""SELECT DISTINCT p.id, p.class_id, p.name, p.subject_name, p.session_type,
                   p.faculty_username, p.room, p.status, c.label AS class_label,
                   c.academic_session_id, c.program_id, c.year_of_study, c.semester,
                   c.division, s.code AS session_code, ap.code AS program_code
            FROM academic_practicals p
            JOIN classes c ON c.id = p.class_id AND c.vendor_id = p.vendor_id
-           JOIN academic_branch_admin_scopes bas ON bas.vendor_id = c.vendor_id
-             AND bas.academic_session_id = c.academic_session_id AND bas.program_id = c.program_id
-             AND LOWER(bas.username) = LOWER(?) AND bas.is_active = 1
+           {scope_join}
            LEFT JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
            LEFT JOIN academic_programs ap ON ap.id = c.program_id AND ap.vendor_id = c.vendor_id
            WHERE p.vendor_id = ? ORDER BY s.start_date DESC, ap.code, c.year_of_study, p.name""",

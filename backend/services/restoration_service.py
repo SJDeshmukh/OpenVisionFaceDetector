@@ -150,7 +150,7 @@ def run_restore(sqlite_backup_path):
         ('leave_workflow_stages', ['id', 'workflow_id', 'stage_key', 'display_name', 'actor_type', 'role_key', 'sequence', 'department_scoped', 'auth_method']),
         ('leave_request_stages', ['id', 'request_id', 'vendor_id', 'workflow_id', 'workflow_version', 'stage_key', 'display_name', 'actor_type', 'role_key', 'sequence', 'department_scoped', 'auth_method', 'status', 'actor_id', 'actor_name', 'decided_at', 'decision_metadata', 'created_at']),
         ('person_embeddings', ['id', 'vendor_id', 'person_id', 'class_year', 'division', 'branch', 'vec', 'dim', 'struct_vec', 'landmarks_3d', 'model_version', 'quality_score', 'source', 'status', 'confirmed_by', 'confirmed_at', 'created_at']),
-        ('class_batches', ['id', 'vendor_id', 'class_year', 'division', 'branch', 'status', 'created_at']),
+        ('class_batches', ['id', 'vendor_id', 'class_id', 'class_year', 'division', 'branch', 'status', 'created_at']),
         ('class_batch_items', ['id', 'batch_id', 'seq', 'image_b64', 'annotated_b64', 'faces_json', 'status', 'created_at'])
     ]
     logger.info(f"DEBUG: run_restore found {len(tables)} tables to process")
@@ -220,7 +220,7 @@ def run_backup(dest_path):
             ('student_parents', ['id', 'vendor_id', 'person_id', 'parent_id', 'created_at']),
             ('parent_tokens', ['token', 'vendor_id', 'student_number', 'created_at'], 'token'),
             ('person_embeddings', ['id', 'vendor_id', 'person_id', 'class_year', 'division', 'branch', 'vec', 'dim', 'struct_vec', 'landmarks_3d', 'model_version', 'quality_score', 'source', 'status', 'confirmed_by', 'confirmed_at', 'created_at']),
-            ('class_batches', ['id', 'vendor_id', 'class_year', 'division', 'branch', 'status', 'created_at']),
+            ('class_batches', ['id', 'vendor_id', 'class_id', 'class_year', 'division', 'branch', 'status', 'created_at']),
             ('class_batch_items', ['id', 'batch_id', 'seq', 'image_b64', 'annotated_b64', 'faces_json', 'status', 'created_at'])
         ]
 

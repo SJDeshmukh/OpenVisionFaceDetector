@@ -9,6 +9,7 @@ import { confirmDialog } from '../lib/dialogService';
 
 const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false, onConfigurationChanged }) => {
   const { user } = useAuth();
+  const canManageClasses = !branchSetup || user?.role === 'year_admin';
   const terminology = getBusinessTerminology(user?.vertical);
   const groupFields = terminology.groupFields || {
     primary: 'Department',
@@ -27,6 +28,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
   const [editingMasterId, setEditingMasterId] = useState(null);
   const [academicConfig, setAcademicConfig] = useState({ sessions: [], programs: [] });
   const [branchScopes, setBranchScopes] = useState([]);
+  const [yearScopes, setYearScopes] = useState([]);
   const [sessionForm, setSessionForm] = useState({ code: '', name: '', start_date: '', end_date: '', status: 'PLANNED', copy_from_session_id: '' });
   const [sessionNotice, setSessionNotice] = useState('');
   const [editingSessionId, setEditingSessionId] = useState(null);
@@ -94,9 +96,11 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
     try {
       const res = await axios.get(`${API_URL}/academic/access`, authConfig);
       setBranchScopes(res.data?.branch_scopes || []);
+      setYearScopes(res.data?.scopes || []);
     } catch (e) {
       console.error('Error fetching assigned branch scopes', e);
       setBranchScopes([]);
+      setYearScopes([]);
     }
   };
 
@@ -139,6 +143,17 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
       setForm(current => ({ ...current, program_id: '', year_of_study: '', semester: '' }));
     }
   }, [branchSetup, branchScopes, form.academic_session_id, form.program_id]);
+
+  useEffect(() => {
+    if (!branchSetup || user?.role !== 'year_admin' || !form.academic_session_id || !form.program_id) return;
+    const assignedYears = [...new Set(yearScopes
+      .filter(scope => String(scope.academic_session_id) === String(form.academic_session_id)
+        && String(scope.program_id) === String(form.program_id))
+      .map(scope => String(scope.year_of_study)))];
+    if (assignedYears.length === 1 && form.year_of_study !== assignedYears[0]) {
+      setForm(current => ({ ...current, year_of_study: assignedYears[0], semester: '' }));
+    }
+  }, [branchSetup, user?.role, yearScopes, form.academic_session_id, form.program_id, form.year_of_study]);
 
   const createSession = async (e) => {
     e.preventDefault();
@@ -352,7 +367,14 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
     : activePrograms;
   const selectedProgram = selectablePrograms.find(p => String(p.id) === String(form.program_id));
   const hasAcademicConfiguration = academicConfig.sessions.length > 0 && activePrograms.length > 0;
-  const yearOptions = selectedProgram ? Array.from({ length: Number(selectedProgram.duration_years) }, (_, i) => i + 1) : [];
+  const configuredYearOptions = selectedProgram ? Array.from({ length: Number(selectedProgram.duration_years) }, (_, i) => i + 1) : [];
+  const yearOptions = user?.role === 'year_admin'
+    ? configuredYearOptions.filter(year => yearScopes.some(scope => (
+      String(scope.academic_session_id) === String(form.academic_session_id)
+      && String(scope.program_id) === String(form.program_id)
+      && Number(scope.year_of_study) === year
+    )))
+    : configuredYearOptions;
   const semesterOptions = selectedProgram?.structure === 'SEMESTER' && form.year_of_study
     ? Array.from({ length: Number(selectedProgram.semesters_per_year) }, (_, i) => ((Number(form.year_of_study) - 1) * Number(selectedProgram.semesters_per_year)) + i + 1)
     : [];
@@ -385,7 +407,8 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
 
   return (
     <div className="space-y-6">
-      {!embedded && <div><h1 className="text-2xl font-bold text-slate-800">{branchSetup ? 'Class & Division Setup' : terminology.groups}</h1>{branchSetup && <p className="mt-1 text-sm text-slate-500">Create or edit the year, optional semester, division and class label for your assigned branch. Academic session and branch remain fixed.</p>}</div>}
+      {!embedded && <div><h1 className="text-2xl font-bold text-slate-800">{branchSetup ? 'Class & Division Setup' : terminology.groups}</h1>{branchSetup && <p className="mt-1 text-sm text-slate-500">{canManageClasses ? 'Create or edit the optional semester, division and class label for your assigned branch and year. The assigned session, branch and year are protected.' : 'Review class and division setup across every Year Admin in your assigned branch.'}</p>}</div>}
+      {branchSetup && !canManageClasses && <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800"><strong>Branch oversight:</strong> class changes are completed by the responsible Year Admin.</div>}
       {user?.role !== 'faculty' && user?.role !== 'year_admin' && user?.role !== 'branch_admin' && terminology.academic && (
         <div className={lifecycleOnly ? 'space-y-5' : 'overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm'}>
           {!lifecycleOnly && <button type="button" onClick={() => setShowAcademicSetup(v => !v)} className="flex w-full items-center justify-between p-4 text-left hover:bg-slate-50">
@@ -471,7 +494,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
           )}
         </div>
       )}
-      {!lifecycleOnly && user?.role !== 'faculty' && (
+      {!lifecycleOnly && user?.role !== 'faculty' && canManageClasses && (
         <form onSubmit={create} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
           <div className="text-sm font-semibold text-slate-800">Add {terminology.group}</div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
@@ -492,7 +515,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
               </label>
               <label className="text-xs font-medium text-slate-600">
                 Year *
-                <SearchableSelect required className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800" value={form.year_of_study} onChange={e => setForm({ ...form, year_of_study: e.target.value, semester: '' })}>
+                <SearchableSelect required disabled={user?.role === 'year_admin' && yearOptions.length === 1} className="mt-1 w-full p-2 border rounded-lg text-sm text-slate-800 disabled:bg-slate-100" value={form.year_of_study} onChange={e => setForm({ ...form, year_of_study: e.target.value, semester: '' })}>
                   <option value="">Select year</option>
                   {yearOptions.map(year => <option key={year} value={year}>Year {year}</option>)}
                 </SearchableSelect>
@@ -638,6 +661,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
                   fetchFaculty();
                 }}
                 role={user?.role}
+                readOnly={!canManageClasses}
                 showSubjects={terminology.academic && !embedded && !branchSetup}
                 canManageSubjects={!embedded && !branchSetup}
                 showAcademicSession={terminology.academic}
@@ -664,7 +688,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
   );
 };
 
-const Row = ({ it, onSave, onDelete, onManageSubjects, role, showSubjects, canManageSubjects = true, showAcademicSession, academicPrograms = [] }) => {
+const Row = ({ it, onSave, onDelete, onManageSubjects, role, readOnly = false, showSubjects, canManageSubjects = true, showAcademicSession, academicPrograms = [] }) => {
   const [edit, setEdit] = useState({ ...it });
   const [isEditing, setIsEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -758,7 +782,7 @@ const Row = ({ it, onSave, onDelete, onManageSubjects, role, showSubjects, canMa
         </td>
       )}
       <td className="p-3">
-        {isAcademicClass && isEditing ? (
+        {isAcademicClass && isEditing && role !== 'year_admin' ? (
           <SearchableSelect aria-label="Year of study" value={edit.year_of_study || ''} onChange={event => changeAcademicYear(event.target.value)} className="w-full min-w-28 rounded-lg border border-slate-300 p-2 text-sm">
             {editableYears.map(year => <option key={year} value={year}>Year {year}</option>)}
           </SearchableSelect>
@@ -807,7 +831,7 @@ const Row = ({ it, onSave, onDelete, onManageSubjects, role, showSubjects, canMa
       </td>}
       {!isFaculty && (
         <td className="p-3">
-          <div className="flex flex-wrap items-center gap-2">
+          {readOnly ? <span className="text-xs font-medium text-slate-400">View only</span> : <div className="flex flex-wrap items-center gap-2">
             {isEditing ? <>
               <button type="button" disabled={saving || (isAcademicClass && !edit.year_of_study)} onClick={saveChanges} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-700 disabled:opacity-50">
                 {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save
@@ -822,7 +846,7 @@ const Row = ({ it, onSave, onDelete, onManageSubjects, role, showSubjects, canMa
             {!isEditing && <button type="button" onClick={() => onDelete(it.id)} className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 inline-flex items-center gap-1 text-sm">
               <Trash2 size={14} /> Delete
             </button>}
-          </div>
+          </div>}
         </td>
       )}
     </tr>

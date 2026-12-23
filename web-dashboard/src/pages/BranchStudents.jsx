@@ -21,6 +21,7 @@ const classLabel = item => item.label || [item.session_code, item.program_code |
 const BranchStudents = () => {
   const { user } = useAuth();
   const isInstitutionAdmin = ['vendor_admin', 'admin', 'owner'].includes(user?.role);
+  const canManageStudents = isInstitutionAdmin || user?.role === 'year_admin';
   const [classes, setClasses] = useState([]);
   const [students, setStudents] = useState([]);
   const [classId, setClassId] = useState('');
@@ -80,12 +81,14 @@ const BranchStudents = () => {
   const visible = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   const openAdd = () => {
+    if (!canManageStudents) return;
     setCorrectionMode(false);
     setEditingId(null);
     setForm({ ...emptyForm, class_id: classId || (classes.length === 1 ? String(classes[0].id) : '') });
     setMessage(''); setError(''); setShowAdd(true);
   };
   const openEdit = student => {
+    if (!canManageStudents) return;
     setCorrectionMode(false);
     const custom = student.custom_data || {};
     setEditingId(student.id);
@@ -104,6 +107,7 @@ const BranchStudents = () => {
     setMessage(''); setError(''); setShowAdd(true);
   };
   const openCorrection = student => {
+    if (!canManageStudents) return;
     openEdit(student);
     setCorrectionMode(true);
     setHistoryData(null);
@@ -165,6 +169,7 @@ const BranchStudents = () => {
     } finally { setHistoryLoading(false); }
   };
   const openLifecycleAction = (student, mode) => {
+    if (!canManageStudents) return;
     setLifecycleAction({ student, mode }); setLifecycleReason(''); setLifecycleDate(today()); setError('');
   };
   const submitLifecycleAction = async event => {
@@ -232,19 +237,20 @@ const BranchStudents = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className={`space-y-6 ${!canManageStudents ? '[&_tbody_td:last-child_button:not(:first-child)]:hidden' : ''}`}>
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">{isInstitutionAdmin ? 'Students' : 'Branch Students'}</h1>
-          <p className="mt-1 text-sm text-slate-500">Manage identities, dated enrollment history, transfers and archived students.</p>
+          <p className="mt-1 text-sm text-slate-500">{canManageStudents ? 'Manage identities, dated enrollment history, transfers and archived students.' : 'Review students and enrollment history across all years in your assigned branch.'}</p>
         </div>
-        <div className="flex gap-2">
+        {canManageStudents && <div className="flex gap-2">
           <button onClick={() => { setShowImport(true); setError(''); setMessage(''); }} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 font-semibold text-slate-700"><Upload size={17} />Bulk Import</button>
           <button onClick={openAdd} className="flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 font-semibold text-white"><Plus size={17} />Add Student</button>
-        </div>
+        </div>}
       </div>
       {message && <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{message}</div>}
       {error && <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}
+      {!canManageStudents && <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800"><strong>Branch oversight:</strong> student creation, transfer, correction and archiving are handled by the assigned Year Admin.</div>}
 
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">

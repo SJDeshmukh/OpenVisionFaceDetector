@@ -1,6 +1,6 @@
 import SearchableSelect from "../components/SearchableSelect";
 import AcademicDayClock, { formatTime, toMinutes } from '../components/AcademicDayClock';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { BookOpen, CalendarClock, CalendarDays, Pencil, Plus, Settings2, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { API_URL } from '../config';
@@ -40,11 +40,12 @@ const emptyAssignmentListFilters = { faculty_username: '', branch_key: '', year_
 
 export default function BranchWorkspace({ section = 'faculty' }) {
   const { user } = useAuth();
+  const canManageYearOperations = user?.role === 'year_admin';
   const filterCacheKey = useMemo(() => {
     if (!user?.vendor_id || !user?.username) return '';
     return `tapinx:academic-filters:v1:${encodeURIComponent(String(user.vendor_id))}:${encodeURIComponent(String(user.username).toLowerCase())}`;
   }, [user?.vendor_id, user?.username]);
-  const [data, setData] = useState({ branch_scopes: [], classes: [], faculty: [], assignments: [], scope_assignments: [], timetable: [], timetable_settings: [], event_types: [], calendar_events: [], subjects: [] });
+  const [data, setData] = useState({ scopes: [], branch_scopes: [], classes: [], faculty: [], assignments: [], scope_assignments: [], timetable: [], timetable_settings: [], event_types: [], calendar_events: [], subjects: [] });
   const [dataLoaded, setDataLoaded] = useState(false);
   const [filtersHydrated, setFiltersHydrated] = useState(false);
   const [facultyLogin, setFacultyLogin] = useState({ username: '', password: '' });
@@ -67,6 +68,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const load = async () => {
     const { data: response } = await axios.get(`${API_URL}/academic/access`);
     setData({
+      scopes: response.scopes || [],
       branch_scopes: response.branch_scopes || [], classes: response.classes || [],
       faculty: response.faculty || [], assignments: response.assignments || [], scope_assignments: response.scope_assignments || [], timetable: response.timetable || [],
       timetable_settings: response.timetable_settings || [], event_types: response.event_types || [], calendar_events: response.calendar_events || [], subjects: response.subjects || [],
@@ -191,12 +193,23 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     () => subjectBranchOptions.find(item => item.key === subject.branch_key),
     [subjectBranchOptions, subject.branch_key],
   );
-  const subjectYearOptions = useMemo(
-    () => Array.from(
-      { length: Math.max(0, Number(selectedSubjectBranch?.duration_years || 0)) },
+  const yearsForBranch = useCallback(branch => {
+    if (!branch) return [];
+    if (user?.role === 'year_admin') {
+      return uniqueSorted(data.scopes
+        .filter(scope => String(scope.academic_session_id) === String(branch.academic_session_id)
+          && String(scope.program_id) === String(branch.program_id))
+        .map(scope => scope.year_of_study))
+        .map(Number);
+    }
+    return Array.from(
+      { length: Math.max(0, Number(branch.duration_years || 0)) },
       (_, index) => index + 1,
-    ),
-    [selectedSubjectBranch],
+    );
+  }, [data.scopes, user?.role]);
+  const subjectYearOptions = useMemo(
+    () => yearsForBranch(selectedSubjectBranch),
+    [selectedSubjectBranch, yearsForBranch],
   );
   const subjectSemesterOptions = useMemo(
     () => String(selectedSubjectBranch?.structure || '').toUpperCase() !== 'SEMESTER' || !subject.year_of_study ? [] : Array.from(
@@ -206,7 +219,10 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     [selectedSubjectBranch, subject.year_of_study],
   );
   const selectedAssignmentBranch = useMemo(() => subjectBranchOptions.find(item => item.key === assignment.branch_key), [subjectBranchOptions, assignment.branch_key]);
-  const assignmentYearOptions = useMemo(() => Array.from({ length: Math.max(0, Number(selectedAssignmentBranch?.duration_years || 0)) }, (_, index) => index + 1), [selectedAssignmentBranch]);
+  const assignmentYearOptions = useMemo(
+    () => yearsForBranch(selectedAssignmentBranch),
+    [selectedAssignmentBranch, yearsForBranch],
+  );
   const assignmentSemesterOptions = useMemo(
     () => String(selectedAssignmentBranch?.structure || '').toUpperCase() !== 'SEMESTER' || !assignment.year_of_study ? [] : Array.from(
       { length: Math.max(1, Number(selectedAssignmentBranch?.semesters_per_year || 2)) },
@@ -294,7 +310,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       if (!branch) return current.branch_key || current.year_of_study || current.semester
         ? { ...current, branch_key: '', year_of_study: '', semester: '' }
         : current;
-      const validYears = Array.from({ length: Math.max(0, Number(branch.duration_years || 0)) }, (_, index) => String(index + 1));
+      const validYears = yearsForBranch(branch).map(String);
       if (!validYears.includes(String(current.year_of_study))) {
         return current.year_of_study || current.semester ? { ...current, year_of_study: '', semester: '' } : current;
       }
@@ -312,7 +328,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         ...current, faculty_username: facultyValid ? current.faculty_username : '',
         branch_key: '', year_of_study: '', semester: '', subject_name: '',
       };
-      const validYears = Array.from({ length: Math.max(0, Number(branch.duration_years || 0)) }, (_, index) => String(index + 1));
+      const validYears = yearsForBranch(branch).map(String);
       if (!validYears.includes(String(current.year_of_study))) return {
         ...current, faculty_username: facultyValid ? current.faculty_username : '',
         year_of_study: '', semester: '', subject_name: '',
@@ -381,15 +397,25 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         subject_name: assignmentValid ? current.subject_name : '',
       };
     });
-  }, [dataLoaded, filtersHydrated, data, subjectBranchOptions]);
+  }, [dataLoaded, filtersHydrated, data, subjectBranchOptions, yearsForBranch]);
 
   useEffect(() => {
     if (subjectBranchOptions.length === 1) {
       const onlyKey = subjectBranchOptions[0].key;
-      setSubject(current => (current.branch_key ? current : { ...current, branch_key: onlyKey }));
-      setAssignment(current => (current.branch_key ? current : { ...current, branch_key: onlyKey }));
+      const assignedYears = yearsForBranch(subjectBranchOptions[0]);
+      const onlyYear = assignedYears.length === 1 ? String(assignedYears[0]) : '';
+      setSubject(current => ({
+        ...current,
+        branch_key: current.branch_key || onlyKey,
+        year_of_study: current.year_of_study || onlyYear,
+      }));
+      setAssignment(current => ({
+        ...current,
+        branch_key: current.branch_key || onlyKey,
+        year_of_study: current.year_of_study || onlyYear,
+      }));
     }
-  }, [subjectBranchOptions]);
+  }, [subjectBranchOptions, yearsForBranch]);
 
   useEffect(() => {
     const teachingDays = Array.isArray(selectedTimetableSettings.teaching_weekdays)
@@ -609,6 +635,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   return <div className="space-y-6">
     <div><h1 className="text-2xl font-bold text-slate-800">{pageTitle}</h1><p className="mt-1 text-sm text-slate-500">{pageDescription}</p></div>
     {message && <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800">{message}</div>}
+    {!canManageYearOperations && section !== 'faculty' && <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800"><strong>Branch oversight:</strong> this page combines all assigned Year Admin data. Year-level changes are completed by the responsible Year Admin.</div>}
     <div className="flex flex-wrap gap-2">{data.branch_scopes.map(scope => <span key={scope.id} className="rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700">{scope.session_code} · {scope.program_code}</span>)}</div>
 
     {section === 'faculty' && <div className="grid gap-5 xl:grid-cols-2">
@@ -629,7 +656,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     </div>}
 
     {section === 'subjects' && <>
-      <form onSubmit={saveSubject} className={card}>
+      {canManageYearOperations && <form onSubmit={saveSubject} className={card}>
         <div className="mb-4 flex items-center gap-2"><BookOpen size={20} className="text-blue-600"/><h2 className="font-bold text-slate-800">Create branch and year subject</h2></div>
         <p className="mb-3 text-xs text-slate-500">First choose the assigned academic session and branch, then choose the exact year for the subject.</p>
         <div className="grid gap-3 md:grid-cols-3">
@@ -644,7 +671,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
           <button disabled={busy} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{editingSubjectId ? 'Save subject' : 'Create subject'}</button>
           {editingSubjectId && <button type="button" onClick={() => { setEditingSubjectId(null); setSubject(v => ({ ...v, name: '' })); }} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600">Cancel</button>}
         </div>
-      </form>
+      </form>}
       <section className={card}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-bold text-slate-800">Configured subjects by branch and year</h2>
@@ -658,12 +685,12 @@ export default function BranchWorkspace({ section = 'faculty' }) {
           <div className="flex items-end"><button type="button" onClick={() => { setSubjectListFilters(emptySubjectListFilters); setSubjectFilter(''); }} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Clear filters</button></div>
         </div>
         <p className="mb-2 text-xs text-slate-500">Showing {visibleSubjects.length} of {data.subjects.length} subjects</p>
-        <div className="divide-y rounded-lg border">{visibleSubjects.length === 0 ? <p className="p-4 text-sm text-slate-500">No subjects match the selected filters.</p> : visibleSubjects.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name}</strong><p className="text-xs text-slate-500">{item.session_code ? `${item.session_code} · ` : ''}{item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingSubjectId(item.id); setSubject(v => ({ ...v, branch_key: `${item.academic_session_id}|${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', name: item.name || '' })); }} title="Edit subject" className="text-slate-500 hover:text-blue-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/subjects/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={16}/></button></div></div>)}</div>
+        <div className="divide-y rounded-lg border">{visibleSubjects.length === 0 ? <p className="p-4 text-sm text-slate-500">No subjects match the selected filters.</p> : visibleSubjects.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name}</strong><p className="text-xs text-slate-500">{item.session_code ? `${item.session_code} · ` : ''}{item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div>{canManageYearOperations && <div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingSubjectId(item.id); setSubject(v => ({ ...v, branch_key: `${item.academic_session_id}|${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', name: item.name || '' })); }} title="Edit subject" className="text-slate-500 hover:text-blue-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/subjects/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={16}/></button></div>}</div>)}</div>
       </section>
     </>}
 
     {section === 'assignments' && <>
-      <form onSubmit={assignFaculty} className={card}>
+      {canManageYearOperations && <form onSubmit={assignFaculty} className={card}>
         <div className="mb-4 flex items-center gap-2"><Users size={20} className="text-violet-600"/><h2 className="font-bold text-slate-800">Assign faculty to year, semester and subject</h2></div>
         <div className="grid gap-3 md:grid-cols-2">
           <label className={fieldLabel}>Faculty member<SearchableSelect required className={input} value={assignment.faculty_username} onChange={e => setAssignment(v => ({ ...v, faculty_username: e.target.value }))}><option value="">Select faculty member</option>{data.faculty.map(item => <option key={item.username} value={item.username}>{item.name ? `${item.name} — ` : ''}{item.username}</option>)}</SearchableSelect></label>
@@ -677,7 +704,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
           <button disabled={busy} className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{editingAssignmentId ? 'Update assignment' : 'Save assignment'}</button>
           {editingAssignmentId && <button type="button" onClick={() => { setEditingAssignmentId(null); setAssignment(v => ({ ...v, subject_name: '' })); }} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600">Cancel</button>}
         </div>
-      </form>
+      </form>}
       <section className={card}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-bold text-slate-800">Faculty assignments</h2>
@@ -692,7 +719,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
           <div className="flex items-end"><button type="button" onClick={() => { setAssignmentListFilters(emptyAssignmentListFilters); setAssignmentFilter(''); }} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Clear filters</button></div>
         </div>
         <p className="mb-2 text-xs text-slate-500">Showing {visibleAssignments.length} of {data.scope_assignments.length} assignments</p>
-        <div className="divide-y rounded-lg border">{visibleAssignments.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments match the selected filters.</p> : visibleAssignments.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.subject_name}</strong><p className="text-xs text-slate-500">{item.faculty_username} · {item.session_code} · {item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingAssignmentId(item.id); setAssignment({ faculty_username: item.faculty_username || '', branch_key: `${item.academic_session_id}|${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', subject_name: item.subject_name || '' }); }} title="Edit assignment" className="text-slate-500 hover:text-violet-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/faculty-scope-assignments/${item.id}`, 'Remove this faculty assignment?')} className="text-red-500"><Trash2 size={16}/></button></div></div>)}</div>
+        <div className="divide-y rounded-lg border">{visibleAssignments.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty assignments match the selected filters.</p> : visibleAssignments.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.subject_name}</strong><p className="text-xs text-slate-500">{item.faculty_username} · {item.session_code} · {item.program_code} · Year {item.year_of_study}{item.semester ? ` · Semester ${item.semester}` : ''}</p></div>{canManageYearOperations && <div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingAssignmentId(item.id); setAssignment({ faculty_username: item.faculty_username || '', branch_key: `${item.academic_session_id}|${item.program_id}`, year_of_study: String(item.year_of_study || ''), semester: item.semester ? String(item.semester) : '', subject_name: item.subject_name || '' }); }} title="Edit assignment" className="text-slate-500 hover:text-violet-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/faculty-scope-assignments/${item.id}`, 'Remove this faculty assignment?')} className="text-red-500"><Trash2 size={16}/></button></div>}</div>)}</div>
       </section>
     </>}
 
@@ -740,7 +767,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
           </div>
         </div>
 
-        <form onSubmit={saveAcademicDay} className="mt-5 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+        {canManageYearOperations && <form onSubmit={saveAcademicDay} className="mt-5 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-800">Academic day settings</h3>
@@ -775,7 +802,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
               </div>
             </fieldset>
           </div>
-        </form>
+        </form>}
       </section>
 
       <AcademicDayClock
@@ -788,7 +815,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         onSelectSlot={prepareTimetableSlot}
       />
 
-      <section className={card}>
+      {canManageYearOperations && <section className={card}>
         <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-2 font-bold text-slate-800">{entry.id ? <Pencil size={17} className="text-amber-600"/> : <Plus size={17} className="text-blue-600"/>}{entry.id ? 'Edit scheduled lecture' : 'Add a lecture'}</h2>
@@ -814,7 +841,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
           </div>
         </form>
         {entry.class_id && selectedAssignments.length === 0 && <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">No faculty-subject assignment is available for this class. Configure it in Faculty Assignments first.</p>}
-      </section>
+      </section>}
 
       <section className={card}>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -830,10 +857,10 @@ export default function BranchWorkspace({ section = 'faculty' }) {
               <strong className="text-sm text-slate-800">{formatTime(item.start_time)} – {formatTime(item.end_time)} · {item.subject_name}</strong>
               <p className="mt-1 truncate text-xs text-slate-500">Period {item.period_number} · {item.faculty_username}{item.room ? ` · ${item.room}` : ''}</p>
             </button>
-            <div className="flex items-center gap-2">
+            {canManageYearOperations && <div className="flex items-center gap-2">
               <button type="button" onClick={() => editTimetableEntry(item)} aria-label={`Edit ${item.subject_name}`} className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:border-blue-300 hover:text-blue-600"><Pencil size={15}/></button>
               <button type="button" disabled={busy} onClick={() => removeTimetableEntry(item)} aria-label={`Delete ${item.subject_name}`} className="rounded-lg border border-red-100 p-2 text-red-500 hover:border-red-300 hover:bg-red-50 disabled:opacity-50"><Trash2 size={15}/></button>
-            </div>
+            </div>}
           </div>)}
         </div>
       </section>
@@ -843,20 +870,20 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     <section className={card}>
       <div className="mb-2 flex items-center gap-2"><Settings2 size={20} className="text-fuchsia-600"/><h2 className="font-bold text-slate-800">Configurable academic event types</h2></div>
       <p className="mb-4 text-xs text-slate-500">Defaults include preparatory leave, holiday, in-semester, end-semester and practical exams. Add any branch-specific type you need.</p>
-      <form onSubmit={saveEventType} className="grid gap-3 md:grid-cols-5">
+      {canManageYearOperations && <form onSubmit={saveEventType} className="grid gap-3 md:grid-cols-5">
         <label className={fieldLabel}>Branch / program<SearchableSelect required className={input} value={eventType.program_id} onChange={e => setEventType(v => ({ ...v, program_id: e.target.value }))}><option value="">Select branch</option>{data.branch_scopes.map(scope => <option key={scope.id} value={scope.program_id}>{scope.session_code} · {scope.program_code}</option>)}</SearchableSelect></label>
         <label className={fieldLabel}>Event type name<input required maxLength={100} className={input} placeholder="Example: In-semester exam" value={eventType.name} onChange={e => setEventType(v => ({ ...v, name: e.target.value }))}/></label>
         <label className={fieldLabel}>Event category<SearchableSelect className={input} value={eventType.category} onChange={e => setEventType(v => ({ ...v, category: e.target.value, attendance_mode: ['HOLIDAY', 'LEAVE'].includes(e.target.value) ? 'DISABLED' : v.attendance_mode }))}><option value="LECTURE">Lecture</option><option value="EXAM">Exam</option><option value="HOLIDAY">Holiday</option><option value="LEAVE">Leave</option><option value="OTHER">Other</option></SearchableSelect></label>
         <label className={fieldLabel}>Attendance requirement<SearchableSelect disabled={['HOLIDAY', 'LEAVE'].includes(eventType.category)} className={input} value={eventType.attendance_mode} onChange={e => setEventType(v => ({ ...v, attendance_mode: e.target.value }))}><option value="REQUIRED">Attendance required</option><option value="OPTIONAL">Attendance optional</option><option value="DISABLED">No attendance</option></SearchableSelect></label>
         <button disabled={busy} className="self-end rounded-lg bg-fuchsia-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Add event type</button>
-      </form>
-      <div className="mt-4 flex flex-wrap gap-2">{data.event_types.map(item => <span key={item.id} className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs text-slate-700"><span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: item.color || '#64748b' }}/>{item.program_code} · {item.name} · {item.attendance_mode === 'DISABLED' ? 'No attendance' : item.attendance_mode.toLowerCase()}{!item.is_default && <button type="button" onClick={() => remove(`/academic/event-types/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={13}/></button>}</span>)}</div>
+      </form>}
+      <div className="mt-4 flex flex-wrap gap-2">{data.event_types.map(item => <span key={item.id} className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs text-slate-700"><span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: item.color || '#64748b' }}/>{item.program_code} · {item.name} · {item.attendance_mode === 'DISABLED' ? 'No attendance' : item.attendance_mode.toLowerCase()}{canManageYearOperations && !item.is_default && <button type="button" onClick={() => remove(`/academic/event-types/${item.id}`, `Delete ${item.name}?`)} className="text-red-500"><Trash2 size={13}/></button>}</span>)}</div>
     </section>
 
     <section className={card}>
       <div className="mb-2 flex items-center gap-2"><CalendarDays size={20} className="text-amber-600"/><h2 className="font-bold text-slate-800">Academic calendar and exam planner</h2></div>
       <p className="mb-4 text-xs text-slate-500">A dated entry overrides the normal weekly period for the selected class. An all-day holiday or leave overrides every period on that date.</p>
-      <form onSubmit={saveCalendarEvent} className="grid gap-3 md:grid-cols-4">
+      {canManageYearOperations && <form onSubmit={saveCalendarEvent} className="grid gap-3 md:grid-cols-4">
         <label className={fieldLabel}>Branch, year and class<SearchableSelect required className={input} value={calendarEvent.class_id} onChange={e => setCalendarEvent(v => ({ ...v, class_id: e.target.value, event_type_id: '', faculty_username: '', subject_name: '' }))}><option value="">Select class</option>{data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</SearchableSelect></label>
         <label className={fieldLabel}>Event type<SearchableSelect required disabled={!calendarEvent.class_id} className={input} value={calendarEvent.event_type_id} onChange={e => { const type = data.event_types.find(item => String(item.id) === e.target.value); setCalendarEvent(v => ({ ...v, event_type_id: e.target.value, faculty_username: type?.attendance_mode === 'DISABLED' ? '' : v.faculty_username, subject_name: type?.attendance_mode === 'DISABLED' ? '' : v.subject_name, period_number: ['HOLIDAY', 'LEAVE'].includes(type?.category) ? '' : v.period_number })); }}><option value="">Select event type</option>{availableEventTypes.map(item => <option key={item.id} value={item.id}>{item.name} · {item.attendance_mode === 'DISABLED' ? 'No attendance' : item.attendance_mode.toLowerCase()}</option>)}</SearchableSelect></label>
         <label className={fieldLabel}>Event date<input required type="date" className={input} value={calendarEvent.event_date} onChange={e => setCalendarEvent(v => ({ ...v, event_date: e.target.value }))}/></label>
@@ -868,8 +895,8 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         <label className={fieldLabel}>Room or exam hall (optional)<input maxLength={80} disabled={selectedEventType?.attendance_mode === 'DISABLED'} className={input} placeholder="Example: Lab 3" value={calendarEvent.room} onChange={e => setCalendarEvent(v => ({ ...v, room: e.target.value }))}/></label>
         <label className={`${fieldLabel} md:col-span-2`}>Notes or instructions (optional)<input maxLength={500} className={input} placeholder="Enter instructions for faculty and students" value={calendarEvent.notes} onChange={e => setCalendarEvent(v => ({ ...v, notes: e.target.value }))}/></label>
         <button disabled={busy || !selectedEventType} className="self-end rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Schedule event</button>
-      </form>
-      <div className="mt-5 divide-y rounded-lg border">{data.calendar_events.length === 0 ? <p className="p-4 text-sm text-slate-500">No dated academic events configured.</p> : data.calendar_events.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{String(item.event_date).slice(0, 10)} · {item.event_type_name}{item.period_number ? ` · Period ${item.period_number}` : ' · All day'}</strong><p className="text-xs text-slate-500">{item.class_label}{item.subject_name ? ` · ${item.subject_name}` : ''}{item.start_time ? ` · ${item.start_time}-${item.end_time}` : ''}{item.room ? ` · ${item.room}` : ''} · {item.attendance_mode === 'DISABLED' ? 'Attendance disabled' : `${item.attendance_mode.toLowerCase()} attendance`}</p></div><button type="button" onClick={() => remove(`/academic/calendar-events/${item.id}`, 'Delete this scheduled event?')} className="text-red-500"><Trash2 size={16}/></button></div>)}</div>
+      </form>}
+      <div className="mt-5 divide-y rounded-lg border">{data.calendar_events.length === 0 ? <p className="p-4 text-sm text-slate-500">No dated academic events configured.</p> : data.calendar_events.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{String(item.event_date).slice(0, 10)} · {item.event_type_name}{item.period_number ? ` · Period ${item.period_number}` : ' · All day'}</strong><p className="text-xs text-slate-500">{item.class_label}{item.subject_name ? ` · ${item.subject_name}` : ''}{item.start_time ? ` · ${item.start_time}-${item.end_time}` : ''}{item.room ? ` · ${item.room}` : ''} · {item.attendance_mode === 'DISABLED' ? 'Attendance disabled' : `${item.attendance_mode.toLowerCase()} attendance`}</p></div>{canManageYearOperations && <button type="button" onClick={() => remove(`/academic/calendar-events/${item.id}`, 'Delete this scheduled event?')} className="text-red-500"><Trash2 size={16}/></button>}</div>)}</div>
     </section>
     </>}
   </div>;

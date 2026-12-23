@@ -981,7 +981,7 @@ def create_class():
     vendor_id, error = authenticate_vendor_access()
     if error:
         return error
-    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin', 'branch_admin'}:
+    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin'}:
         return jsonify({"error": "Access Denied"}), 403
     data = request.get_json(silent=True) or {}
     try:
@@ -989,7 +989,7 @@ def create_class():
         c = conn.cursor()
 
         if data.get('academic_session_id') or data.get('academic_session') or data.get('program_id') or data.get('program_code'):
-            if g.user_role in {'year_admin', 'branch_admin'}:
+            if g.user_role == 'year_admin':
                 from services.academic_access_service import ensure_academic_access_tables
                 ensure_academic_access_tables(conn)
             scope = validate_enrollment_scope(conn, vendor_id, data)
@@ -999,11 +999,6 @@ def create_class():
                 if not class_in_year_admin_scope(conn, vendor_id, g.username, class_id):
                     conn.rollback(); conn.close()
                     return jsonify({"error": "This class is outside your assigned academic year"}), 403
-            if g.user_role == 'branch_admin':
-                from services.academic_access_service import class_in_branch_admin_scope
-                if not class_in_branch_admin_scope(conn, vendor_id, g.username, class_id):
-                    conn.rollback(); conn.close()
-                    return jsonify({"error": "This class is outside your assigned branch"}), 403
             if data.get('label'):
                 c.execute(
                     "UPDATE classes SET label = ? WHERE id = ? AND vendor_id = ?",
@@ -1013,7 +1008,7 @@ def create_class():
             conn.close()
             return jsonify({"ok": True, "id": class_id}), 201
 
-        if g.user_role in {'year_admin', 'branch_admin'}:
+        if g.user_role == 'year_admin':
             conn.close()
             return jsonify({"error": "Academic admins must create classes inside their assigned session and scope"}), 400
         class_year = str(data.get('class_year') or '').strip()
@@ -1062,7 +1057,7 @@ def update_class(cid: int):
     vendor_id, error = authenticate_vendor_access()
     if error:
         return error
-    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin', 'branch_admin'}:
+    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin'}:
         return jsonify({"error": "Access Denied"}), 403
     data = request.get_json(silent=True) or {}
     try:
@@ -1086,11 +1081,17 @@ def update_class(cid: int):
             if not class_in_year_admin_scope(conn, vendor_id, g.username, cid):
                 conn.close()
                 return jsonify({"error": "This class is outside your assigned academic year"}), 403
-        if g.user_role == 'branch_admin':
-            from services.academic_access_service import class_in_branch_admin_scope
-            if not class_in_branch_admin_scope(conn, vendor_id, g.username, cid):
+            target_year = int(data.get('year_of_study') or row[6] or 0)
+            c.execute(
+                """SELECT 1 FROM academic_admin_scopes
+                   WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
+                     AND academic_session_id = ? AND program_id = ?
+                     AND year_of_study = ? AND is_active = 1 LIMIT 1""",
+                (vendor_id, g.username, row[4], row[5], target_year),
+            )
+            if not c.fetchone():
                 conn.close()
-                return jsonify({"error": "This class is outside your assigned branch"}), 403
+                return jsonify({"error": "A Year Admin cannot move a class outside the assigned academic year"}), 403
         old_year, old_division, old_branch = row[1], row[2], row[3]
         if row[4]:
             result = update_academic_class_configuration(
@@ -1208,7 +1209,7 @@ def delete_class(cid: int):
     vendor_id, error = authenticate_vendor_access()
     if error:
         return error
-    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin', 'branch_admin'}:
+    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin'}:
         return jsonify({"error": "Access Denied"}), 403
     try:
         conn = get_db_connection()
@@ -1219,12 +1220,6 @@ def delete_class(cid: int):
             if not class_in_year_admin_scope(conn, vendor_id, g.username, cid):
                 conn.close()
                 return jsonify({"error": "This class is outside your assigned academic year"}), 403
-        if g.user_role == 'branch_admin':
-            from services.academic_access_service import class_in_branch_admin_scope, ensure_academic_access_tables
-            ensure_academic_access_tables(conn)
-            if not class_in_branch_admin_scope(conn, vendor_id, g.username, cid):
-                conn.close()
-                return jsonify({"error": "This class is outside your assigned branch"}), 403
         c.execute("SELECT class_year, division, branch FROM classes WHERE id = ? AND vendor_id = ?", (cid, vendor_id))
         class_row = c.fetchone()
         if not class_row:

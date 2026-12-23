@@ -27,6 +27,11 @@ def practical_db():
             id INTEGER PRIMARY KEY, vendor_id INTEGER, username TEXT,
             academic_session_id INTEGER, program_id INTEGER, is_active INTEGER
         );
+        CREATE TABLE academic_admin_scopes (
+            id INTEGER PRIMARY KEY, vendor_id INTEGER, username TEXT,
+            academic_session_id INTEGER, program_id INTEGER,
+            year_of_study INTEGER, is_active INTEGER
+        );
         CREATE TABLE academic_sessions (
             id INTEGER PRIMARY KEY, vendor_id INTEGER, code TEXT, start_date DATE
         );
@@ -52,6 +57,7 @@ def practical_db():
             (10, 8, 1, 2, 2, 3, '2', 'A', 'CSE', 'CSE Year 2 A'),
             (20, 8, 1, 3, 2, 3, '2', 'A', 'IT', 'IT Year 2 A');
         INSERT INTO academic_branch_admin_scopes VALUES (1, 8, 'branch@example.edu', 1, 2, 1);
+        INSERT INTO academic_admin_scopes VALUES (1, 8, 'year@example.edu', 1, 2, 2, 1);
         INSERT INTO academic_sessions VALUES (1, 8, '2026-2027', '2026-06-01');
         INSERT INTO academic_programs VALUES (2, 8, 'CSE');
         INSERT INTO academic_programs VALUES (3, 8, 'IT');
@@ -88,7 +94,7 @@ def _base_payload(**overrides):
 
 
 def test_equal_split_balances_all_class_students(practical_db):
-    practical_id = save_practical(practical_db, 8, "branch@example.edu", _base_payload())
+    practical_id = save_practical(practical_db, 8, "year@example.edu", _base_payload())
     practical_db.commit()
 
     practical = list_practicals(practical_db, 8, "branch@example.edu")[0]
@@ -99,7 +105,7 @@ def test_equal_split_balances_all_class_students(practical_db):
 
 
 def test_optional_practical_can_contain_only_selected_students(practical_db):
-    save_practical(practical_db, 8, "branch@example.edu", _base_payload(
+    save_practical(practical_db, 8, "year@example.edu", _base_payload(
         name="Optional AI Lab",
         creation_mode="MANUAL",
         use_all_students=False,
@@ -114,13 +120,13 @@ def test_optional_practical_can_contain_only_selected_students(practical_db):
 
 
 def test_replacing_members_moves_student_between_groups(practical_db):
-    save_practical(practical_db, 8, "branch@example.edu", _base_payload())
+    save_practical(practical_db, 8, "year@example.edu", _base_payload())
     practical_db.commit()
     practical = list_practicals(practical_db, 8, "branch@example.edu")[0]
     first, second = practical["groups"]
 
     replace_practical_group_members(
-        practical_db, 8, "branch@example.edu", second["id"],
+        practical_db, 8, "year@example.edu", second["id"],
         [member["person_id"] for member in second["members"]] + [first["members"][0]["person_id"]],
     )
     practical_db.commit()
@@ -130,19 +136,19 @@ def test_replacing_members_moves_student_between_groups(practical_db):
     assert updated["groups"][1]["student_count"] == 3
 
 
-def test_branch_admin_cannot_create_practical_outside_scope(practical_db):
+def test_year_admin_cannot_create_practical_outside_scope(practical_db):
     with pytest.raises(AcademicLifecycleError) as exc:
-        save_practical(practical_db, 8, "branch@example.edu", _base_payload(class_id=20))
+        save_practical(practical_db, 8, "year@example.edu", _base_payload(class_id=20))
 
     assert exc.value.code == "FORBIDDEN"
 
 
 def test_class_change_is_blocked_while_students_are_mapped(practical_db):
-    practical_id = save_practical(practical_db, 8, "branch@example.edu", _base_payload())
-    practical_db.execute("INSERT INTO academic_branch_admin_scopes VALUES (2, 8, 'branch@example.edu', 1, 3, 1)")
+    practical_id = save_practical(practical_db, 8, "year@example.edu", _base_payload())
+    practical_db.execute("INSERT INTO academic_admin_scopes VALUES (2, 8, 'year@example.edu', 1, 3, 2, 1)")
     practical_db.execute("INSERT INTO academic_subjects VALUES (2, 8, 1, 3, 2, 3, 'Data Structures', 1)")
 
     with pytest.raises(AcademicLifecycleError) as exc:
-        save_practical(practical_db, 8, "branch@example.edu", _base_payload(id=practical_id, class_id=20))
+        save_practical(practical_db, 8, "year@example.edu", _base_payload(id=practical_id, class_id=20))
 
     assert exc.value.code == "PRACTICAL_CLASS_IN_USE"

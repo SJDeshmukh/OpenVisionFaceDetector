@@ -27,7 +27,7 @@ from services.academic_lifecycle_service import (
 )
 from services.academic_access_service import (
     branch_admin_can_access_student,
-    class_in_branch_admin_scope,
+    class_in_academic_actor_scope,
 )
 
 bulk_registration_bp = Blueprint('bulk_registration_bp', __name__)
@@ -58,13 +58,14 @@ def _requested_json_dict(key):
         return {}
 
 
-def _branch_admin_program_allowed(cursor, vendor_id, username, session_id, program_id):
+def _year_admin_scope_allowed(cursor, vendor_id, username, session_id, program_id, year_of_study):
     cursor.execute(
-        """SELECT 1 FROM academic_branch_admin_scopes
+        """SELECT 1 FROM academic_admin_scopes
            WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
-             AND academic_session_id = ? AND program_id = ? AND is_active = 1
+             AND academic_session_id = ? AND program_id = ?
+             AND year_of_study = ? AND is_active = 1
            LIMIT 1""",
-        (vendor_id, username, session_id, program_id),
+        (vendor_id, username, session_id, program_id, year_of_study),
     )
     return bool(cursor.fetchone())
 
@@ -79,7 +80,7 @@ def _validate_import_file(file):
     return None
 
 @bulk_registration_bp.route("/bulk-registration/inspect-file", methods=["POST"])
-@require_auth(roles=['super_admin', 'vendor_admin', 'owner', 'branch_admin'])
+@require_auth(roles=['super_admin', 'vendor_admin', 'owner', 'year_admin'])
 def bulk_registration_inspect_file():
     vendor_id = g.vendor_id
     if not vendor_id:
@@ -129,8 +130,8 @@ def bulk_registration_inspect_file():
         employee_record_flow = (
             not school_student_flow and vendor_vertical != 'bulk_attendance_attendx'
         )
-        if g.user_role == 'branch_admin' and not school_student_flow:
-            return jsonify({"error": "Branch Admin imports are available only for student records"}), 403
+        if g.user_role == 'year_admin' and not school_student_flow:
+            return jsonify({"error": "Year Admin imports are available only for student records"}), 403
 
         mapping_result = map_spreadsheet_headers(
             headers, data, context="employee" if employee_record_flow else "student",
@@ -185,7 +186,7 @@ def bulk_registration_inspect_file():
         return jsonify({"error": f"Failed to inspect file: {str(e)}"}), 500
 
 @bulk_registration_bp.route("/bulk-registration/upload", methods=["POST"])
-@require_auth(roles=['super_admin', 'vendor_admin', 'owner', 'branch_admin'])
+@require_auth(roles=['super_admin', 'vendor_admin', 'owner', 'year_admin'])
 def bulk_registration_upload():
     vendor_id = g.vendor_id
     if not vendor_id:
@@ -244,8 +245,8 @@ def bulk_registration_upload():
         employee_record_flow = (
             not school_student_flow and vendor_vertical != 'bulk_attendance_attendx'
         )
-        if g.user_role == 'branch_admin' and not school_student_flow:
-            return jsonify({"error": "Branch Admin imports are available only for student records"}), 403
+        if g.user_role == 'year_admin' and not school_student_flow:
+            return jsonify({"error": "Year Admin imports are available only for student records"}), 403
 
         headers = list(data[0].keys())
         mapping_result = map_spreadsheet_headers(
@@ -294,10 +295,10 @@ def bulk_registration_upload():
             class_row = c.fetchone()
             if not class_row:
                 return jsonify({"error": "The selected class does not belong to this business"}), 400
-            if g.user_role == 'branch_admin' and not class_in_branch_admin_scope(
-                conn, vendor_id, g.username, req_class_id,
+            if g.user_role == 'year_admin' and not class_in_academic_actor_scope(
+                conn, vendor_id, g.username, g.user_role, req_class_id,
             ):
-                return jsonify({"error": "The selected class is outside your assigned branch"}), 403
+                return jsonify({"error": "The selected class is outside your assigned academic year"}), 403
             if class_row[3] and str(class_row[7] or '').upper() != 'ACTIVE':
                 return jsonify({"error": "The selected class is no longer active"}), 409
             req_class_year, req_division, req_branch = class_row[0], class_row[1], class_row[2]
@@ -427,10 +428,10 @@ def bulk_registration_upload():
                     continue
                 identifier_key = stable_identifier.casefold() if stable_identifier else ''
                 existing_person_id = student_by_identifier.get(identifier_key) if identifier_key else None
-                if g.user_role == 'branch_admin' and existing_person_id is not None and not branch_admin_can_access_student(
-                    conn, vendor_id, g.username, existing_person_id,
+                if g.user_role == 'year_admin' and existing_person_id is not None and not branch_admin_can_access_student(
+                    conn, vendor_id, g.username, existing_person_id, g.user_role,
                 ):
-                    errors.append(f"Row {row_idx + 2}: admission number belongs to a student outside your assigned branch")
+                    errors.append(f"Row {row_idx + 2}: admission number belongs to a student outside your assigned academic year")
                     skipped_count += 1
                     continue
 
@@ -465,10 +466,10 @@ def bulk_registration_upload():
                             errors.append(f"Row {row_idx + 2}: class_id does not belong to this business")
                             skipped_count += 1
                             continue
-                        if g.user_role == 'branch_admin' and not class_in_branch_admin_scope(
-                            conn, vendor_id, g.username, row_class_id,
+                        if g.user_role == 'year_admin' and not class_in_academic_actor_scope(
+                            conn, vendor_id, g.username, g.user_role, row_class_id,
                         ):
-                            errors.append(f"Row {row_idx + 2}: class_id is outside your assigned branch")
+                            errors.append(f"Row {row_idx + 2}: class_id is outside your assigned academic year")
                             skipped_count += 1
                             continue
                         if row_class[3] and str(row_class[7] or '').upper() != 'ACTIVE':
@@ -497,11 +498,12 @@ def bulk_registration_upload():
                     academic_scope = validate_enrollment_scope(
                         conn, vendor_id, row_academic_payload, ensure_schema=False,
                     )
-                    if g.user_role == 'branch_admin' and not _branch_admin_program_allowed(
+                    if g.user_role == 'year_admin' and not _year_admin_scope_allowed(
                         c, vendor_id, g.username,
                         academic_scope["session"]["id"], academic_scope["program"]["id"],
+                        academic_scope["year_of_study"],
                     ):
-                        errors.append(f"Row {row_idx + 2}: academic scope is outside your assigned branch")
+                        errors.append(f"Row {row_idx + 2}: academic scope is outside your assigned academic year")
                         skipped_count += 1
                         continue
                     row_class_id = ensure_academic_class(conn, vendor_id, academic_scope)

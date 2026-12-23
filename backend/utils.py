@@ -882,6 +882,7 @@ def _ensure_class_batch_tables(conn):
                 CREATE TABLE IF NOT EXISTS class_batches (
                     id TEXT PRIMARY KEY,
                     vendor_id INTEGER,
+                    class_id INTEGER,
                     class_year TEXT,
                     division TEXT,
                     branch TEXT,
@@ -906,6 +907,7 @@ def _ensure_class_batch_tables(conn):
                 CREATE TABLE IF NOT EXISTS class_batches (
                     id TEXT PRIMARY KEY,
                     vendor_id INTEGER,
+                    class_id INTEGER,
                     class_year TEXT,
                     division TEXT,
                     branch TEXT,

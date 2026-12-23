@@ -37,7 +37,7 @@ from services.display_id_service import acquire_vendor_mutation_locks
 from domain.attendance import AttendanceEventSource
 from services.academic_access_service import (
     INSTITUTION_ADMIN_ROLES,
-    class_in_branch_admin_scope,
+    class_in_academic_actor_scope,
     ensure_academic_access_tables,
     faculty_can_access_class,
     faculty_can_access_student,
@@ -298,7 +298,7 @@ def _academic_attendance_classes(conn, vendor_id, username, role):
     """Return only classes the current academic role may inspect."""
     if role == "faculty":
         return list_faculty_assigned_classes(conn, vendor_id, username)
-    if role not in INSTITUTION_ADMIN_ROLES and role != "branch_admin":
+    if role not in INSTITUTION_ADMIN_ROLES and role not in {"branch_admin", "year_admin"}:
         return []
     access = list_academic_access(conn, vendor_id, username, role)
     classes = access.get("classes") or []
@@ -331,13 +331,27 @@ def _academic_attendance_classes(conn, vendor_id, username, role):
 def _academic_class_allowed(conn, vendor_id, username, role, class_id):
     if role == "faculty":
         return faculty_can_access_class(conn, vendor_id, username, class_id=class_id)
-    if role == "branch_admin":
-        return class_in_branch_admin_scope(conn, vendor_id, username, class_id)
+    if role in {"branch_admin", "year_admin"}:
+        return class_in_academic_actor_scope(
+            conn, vendor_id, username, role, class_id,
+        )
     if role in INSTITUTION_ADMIN_ROLES:
         cursor = conn.cursor()
         cursor.execute("SELECT 1 FROM classes WHERE id = ? AND vendor_id = ?", (class_id, vendor_id))
         return bool(cursor.fetchone())
     return False
+
+
+def _academic_lecture_allowed(conn, vendor_id, username, role, lecture):
+    """Authorize normalized and historical lecture snapshots for one actor."""
+    if role in INSTITUTION_ADMIN_ROLES:
+        return True
+    return any(
+        lecture_matches_academic_class(lecture, academic_class)
+        for academic_class in _academic_attendance_classes(
+            conn, vendor_id, username, role,
+        )
+    )
 
 
 def _academic_report_payload(conn, vendor_id, username, role, start_day, end_day, filters):
@@ -635,6 +649,9 @@ def save_bulk_attendance_config():
 @require_auth()
 def list_lectures():
     vendor_id = g.vendor_id
+    role = str(g.user_role or "").lower()
+    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "year_admin", "faculty"}:
+        return jsonify({"error": "Academic attendance access is not available for this role"}), 403
     date_filter = request.args.get('date', '').strip()
     class_year  = request.args.get('class_year', '').strip()
     division    = request.args.get('division', '').strip()
@@ -694,6 +711,12 @@ def list_lectures():
 
     c.execute(q, params)
     lectures = [dict(r) for r in (c.fetchall() or [])]
+    if role in {"branch_admin", "year_admin"}:
+        allowed_classes = _academic_attendance_classes(conn, vendor_id, g.username, role)
+        lectures = [
+            lecture for lecture in lectures
+            if any(lecture_matches_academic_class(lecture, item) for item in allowed_classes)
+        ]
     conn.close()
     return jsonify({"lectures": lectures})
 
@@ -703,6 +726,9 @@ def list_lectures():
 @require_auth()
 def create_lecture():
     vendor_id = g.vendor_id
+    role = str(g.user_role or "").lower()
+    if role not in INSTITUTION_ADMIN_ROLES | {"year_admin", "faculty"}:
+        return jsonify({"error": "Attendance marking permission required"}), 403
     data    = request.json or {}
     subject = (data.get('subject') or '').strip()
     if not subject:
@@ -716,32 +742,47 @@ def create_lecture():
     division = data.get('division', '') or ''
     branch = data.get('branch', '') or ''
     class_id = None
-    if is_school_hostel(vendor_vertical(c, vendor_id)):
-        if not any((class_year, division, branch)):
-            conn.close()
-            return jsonify({"error": "A class is required for student attendance"}), 400
-        c.execute(
-            """SELECT id FROM classes WHERE vendor_id = ?
-               AND LOWER(TRIM(COALESCE(class_year, ''))) = LOWER(TRIM(?))
-               AND LOWER(TRIM(COALESCE(division, ''))) = LOWER(TRIM(?))
-               AND LOWER(TRIM(COALESCE(branch, ''))) = LOWER(TRIM(?)) LIMIT 1""",
-            (vendor_id, class_year, division, branch),
-        )
-        class_row = c.fetchone()
-        if not class_row:
+    requested_class_id = data.get("class_id")
+    if requested_class_id not in (None, ""):
+        try:
+            requested_class_id = int(requested_class_id)
+        except (TypeError, ValueError):
             conn.close()
             return jsonify({"error": "Select a valid configured class"}), 400
-        class_id = int(class_row[0])
+        c.execute(
+            """SELECT id, class_year, division, branch FROM classes
+               WHERE id = ? AND vendor_id = ?""",
+            (requested_class_id, vendor_id),
+        )
+        class_rows = c.fetchall() or []
     elif any((class_year, division, branch)):
         c.execute(
-            """SELECT id FROM classes WHERE vendor_id = ?
+            """SELECT id, class_year, division, branch FROM classes WHERE vendor_id = ?
                AND LOWER(TRIM(COALESCE(class_year, ''))) = LOWER(TRIM(?))
                AND LOWER(TRIM(COALESCE(division, ''))) = LOWER(TRIM(?))
-               AND LOWER(TRIM(COALESCE(branch, ''))) = LOWER(TRIM(?)) LIMIT 1""",
+               AND LOWER(TRIM(COALESCE(branch, ''))) = LOWER(TRIM(?))
+               ORDER BY id LIMIT 2""",
             (vendor_id, class_year, division, branch),
         )
-        class_row = c.fetchone()
-        class_id = int(class_row[0]) if class_row else None
+        class_rows = c.fetchall() or []
+    else:
+        class_rows = []
+    if len(class_rows) > 1:
+        conn.close()
+        return jsonify({"error": "Select the exact academic class and session"}), 409
+    if class_rows:
+        class_id = int(class_rows[0][0])
+        class_year = class_rows[0][1] or ''
+        division = class_rows[0][2] or ''
+        branch = class_rows[0][3] or ''
+    elif requested_class_id not in (None, "") or is_school_hostel(vendor_vertical(c, vendor_id)):
+        conn.close()
+        return jsonify({"error": "Select a valid configured class"}), 400
+    if class_id is not None and not _academic_class_allowed(
+        conn, vendor_id, g.username, role, class_id,
+    ):
+        conn.close()
+        return jsonify({"error": "This class is outside your assigned academic scope"}), 403
     lecture_date = str(data.get('lecture_date') or today)[:10]
     try:
         parsed_lecture_date = date.fromisoformat(lecture_date)
@@ -885,6 +926,9 @@ def create_lecture():
 @require_auth()
 def get_lecture(lecture_id):
     vendor_id = g.vendor_id
+    role = str(g.user_role or "").lower()
+    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "year_admin", "faculty"}:
+        return jsonify({"error": "Academic attendance access is not available for this role"}), 403
     conn = _row(get_db_connection())
     c    = conn.cursor()
     vertical = vendor_vertical(c, vendor_id)
@@ -892,6 +936,11 @@ def get_lecture(lecture_id):
     c.execute("SELECT * FROM lectures WHERE id = ? AND vendor_id = ?", (lecture_id, vendor_id))
     lec = c.fetchone()
     if not lec:
+        conn.close()
+        return jsonify({"error": "Lecture not found"}), 404
+
+    lecture_data = dict(lec) if hasattr(lec, "keys") else {}
+    if not _academic_lecture_allowed(conn, vendor_id, g.username, role, lecture_data):
         conn.close()
         return jsonify({"error": "Lecture not found"}), 404
 
@@ -992,13 +1041,31 @@ def get_lecture(lecture_id):
 @require_auth()
 def delete_lecture(lecture_id):
     vendor_id = g.vendor_id
+    role = str(g.user_role or "").lower()
+    if role not in INSTITUTION_ADMIN_ROLES | {"year_admin", "faculty"}:
+        return jsonify({"error": "Attendance management permission required"}), 403
     conn = get_db_connection()
     ensure_academic_access_tables(conn)
     c    = conn.cursor()
+    c.execute(
+        "SELECT id, class_id, subject, class_year, division, branch FROM lectures WHERE id = ? AND vendor_id = ?",
+        (lecture_id, vendor_id),
+    )
+    lecture_row = c.fetchone()
+    if not lecture_row:
+        conn.close()
+        return jsonify({"error": "Lecture not found"}), 404
+    lecture_data = dict(lecture_row) if hasattr(lecture_row, "keys") else dict(zip(
+        ("id", "class_id", "subject", "class_year", "division", "branch"), lecture_row,
+    ))
+    if not _academic_lecture_allowed(conn, vendor_id, g.username, role, lecture_data):
+        conn.close()
+        return jsonify({"error": "Lecture not found"}), 404
     if g.user_role == "faculty":
-        c.execute("SELECT subject, class_year, division, branch FROM lectures WHERE id = ? AND vendor_id = ?", (lecture_id, vendor_id))
-        lecture = c.fetchone()
-        if not lecture or not _faculty_can_use_scope(c, vendor_id, g.username, lecture[1], lecture[2], lecture[3], lecture[0]):
+        if not _faculty_can_use_scope(
+            c, vendor_id, g.username, lecture_data["class_year"],
+            lecture_data["division"], lecture_data["branch"], lecture_data["subject"],
+        ):
             conn.close()
             return jsonify({"error": "This lecture is not assigned to you"}), 403
     c.execute("DELETE FROM lecture_whatsapp_deliveries WHERE lecture_id = ? AND vendor_id = ?", (lecture_id, vendor_id))
@@ -1016,6 +1083,9 @@ def delete_lecture(lecture_id):
 @require_auth()
 def mark_lecture_attendance(lecture_id):
     vendor_id = g.vendor_id
+    role = str(g.user_role or "").lower()
+    if role not in INSTITUTION_ADMIN_ROLES | {"year_admin", "faculty"}:
+        return jsonify({"error": "Attendance marking permission required"}), 403
     data = request.json or {}
     client_now = data.get('timestamp')
 
@@ -1031,7 +1101,7 @@ def mark_lecture_attendance(lecture_id):
     ensure_academic_access_tables(conn)
     c    = conn.cursor()
 
-    c.execute("SELECT id, subject, class_year, division, branch, academic_calendar_event_id FROM lectures WHERE id = ? AND vendor_id = ?", (lecture_id, vendor_id))
+    c.execute("SELECT id, subject, class_year, division, branch, academic_calendar_event_id, class_id FROM lectures WHERE id = ? AND vendor_id = ?", (lecture_id, vendor_id))
     lecture = c.fetchone()
     if not lecture:
         conn.close()
@@ -1050,6 +1120,16 @@ def mark_lecture_attendance(lecture_id):
         l_div  = lecture[3] if len(lecture) > 3 else ''
         l_branch = lecture[4] if len(lecture) > 4 else ''
         calendar_event_id = lecture[5] if len(lecture) > 5 else None
+
+    lecture_scope = {
+        "id": lecture.get("id") if hasattr(lecture, "keys") else lecture[0],
+        "subject": l_subj, "class_year": l_year,
+        "division": l_div, "branch": l_branch,
+        "class_id": lecture.get("class_id") if hasattr(lecture, "keys") else (lecture[6] if len(lecture) > 6 else None),
+    }
+    if not _academic_lecture_allowed(conn, vendor_id, g.username, role, lecture_scope):
+        conn.close()
+        return jsonify({"error": "Lecture not found"}), 404
 
     if calendar_event_id:
         c.execute(
@@ -1382,7 +1462,7 @@ def get_parent_lecture_attendance():
 @require_auth()
 def academic_attendance_scopes():
     role = str(g.user_role or "").lower()
-    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "faculty"}:
+    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "year_admin", "faculty"}:
         return jsonify({"error": "Academic attendance access is not available for this role"}), 403
     conn = get_db_connection()
     try:
@@ -1417,7 +1497,7 @@ def _academic_report_request_filters():
 def academic_attendance_reports():
     """Role-scoped academic attendance analytics for an inclusive 31-day window."""
     role = str(g.user_role or "").lower()
-    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "faculty"}:
+    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "year_admin", "faculty"}:
         return jsonify({"error": "Academic report access is not available for this role"}), 403
     try:
         start_day, end_day = academic_report_dates(request.args.get("start_date"), request.args.get("end_date"))
@@ -1452,7 +1532,7 @@ def academic_attendance_reports():
 def export_academic_attendance_report():
     """Download the complete filtered report while preserving the same server-side scope checks."""
     role = str(g.user_role or "").lower()
-    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "faculty"}:
+    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "year_admin", "faculty"}:
         return jsonify({"error": "Academic report access is not available for this role"}), 403
     try:
         start_day, end_day = academic_report_dates(request.args.get("start_date"), request.args.get("end_date"))
@@ -1494,7 +1574,7 @@ def export_academic_attendance_report():
 def academic_attendance_records():
     """Role-scoped lecture attendance for one configured academic class and day."""
     role = str(g.user_role or "").lower()
-    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "faculty"}:
+    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "year_admin", "faculty"}:
         return jsonify({"error": "Academic attendance access is not available for this role"}), 403
     try:
         class_id = int(request.args.get("class_id", ""))
