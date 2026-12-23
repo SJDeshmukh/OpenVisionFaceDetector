@@ -279,12 +279,12 @@ const Faces = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h1 className="text-2xl font-bold text-slate-800">{terminology.people} Face Gallery</h1>
         {batchId && (
           <button
             onClick={() => setRegistrationMode(!registrationMode)}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${registrationMode ? 'bg-indigo-100 text-indigo-700' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
+            className={`w-full px-4 py-2 rounded-lg text-sm font-medium transition-colors sm:w-auto ${registrationMode ? 'bg-indigo-100 text-indigo-700' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
           >
             {registrationMode ? `View ${terminology.people} Gallery` : 'View Upload Progress'}
           </button>
@@ -295,7 +295,7 @@ const Faces = () => {
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center gap-3">
             {terminology.groupedPeople && <SearchableSelect
-              className="p-2 border rounded-lg bg-white min-w-[200px]"
+              className="w-full min-w-0 border bg-white p-2 sm:w-auto sm:min-w-[200px]"
               value={selectedClass.id || ''}
               onChange={(e) => {
                 const selected = classes.find(item => String(item.id) === e.target.value);
@@ -327,19 +327,19 @@ const Faces = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-3 pt-2 border-t">
-            <div className="relative">
+            <div className="relative w-full sm:w-auto">
               <Search className="absolute left-2.5 top-2.5 text-slate-400" size={16} />
               <input
                 value={query}
                 onChange={e => setQuery(e.target.value)}
                 placeholder="Search name, ID, phone..."
-                className="pl-9 pr-3 py-2 border rounded-lg bg-slate-50 focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all w-[240px]"
+                className="w-full rounded-lg border bg-slate-50 py-2 pl-9 pr-3 outline-none transition-all focus:bg-white focus:ring-2 focus:ring-indigo-500 sm:w-[240px]"
               />
             </div>
-            <div className="inline-flex items-center gap-2">
+            <div className="grid w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto">
               <Filter size={16} className="text-slate-400" />
               <SearchableSelect
-                className="p-2 border rounded-lg bg-white text-sm"
+                className="w-full rounded-lg border bg-white p-2 text-sm"
                 value={filters.department}
                 onChange={e => setFilters(prev => ({ ...prev, department: e.target.value }))}
               >
@@ -347,7 +347,7 @@ const Faces = () => {
                 {depts.map(d => <option key={d} value={d}>{d}</option>)}
               </SearchableSelect>
               <SearchableSelect
-                className="p-2 border rounded-lg bg-white text-sm"
+                className="col-start-2 w-full rounded-lg border bg-white p-2 text-sm sm:col-start-auto"
                 value={filters.designation}
                 onChange={e => setFilters(prev => ({ ...prev, designation: e.target.value }))}
               >
@@ -355,7 +355,7 @@ const Faces = () => {
                 {desigs.map(d => <option key={d} value={d}>{d}</option>)}
               </SearchableSelect>
               <SearchableSelect
-                className="p-2 border rounded-lg bg-white text-sm"
+                className="col-start-2 w-full rounded-lg border bg-white p-2 text-sm sm:col-start-auto"
                 value={filters.shift}
                 onChange={e => setFilters(prev => ({ ...prev, shift: e.target.value }))}
               >
@@ -364,10 +364,10 @@ const Faces = () => {
               </SearchableSelect>
             </div>
 
-            <div className="inline-flex items-center gap-2">
+            <div className="grid w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto">
               <SlidersHorizontal size={16} className="text-slate-400" />
               <SearchableSelect
-                className="p-2 border rounded-lg bg-white text-sm w-[120px]"
+                className="w-full rounded-lg border bg-white p-2 text-sm sm:w-[120px]"
                 value={filters.dynamicKey}
                 onChange={e => setFilters(prev => ({ ...prev, dynamicKey: e.target.value, dynamicValue: '' }))}
               >
@@ -375,7 +375,7 @@ const Faces = () => {
                 {dynamicKeys.map(k => <option key={k} value={k}>{k}</option>)}
               </SearchableSelect>
               <SearchableSelect
-                className="p-2 border rounded-lg bg-white text-sm w-[120px]"
+                className="col-start-2 w-full rounded-lg border bg-white p-2 text-sm sm:col-start-auto sm:w-[120px]"
                 value={filters.dynamicValue}
                 onChange={e => setFilters(prev => ({ ...prev, dynamicValue: e.target.value }))}
                 disabled={!filters.dynamicKey}
@@ -401,12 +401,12 @@ const Faces = () => {
 
       {registrationMode && batchId ? (
         <div className="space-y-6">
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
+          <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="font-semibold text-slate-800">Batch Registration</h2>
               <p className="text-sm text-slate-500">Assign names and details to detected faces from your uploads.</p>
             </div>
-            <div className="flex gap-3">
+            <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:gap-3">
               <button
                 onClick={onClearBatch}
                 className="px-4 py-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors flex items-center gap-2"

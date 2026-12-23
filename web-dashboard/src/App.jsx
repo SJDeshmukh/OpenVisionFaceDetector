@@ -151,6 +151,21 @@ const StaffNavigationRoute = ({ navKey, children }) => {
   return <Navigate to="/leave-management" replace />;
 };
 
+const PeopleRoute = () => {
+  const { user } = useAuth();
+  const vertical = String(user?.vertical || '').trim().toLowerCase();
+  const isInstitutionAdmin = ['admin', 'vendor_admin', 'owner'].includes(user?.role);
+  const hasAcademicAccess = ['classes', 'academic_management', 'bulk_image_attendance']
+    .some(feature => user?.features?.includes(feature));
+
+  // College and school tenants use the enrollment-aware Students workspace.
+  // Keep /people intact for workforce, hostel and other business verticals.
+  if (['school', 'college'].includes(vertical) && isInstitutionAdmin && hasAcademicAccess) {
+    return <Navigate to="/students" replace />;
+  }
+  return <People />;
+};
+
 const FaceResetRoute = () => {
   const { user } = useAuth();
   const vertical = String(user?.vertical || '').trim().toLowerCase();
@@ -271,7 +286,7 @@ function App() {
               {/* Admin/Rector/HOD/Faculty Routes */}
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'rector', 'hod', 'user', 'student', 'staff']} />}>
                 <Route path="/dashboard" element={<StaffNavigationRoute navKey="dashboard"><Dashboard /></StaffNavigationRoute>} />
-                <Route path="/people" element={<StaffNavigationRoute navKey="people"><People /></StaffNavigationRoute>} />
+                <Route path="/people" element={<StaffNavigationRoute navKey="people"><PeopleRoute /></StaffNavigationRoute>} />
                 <Route path="/attendance" element={<StaffNavigationRoute navKey="attendance"><Attendance /></StaffNavigationRoute>} />
                 <Route path="/cameras" element={<StaffNavigationRoute navKey="cameras"><FeatureRoute anyOf={['cameras']}><Cameras /></FeatureRoute></StaffNavigationRoute>} />
                 <Route path="/reports" element={<StaffNavigationRoute navKey="reports"><FeatureRoute anyOf={['reports', 'report_detailed', 'report_payroll', 'lecture_wise_reports', 'parent_login']}><Reports /></FeatureRoute></StaffNavigationRoute>} />

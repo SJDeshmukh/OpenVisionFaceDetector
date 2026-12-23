@@ -1255,8 +1255,8 @@ const Timetable = () => {
 
       {/* Company Modal */}
       {showCompanyModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-[60]">
-          <div className="bg-white border border-slate-200 rounded-xl shadow-xl w-full max-w-sm p-6">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-3 backdrop-blur-sm sm:p-4">
+          <div className="max-h-[calc(100dvh-1.5rem)] w-full max-w-sm overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-xl sm:max-h-[calc(100dvh-2rem)] sm:p-6">
             <h3 className="text-lg font-bold text-slate-900 mb-4">Add New Company</h3>
             <input
               type="text"

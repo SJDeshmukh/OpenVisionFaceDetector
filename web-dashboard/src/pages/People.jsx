@@ -2258,7 +2258,7 @@ const People = () => {
                   </div>
                 )}
 
-                <div className={`relative ${isHostel ? 'min-w-[240px]' : 'w-full md:w-80'}`}>
+                <div className={`relative w-full min-w-0 ${isHostel ? 'md:min-w-[240px] md:w-auto' : 'md:w-80'}`}>
                   <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"

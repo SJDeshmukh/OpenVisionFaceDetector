@@ -354,7 +354,7 @@ const FleetMapTab = ({ userToken }) => {
 
       {/* Search & Filter Bar */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-wrap gap-4 items-center justify-between">
-        <div className="flex-1 min-w-[240px] relative">
+        <div className="relative w-full min-w-0 flex-1 sm:min-w-[240px]">
           <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400" size={18} />
           <input
             type="text"
@@ -365,7 +365,7 @@ const FleetMapTab = ({ userToken }) => {
           />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex w-full items-center gap-2 overflow-x-auto pb-1 sm:w-auto sm:pb-0">
           <Filter size={16} className="text-slate-400" />
           {[['all', 'All'], ['online', 'Online'], ['outside', 'Outside Geofence'], ['low_battery', 'Low Battery']].map(([val, label]) => (
             <button

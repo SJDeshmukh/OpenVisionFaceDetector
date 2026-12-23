@@ -58,14 +58,19 @@ const SearchableSelect = ({
   const positionMenu = () => {
     const rect = rootRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const availableBelow = window.innerHeight - rect.bottom - 12;
-    const openAbove = availableBelow < 180 && rect.top > availableBelow;
+    const viewportPadding = 8;
+    const availableWidth = Math.max(0, window.innerWidth - (viewportPadding * 2));
+    const menuWidth = Math.min(Math.max(rect.width, 240), availableWidth);
+    const availableBelow = Math.max(0, window.innerHeight - rect.bottom - 12);
+    const availableAbove = Math.max(0, rect.top - 12);
+    const openAbove = availableBelow < 180 && availableAbove > availableBelow;
+    const availableHeight = openAbove ? availableAbove : availableBelow;
     setMenuPosition({
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 240) - 8)),
+      left: Math.max(viewportPadding, Math.min(rect.left, window.innerWidth - menuWidth - viewportPadding)),
       top: openAbove ? undefined : rect.bottom + 4,
       bottom: openAbove ? window.innerHeight - rect.top + 4 : undefined,
-      width: Math.max(rect.width, 240),
-      maxHeight: Math.max(140, Math.min(320, openAbove ? rect.top - 16 : availableBelow)),
+      width: menuWidth,
+      maxHeight: Math.max(48, Math.min(320, availableHeight)),
     });
   };
 
@@ -145,7 +150,7 @@ const SearchableSelect = ({
   return (
     <div
       ref={rootRef}
-      className={`relative min-w-[8rem] ${className} ${disabled ? 'cursor-not-allowed opacity-60' : open ? 'cursor-text' : 'cursor-pointer'} ${open ? 'ring-2 ring-blue-500/20' : ''}`}
+      className={`relative min-w-0 max-w-full ${className} ${disabled ? 'cursor-not-allowed opacity-60' : open ? 'cursor-text' : 'cursor-pointer'} ${open ? 'ring-2 ring-blue-500/20' : ''}`}
       style={style}
       title={title}
     >

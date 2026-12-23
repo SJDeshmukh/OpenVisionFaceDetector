@@ -997,8 +997,8 @@ const Settings = () => {
 
       {/* User Modal */}
       {showUserModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-md overflow-hidden">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-sm sm:p-4">
+          <div className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-md flex-col overflow-hidden rounded-xl bg-white shadow-xl sm:max-h-[calc(100dvh-2rem)]">
             <div className="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50">
               <h3 className="font-bold text-lg text-slate-800">
                 {editingUser ? 'Edit User' : 'Add New User'}
@@ -1008,7 +1008,7 @@ const Settings = () => {
               </button>
             </div>
 
-            <div className="p-6 space-y-4">
+            <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Login Email</label>
                 <input
@@ -1048,7 +1048,7 @@ const Settings = () => {
               </div>
             </div>
 
-            <div className="px-6 py-4 bg-slate-50 flex justify-end space-x-3">
+            <div className="grid shrink-0 grid-cols-2 gap-2 bg-slate-50 px-4 py-3 sm:flex sm:justify-end sm:space-x-3 sm:px-6 sm:py-4">
               <button
                 onClick={() => setShowUserModal(false)}
                 className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-800 hover:bg-slate-200 rounded-lg transition-colors"

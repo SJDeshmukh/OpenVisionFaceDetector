@@ -78,13 +78,13 @@ const JobsDashboard = () => {
   const totalScheduled = Object.values(queues?.scheduled || {}).reduce((acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0), 0);
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="space-y-6 p-0 sm:p-2 lg:p-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">Background Jobs</h1>
           <p className="text-slate-500">Celery queues and worker activity</p>
         </div>
-        <button onClick={fetchQueues} className="flex items-center gap-2 text-xs bg-slate-100 px-3 py-1.5 rounded border border-slate-200">
+        <button onClick={fetchQueues} className="flex w-full items-center justify-center gap-2 rounded border border-slate-200 bg-slate-100 px-3 py-2 text-xs sm:w-auto sm:py-1.5">
           <RefreshCcw size={14}/> Refresh
         </button>
       </div>
@@ -155,19 +155,19 @@ const JobsDashboard = () => {
         )}
       </div>
 
-      <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
-        <div className="flex items-center justify-between mb-4">
+      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <h2 className="text-lg font-bold text-slate-800">Heatmap</h2>
-          <div className="flex items-center gap-2">
-            <SearchableSelect className="border border-slate-200 rounded px-2 py-1 text-sm" value={metricType} onChange={e => setMetricType(e.target.value)}>
+          <div className="grid w-full grid-cols-1 gap-2 min-[420px]:grid-cols-3 sm:flex sm:w-auto sm:items-center">
+            <SearchableSelect className="w-full rounded border border-slate-200 px-2 py-1 text-sm sm:w-auto" value={metricType} onChange={e => setMetricType(e.target.value)}>
               <option value="latency">Latency p95</option>
               <option value="failure">Failure Rate</option>
             </SearchableSelect>
-            <SearchableSelect className="border border-slate-200 rounded px-2 py-1 text-sm" value={bucket} onChange={e => setBucket(e.target.value)}>
+            <SearchableSelect className="w-full rounded border border-slate-200 px-2 py-1 text-sm sm:w-auto" value={bucket} onChange={e => setBucket(e.target.value)}>
               <option value="minute">Minute</option>
               <option value="hour">Hour</option>
             </SearchableSelect>
-            <input type="number" className="border border-slate-200 rounded px-2 py-1 text-sm w-24" value={windowMinutes} onChange={e => setWindowMinutes(Number(e.target.value || 60))}/>
+            <input type="number" className="w-full rounded border border-slate-200 px-2 py-1 text-sm sm:w-24" value={windowMinutes} onChange={e => setWindowMinutes(Number(e.target.value || 60))}/>
           </div>
         </div>
         {!metrics ? (

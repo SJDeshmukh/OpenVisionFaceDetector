@@ -7,11 +7,11 @@ const Layout = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
   return (
-    <div className="app-shell min-h-screen font-inter w-full">
+    <div className="app-shell min-h-screen w-full min-w-0 max-w-full overflow-x-clip font-inter">
       <Sidebar isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
       <Topbar onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)} />
-      <main className="lg:pl-64 pt-16 min-h-screen min-w-0 transition-all duration-300">
-        <div className="app-content p-3 sm:p-5 lg:p-8 xl:p-10 max-w-[1640px] min-w-0 mx-auto">
+      <main className="min-h-screen w-full min-w-0 max-w-full overflow-x-clip pt-16 transition-all duration-300 lg:pl-64">
+        <div className="app-content mx-auto w-full max-w-[1640px] min-w-0 p-3 sm:p-5 lg:p-8 xl:p-10">
           <Outlet />
         </div>
       </main>

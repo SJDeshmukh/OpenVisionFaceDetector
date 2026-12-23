@@ -283,7 +283,9 @@ export const Sidebar = ({ isOpen, onClose }) => {
     const hasAcademicAccess = ['classes', 'academic_management', 'bulk_image_attendance']
       .some(feature => user?.features?.includes(feature));
     if (isCollegeAdmin && hasAcademicAccess) {
-      navItems = navItems.filter(item => !['/institution-access', '/timetable'].includes(item.path));
+      // The academic Students workspace supersedes the generic People page for
+      // college/school administrators. Other verticals still use /people.
+      navItems = navItems.filter(item => !['/institution-access', '/timetable', '/people'].includes(item.path));
       const institutionSections = [
         { name: 'Institution Overview', path: '/institution-overview', icon: LayoutDashboard },
         { name: 'Academic Structure', path: '/institution-structure', icon: Building2 },
@@ -462,7 +464,7 @@ export const Topbar = ({ onToggleSidebar }) => {
 
   return (
     <header
-      className="fixed top-0 left-0 lg:left-64 right-0 h-16 z-30 flex items-center justify-between px-4 lg:px-8 transition-all duration-300"
+      className="fixed top-0 left-0 right-0 z-30 flex h-16 min-w-0 items-center justify-between gap-2 px-3 transition-all duration-300 sm:px-4 lg:left-64 lg:px-8"
       style={{
         background: 'var(--bg-topbar)',
         backdropFilter: 'blur(20px)',
@@ -490,7 +492,7 @@ export const Topbar = ({ onToggleSidebar }) => {
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center gap-2 sm:gap-3">
         <NotificationCenter />
 
         <ThemeSwitch />

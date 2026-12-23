@@ -1127,20 +1127,20 @@ const BulkImageAttendance = () => {
   const hasActiveImageSession = Boolean(batchId || batchItems.length > 0 || pendingFiles.length > 0);
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 max-w-full space-y-4 overflow-x-clip sm:space-y-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-slate-800">Bulk Image Attendance</h1>
+        <h1 className="text-xl font-bold text-slate-800 sm:text-2xl">Bulk Image Attendance</h1>
       </div>
 
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-        <div className="mb-4 inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
-          <button type="button" onClick={() => { setAttendanceMode('lecture'); setSelectedExamId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`rounded-md px-4 py-2 text-sm font-semibold ${attendanceMode === 'lecture' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Lecture / Practical</button>
-          <button type="button" onClick={() => { setAttendanceMode('exam'); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`rounded-md px-4 py-2 text-sm font-semibold ${attendanceMode === 'exam' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Examination Room</button>
+      <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+        <div className="mb-4 grid w-full grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-1 sm:inline-grid sm:w-auto">
+          <button type="button" onClick={() => { setAttendanceMode('lecture'); setSelectedExamId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'lecture' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Lecture / Practical</button>
+          <button type="button" onClick={() => { setAttendanceMode('exam'); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'exam' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Examination Room</button>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {attendanceMode === 'exam' ? <>
             <SearchableSelect
-              className="min-w-[280px] rounded-lg border border-slate-200 bg-white p-2"
+              className="w-full min-w-0 rounded-lg border border-slate-200 bg-white p-2"
               value={selectedExamId}
               onChange={event => {
                 setSelectedExamId(event.target.value);
@@ -1151,12 +1151,12 @@ const BulkImageAttendance = () => {
               {examSessions.filter(item => ['READY', 'ACTIVE'].includes(item.status)).map(item => <option key={item.id} value={String(item.id)}>{String(item.exam_date).slice(0, 10)} · {item.room} · {item.paper_name} · {item.candidate_count} candidates</option>)}
             </SearchableSelect>
             {selectedExam && <>
-              <span className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-sm font-medium text-violet-800">{selectedExam.scope_type} · {selectedExam.start_time?.slice(0, 5)}–{selectedExam.end_time?.slice(0, 5)}</span>
-              <span className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">Paper: {selectedExam.paper_code ? `${selectedExam.paper_code} · ` : ''}{selectedExam.paper_name}</span>
+              <span className="min-w-0 break-words rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-sm font-medium text-violet-800">{selectedExam.scope_type} · {selectedExam.start_time?.slice(0, 5)}–{selectedExam.end_time?.slice(0, 5)}</span>
+              <span className="min-w-0 break-words rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">Paper: {selectedExam.paper_code ? `${selectedExam.paper_code} · ` : ''}{selectedExam.paper_name}</span>
             </>}
           </> : <>
           <SearchableSelect
-            className="p-2 border rounded-lg bg-white appearance-none pr-8 relative"
+            className="relative w-full min-w-0 appearance-none rounded-lg border bg-white p-2 pr-8"
             value={selectedClassRecord?.id ? String(selectedClassRecord.id) : ''}
             onChange={(e) => {
               const row = classes.find(item => String(item.id) === String(e.target.value));
@@ -1181,7 +1181,7 @@ const BulkImageAttendance = () => {
 
           {todaySchedule.length > 0 && (
             <SearchableSelect
-              className={`p-2 border rounded-lg ${blockedSchedule ? 'bg-amber-50 text-amber-800' : 'bg-white'}`}
+              className={`w-full min-w-0 rounded-lg border p-2 ${blockedSchedule ? 'bg-amber-50 text-amber-800' : 'bg-white'}`}
               value={selectedScheduleKey}
               disabled={Boolean(blockedSchedule)}
               onChange={e => {
@@ -1204,10 +1204,10 @@ const BulkImageAttendance = () => {
             const mapped = currentClass?.mapped_subjects || [];
 
             if (!currentClass) {
-              return <SearchableSelect disabled className="p-2 border rounded-lg bg-slate-50 text-slate-400"><option>Select class to unlock subject</option></SearchableSelect>;
+              return <SearchableSelect disabled className="w-full min-w-0 rounded-lg border bg-slate-50 p-2 text-slate-400"><option>Select class to unlock subject</option></SearchableSelect>;
             }
             if (mapped.length === 0) {
-              return <SearchableSelect disabled className="p-2 border rounded-lg bg-red-50 text-red-500"><option>No subjects mapped</option></SearchableSelect>;
+              return <SearchableSelect disabled className="w-full min-w-0 rounded-lg border bg-red-50 p-2 text-red-500"><option>No subjects mapped</option></SearchableSelect>;
             }
 
             const filteredMapped = user?.role === 'faculty' ? assignedSubjects : mapped;
@@ -1217,7 +1217,7 @@ const BulkImageAttendance = () => {
                 value={selectedSubject}
                 onChange={e => { setSelectedSubject(e.target.value); setSessionError(''); }}
                 disabled={todaySchedule.length > 0}
-                className="p-2 border border-slate-200 rounded-lg bg-white"
+                className="w-full min-w-0 rounded-lg border border-slate-200 bg-white p-2"
               >
                 <option value="">{todaySchedule.length > 0 ? 'Select scheduled period first' : 'Select Subject'}</option>
                 {filteredMapped.map(s => <option key={s.subject} value={s.subject}>{s.subject}</option>)}
@@ -1230,22 +1230,22 @@ const BulkImageAttendance = () => {
             const currentClass = selectedClassRecord;
             const sub = (currentClass?.mapped_subjects || []).find(m => m.subject === selectedSubject);
             if (sub && sub.faculty) {
-              return <span className="text-sm font-medium text-slate-600 bg-slate-100 px-3 py-1.5 rounded-lg border border-slate-200">Teacher: {sub.faculty}</span>;
+              return <span className="min-w-0 break-words rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-sm font-medium text-slate-600">Teacher: {sub.faculty}</span>;
             }
             return null;
           })()}
           </>}
 
           {attendanceTargetReady ? (
-            <span className="text-sm font-semibold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-200 ml-auto">
+            <span className="min-w-0 break-words rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700 lg:col-span-2 xl:col-span-3 2xl:col-span-4">
               {presentCount} / {lectureRoster.length || availablePeople.length} present (Roster Synced)
             </span>
           ) : attendanceMode === 'lecture' && selectedSubject && !sessionError ? (
-            <span className="inline-flex items-center gap-2 text-sm font-medium text-blue-700 bg-blue-50 px-3 py-1.5 rounded-full border border-blue-200 ml-auto">
+            <span className="inline-flex min-w-0 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 lg:col-span-2 xl:col-span-3 2xl:col-span-4">
               <Loader2 size={14} className="animate-spin" /> Preparing attendance session…
             </span>
           ) : (
-            <span className="text-sm font-medium text-orange-600 bg-orange-50 px-3 py-1.5 rounded-full border border-orange-200 ml-auto">{attendanceMode === 'exam' ? 'Select an assigned exam room' : 'Select Subject to sync Roster'}</span>
+            <span className="min-w-0 break-words rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-sm font-medium text-orange-600 lg:col-span-2 xl:col-span-3 2xl:col-span-4">{attendanceMode === 'exam' ? 'Select an assigned exam room' : 'Select Subject to sync Roster'}</span>
           )}
         </div>
       </div>
@@ -1258,11 +1258,25 @@ const BulkImageAttendance = () => {
 
 
 
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-        <div className="flex flex-wrap items-center gap-3">
+      <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+        <div className="mb-3 flex min-w-0 text-sm font-medium">
+          {batchItems.some(i => i.status === 'processing' || i.status === 'pending') ? (
+            <span className="flex w-full min-w-0 items-center justify-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-center text-amber-600 sm:w-auto sm:justify-start">
+              <Loader2 size={16} className="shrink-0 animate-spin" />
+              <span>Parsing… {batchItems.filter(i => i.status === 'done').length}/{batchItems.length} parsed</span>
+            </span>
+          ) : batchItems.length > 0 ? (
+            <span className="flex w-full min-w-0 items-center justify-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-center text-emerald-600 sm:w-auto sm:justify-start">
+              <Check size={16} className="shrink-0" /> All {batchItems.length} items parsed
+            </span>
+          ) : (
+            <span className="w-full rounded-lg bg-slate-50 px-3 py-2 text-center text-slate-500 sm:w-auto sm:text-left">Status: Idle</span>
+          )}
+        </div>
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
           <label
             title={!scopeSelected ? (attendanceMode === 'exam' ? 'Select an examination room first' : 'Select a class first') : !attendanceTargetReady ? 'Waiting for the attendance session and roster' : isProcessing ? 'Wait for the current images to finish processing' : 'Upload attendance images'}
-            className={`inline-flex items-center gap-2 px-4 py-2 ${!canUpload ? 'bg-slate-200 text-slate-500 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer'} rounded-lg transition-colors`}
+            className={`inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs transition-colors sm:w-auto sm:px-4 sm:text-sm ${!canUpload ? 'bg-slate-200 text-slate-500 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer'}`}
           >
             <><Upload size={18} /><span>Select Images</span></>
             <input
@@ -1277,24 +1291,10 @@ const BulkImageAttendance = () => {
               }}
             />
           </label>
-          <div className="text-sm font-medium flex items-center gap-2">
-            {batchItems.some(i => i.status === 'processing' || i.status === 'pending') ? (
-              <span className="flex items-center gap-2 text-amber-600 bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-200">
-                <Loader2 size={16} className="animate-spin" />
-                Parsing... {batchItems.filter(i => i.status === 'done').length}/{batchItems.length} parsed
-              </span>
-            ) : batchItems.length > 0 ? (
-              <span className="flex items-center gap-1 text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200">
-                <Check size={16} /> All {batchItems.length} items parsed
-              </span>
-            ) : (
-              <span className="text-slate-500 py-1.5">Status: Idle</span>
-            )}
-          </div>
           <button
             onClick={() => { if (canUpload) setShowWebcam(true); }}
             disabled={!canUpload}
-            className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50 inline-flex items-center gap-2"
+            className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-slate-100 px-3 py-2 text-xs hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:text-sm"
             title="Live Capture"
           >
             <Camera size={16} /> Live
@@ -1303,7 +1303,7 @@ const BulkImageAttendance = () => {
             onClick={saveMappings}
             disabled={faces.length === 0 || isProcessing || isSavingAssignments || isMarkingAll || isEndingSession}
             aria-busy={isSavingAssignments}
-            className="px-4 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center gap-2"
+            className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-xs text-white hover:bg-emerald-700 disabled:opacity-50 sm:w-auto sm:px-4 sm:text-sm"
           >
             {isSavingAssignments ? (
               <><Loader2 size={18} className="animate-spin" /><span>Saving embeddings…</span></>
@@ -1315,7 +1315,7 @@ const BulkImageAttendance = () => {
           <button
             onClick={markAll}
             disabled={faces.length === 0 || isProcessing || isMarkingAll || isSavingAssignments || isEndingSession}
-            className="px-4 py-2 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 inline-flex items-center gap-2"
+            className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs text-white hover:bg-indigo-700 disabled:opacity-50 sm:w-auto sm:px-4 sm:text-sm"
           >
             {isMarkingAll ? (
               <><Loader2 size={18} className="animate-spin" /><span>Marking...</span></>
@@ -1326,7 +1326,7 @@ const BulkImageAttendance = () => {
           <button
             onClick={endImageSession}
             disabled={!hasActiveImageSession || isEndingSession || loading || isMarkingAll || isSavingAssignments}
-            className="px-3 py-2 rounded-lg bg-red-50 text-red-600 border border-red-200 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50 inline-flex items-center gap-2"
+            className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:text-sm"
           >
             {isEndingSession && <Loader2 size={15} className="animate-spin" />}
             {isEndingSession ? 'Ending…' : 'End Session'}
@@ -1336,28 +1336,28 @@ const BulkImageAttendance = () => {
       </div>
 
       {pendingFiles.length > 0 && (
-        <section className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm" aria-label="Selected images waiting to be processed">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-            <div>
+        <section className="rounded-xl border border-indigo-200 bg-white p-3 shadow-sm sm:p-4" aria-label="Selected images waiting to be processed">
+          <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
               <h2 className="flex items-center gap-2 font-semibold text-slate-800"><ImageIcon size={18} className="text-indigo-600" />Selected Images ({pendingFiles.length})</h2>
               <p className="mt-0.5 text-xs text-slate-500">Review the images below. Nothing is uploaded until you press Process Images.</p>
             </div>
-            <div className="flex items-center gap-2">
-              <button type="button" onClick={clearPendingFiles} disabled={loading} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">
+            <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
+              <button type="button" onClick={clearPendingFiles} disabled={loading} className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">
                 <Trash2 size={14} /> Clear
               </button>
               <button
                 type="button"
                 onClick={scanPendingFiles}
                 disabled={!scopeSelected || !attendanceTargetReady || isProcessing || loading || isSavingAssignments}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:px-4 sm:text-sm"
                 title="Upload and process the selected images"
               >
                 {loading ? <><Loader2 size={16} className="animate-spin" />Uploading…</> : <><Cpu size={16} />Process {pendingFiles.length} Image{pendingFiles.length === 1 ? '' : 's'}</>}
               </button>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
+          <div className="grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
             {pendingFiles.map((item, index) => (
               <article key={item.id} className="group overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
                 <div className="relative aspect-[4/3] bg-slate-100">
@@ -1379,32 +1379,32 @@ const BulkImageAttendance = () => {
       )}
 
       {batchItems.length > 0 && (
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-4 sm:space-y-6">
           <div className="flex items-center gap-2">
             <Camera size={18} className="text-slate-500" />
             <h2 className="font-semibold text-slate-800">Uploaded Images ({batchItems.length})</h2>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2 xl:gap-6">
             {batchItems.map(item => (
-              <div key={item.id} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2">
-                  <div>
+              <div key={item.id} className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                <div className="flex flex-col gap-2 border-b border-slate-200 bg-white px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
                     <p className="text-xs font-semibold text-slate-700">Attendance image {item.seq || ''}</p>
                     <p className="text-[10px] text-slate-500">Choose how this upload is displayed</p>
                   </div>
-                  <label className="flex items-center gap-2 text-xs text-slate-600">
-                    <span className="font-medium">Image view</span>
+                  <label className="flex w-full min-w-0 items-center gap-2 text-xs text-slate-600 sm:w-auto">
+                    <span className="shrink-0 font-medium">Image view</span>
                     <SearchableSelect
                       value={frameViews[item.id] || (item.status === 'done' ? 'annotated' : 'original')}
                       onChange={event => setFrameViews(current => ({ ...current, [item.id]: event.target.value }))}
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
+                      className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 sm:flex-none"
                     >
                       <option value="annotated" disabled={item.status !== 'done'}>Detection results</option>
                       <option value="original">Original upload</option>
                     </SearchableSelect>
                   </label>
                 </div>
-                <div className="relative bg-slate-100 h-64 sm:h-80 flex-shrink-0 flex items-center justify-center overflow-hidden">
+                <div className="relative flex h-52 flex-shrink-0 items-center justify-center overflow-hidden bg-slate-100 min-[420px]:h-64 sm:h-80">
                   <img
                       src={`${API_URL}/class-batch/item-image/${item.id}?type=${(frameViews[item.id] || (item.status === 'done' ? 'annotated' : 'original')) === 'annotated' ? 'annotated' : 'raw'}`}
                       alt={`Attendance upload ${item.seq || ''} — ${(frameViews[item.id] || (item.status === 'done' ? 'annotated' : 'original')) === 'annotated' ? 'detection results' : 'original image'}`}
@@ -1417,28 +1417,37 @@ const BulkImageAttendance = () => {
                         }
                       }}
                   />
-                  {item.status === 'done' && (frameViews[item.id] || 'annotated') === 'annotated' && (
-                    <div className="absolute top-2 left-2 rounded-md border border-white/15 bg-slate-950/75 px-2 py-1 text-[10px] font-medium tracking-[0.02em] text-white backdrop-blur-sm">
-                      Analysis · {item.mappedFaces?.length || 0} faces detected
+                  <div className="absolute left-2 right-2 top-2 flex flex-wrap items-start justify-between gap-1.5">
+                    {item.status === 'done' && (frameViews[item.id] || 'annotated') === 'annotated' && (
+                      <div className="rounded-md border border-white/15 bg-slate-950/80 px-2 py-1 text-[10px] font-medium tracking-[0.02em] text-white backdrop-blur-sm">
+                        Analysis · {item.mappedFaces?.length || 0} faces detected
+                      </div>
+                    )}
+                    <div className="ml-auto flex items-center gap-1.5 rounded-md border border-white/15 bg-slate-950/80 px-2 py-1 text-[10px] font-medium tracking-[0.02em] text-white shadow-sm backdrop-blur-sm">
+                      <span className={`h-1.5 w-1.5 rounded-full ${item.status === 'done' ? 'bg-emerald-400' :
+                        item.status === 'processing' ? 'bg-amber-400' :
+                          item.status === 'failed' ? 'bg-rose-400' : 'bg-slate-400'}`} aria-hidden="true" />
+                      {item.status === 'done' ? 'Analysis complete' : item.status === 'processing' ? 'Analysing' : item.status === 'failed' ? 'Analysis failed' : 'Waiting'}
                     </div>
-                  )}
-                  <div className="absolute right-2 top-2 flex items-center gap-1.5 rounded-md border border-white/15 bg-slate-950/75 px-2 py-1 text-[10px] font-medium tracking-[0.02em] text-white shadow-sm backdrop-blur-sm">
-                    <span className={`h-1.5 w-1.5 rounded-full ${item.status === 'done' ? 'bg-emerald-400' :
-                      item.status === 'processing' ? 'bg-amber-400' :
-                        item.status === 'failed' ? 'bg-rose-400' : 'bg-slate-400'}`} aria-hidden="true" />
-                    {item.status === 'done' ? 'Analysis complete' : item.status === 'processing' ? 'Analysing' : item.status === 'failed' ? 'Analysis failed' : 'Waiting'}
                   </div>
                   {item.status === 'done' && (frameViews[item.id] || 'annotated') === 'annotated' && item.mappedFaces?.length > 0 && (
-                    <div className="absolute bottom-2 left-2 right-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-white/10 bg-slate-950/75 px-2.5 py-1.5 text-[10px] font-normal text-white backdrop-blur-sm">
+                    <div className="absolute bottom-2 left-2 right-2 hidden flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-white/10 bg-slate-950/80 px-2.5 py-1.5 text-[10px] font-normal text-white backdrop-blur-sm sm:flex">
                       <span className="flex items-center gap-1.5"><i className="h-1.5 w-1.5 rounded-full bg-emerald-400" />Matched automatically</span>
                       <span className="flex items-center gap-1.5"><i className="h-1.5 w-1.5 rounded-full bg-amber-400" />Manual verification required</span>
                       <span className="flex items-center gap-1.5"><i className="h-1.5 w-1.5 rounded-full bg-rose-400" />Image quality issue</span>
                     </div>
                   )}
                 </div>
+                {item.status === 'done' && (frameViews[item.id] || 'annotated') === 'annotated' && item.mappedFaces?.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-slate-950 px-3 py-2 text-[10px] font-normal text-white sm:hidden">
+                    <span className="flex items-center gap-1.5"><i className="h-1.5 w-1.5 rounded-full bg-emerald-400" />Matched automatically</span>
+                    <span className="flex items-center gap-1.5"><i className="h-1.5 w-1.5 rounded-full bg-amber-400" />Manual verification required</span>
+                    <span className="flex items-center gap-1.5"><i className="h-1.5 w-1.5 rounded-full bg-rose-400" />Image quality issue</span>
+                  </div>
+                )}
 
                 {item.mappedFaces && item.mappedFaces.length > 0 && (
-                  <div className="p-4 bg-slate-50 border-t">
+                  <div className="border-t bg-slate-50 p-3 sm:p-4">
                     {(() => {
                       const confirmed = item.mappedFaces.filter(f => f.landmarks_3d && f.landmarks_3d.length > 0);
                       const total = item.mappedFaces.length;
@@ -1448,7 +1457,7 @@ const BulkImageAttendance = () => {
                       const visibleCount = usingDetectorFallback ? total : confirmed.length;
                       const filtered = usingDetectorFallback ? 0 : total - confirmed.length;
                       return (
-                        <h3 className="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-2">
+                        <h3 className="mb-3 flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-700">
                           <Users size={14} />
                           Face verification ({visibleCount})
                           {filtered > 0 && (
@@ -1460,7 +1469,7 @@ const BulkImageAttendance = () => {
                       );
                     })()}
 
-                    <div className="mb-3 flex flex-wrap items-center gap-2">
+                    <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-2">
                       <span className="text-xs text-slate-600">Review confidence reference</span>
                       <input
                         type="number"
@@ -1472,9 +1481,9 @@ const BulkImageAttendance = () => {
                         className="w-16 p-1.5 border rounded"
                       />
                       <span className="text-xs text-slate-600">%</span>
-                      <span className="text-[10px] text-slate-500">The strongest unique match is mapped automatically.</span>
+                      <span className="basis-full text-[10px] text-slate-500 sm:basis-auto">The strongest unique match is mapped automatically.</span>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3">
+                    <div className="grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-3 2xl:grid-cols-4">
                       {((() => {
                         const withLmk = item.mappedFaces.filter(f => f.landmarks_3d && f.landmarks_3d.length > 0);
                         return withLmk.length > 0 ? withLmk : item.mappedFaces;
@@ -1486,26 +1495,13 @@ const BulkImageAttendance = () => {
                         const hasNoMatch = !Array.isArray(f.suggestions) || f.suggestions.length === 0;
                         const needsReview = f.recognition_decision === 'review_required' || f.duplicate_identity_conflict;
                         return (
-                        <div key={f.globalIndex} className={`border rounded-xl p-2 bg-white shadow-sm flex flex-col ${needsReview ? 'border-amber-400 bg-amber-50/30' : isExtremePose ? 'border-red-300 bg-red-50/30' : isBlurry ? 'border-orange-300' : hasNoMatch ? 'border-slate-300 opacity-80' : ''}`}>
+                        <div key={f.globalIndex} className={`flex min-w-0 flex-col rounded-xl border bg-white p-2 shadow-sm ${needsReview ? 'border-amber-400 bg-amber-50/30' : isExtremePose ? 'border-red-300 bg-red-50/30' : isBlurry ? 'border-orange-300' : hasNoMatch ? 'border-slate-300 opacity-80' : ''}`}>
                           <div className="w-full aspect-square mb-2 bg-slate-100 rounded-lg overflow-hidden border relative group">
                             <img
                               src={(faceViews[f.globalIndex] === 'portrait' && f.thumbs?.portrait) || (faceViews[f.globalIndex] === 'lmk' && f.thumbs?.lmk) || f.thumbs?.face || f.thumb}
                               alt={`face-${f.globalIndex}`}
                               className={`w-full h-full object-cover transition-opacity duration-200 ${isBlurry && faceViews[f.globalIndex] !== 'lmk' ? 'opacity-90' : ''}`}
                             />
-
-                            {(f.thumbs?.portrait || f.thumbs?.lmk) && (
-                              <SearchableSelect
-                                value={faceViews[f.globalIndex] || 'face'}
-                                onChange={event => setFaceViews(current => ({ ...current, [f.globalIndex]: event.target.value }))}
-                                className="absolute right-1 top-1 max-w-[78%] rounded border border-white/30 bg-slate-950/80 px-1.5 py-1 text-[9px] font-semibold text-white shadow backdrop-blur"
-                                aria-label={`Image view for detected face ${f.globalIndex + 1}`}
-                              >
-                                <option value="face">Face crop</option>
-                                {f.thumbs?.portrait && <option value="portrait">Context view</option>}
-                                {f.thumbs?.lmk && <option value="lmk">Landmark view</option>}
-                              </SearchableSelect>
-                            )}
 
                             {/* Quality / Sharpness Badge */}
                             {isBlurry ? (
@@ -1524,7 +1520,7 @@ const BulkImageAttendance = () => {
 
                             {/* Extreme pose badge */}
                             {isExtremePose && (
-                              <div className="absolute left-10 top-1 rounded-md border border-rose-300/70 bg-rose-600/85 px-1.5 py-0.5 text-[9px] font-medium tracking-[0.01em] text-white shadow-sm backdrop-blur-sm" title={`Extreme angle (yaw ${typeof f.pose_yaw === 'number' ? (f.pose_yaw * 100).toFixed(0) : '?'}%) — identification unreliable`}>
+                              <div className="absolute left-1 top-7 rounded-md border border-rose-300/70 bg-rose-600/90 px-1.5 py-0.5 text-[9px] font-medium tracking-[0.01em] text-white shadow-sm backdrop-blur-sm" title={`Extreme angle (yaw ${typeof f.pose_yaw === 'number' ? (f.pose_yaw * 100).toFixed(0) : '?'}%) — identification unreliable`}>
                                 Side angle
                               </div>
                             )}
@@ -1547,15 +1543,30 @@ const BulkImageAttendance = () => {
                               </button>
                             )}
                           </div>
+                          {(f.thumbs?.portrait || f.thumbs?.lmk) && (
+                            <label className="mb-2 flex min-w-0 items-center gap-2 text-[10px] font-medium text-slate-500">
+                              <span className="shrink-0">Crop view</span>
+                              <SearchableSelect
+                                value={faceViews[f.globalIndex] || 'face'}
+                                onChange={event => setFaceViews(current => ({ ...current, [f.globalIndex]: event.target.value }))}
+                                className="min-w-0 flex-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-[10px] font-semibold text-slate-700"
+                                aria-label={`Image view for detected face ${f.globalIndex + 1}`}
+                              >
+                                <option value="face">Face crop</option>
+                                {f.thumbs?.portrait && <option value="portrait">Context view</option>}
+                                {f.thumbs?.lmk && <option value="lmk">Landmark view</option>}
+                              </SearchableSelect>
+                            </label>
+                          )}
                           {assign[f.globalIndex] ? (
-                            <div className="mb-2">
-                              <span className="inline-block px-2 py-0.5 text-[10px] rounded bg-emerald-600 text-white">
+                            <div className="mb-2 flex min-w-0 flex-wrap gap-1">
+                              <span className="max-w-full truncate rounded bg-emerald-600 px-2 py-0.5 text-[10px] text-white">
                                 {(() => {
                                   const p = availablePeople.find(person => String(person.id) === String(assign[f.globalIndex]));
                                   return p ? `${p.name} (#${p.display_id})` : 'Assigned';
                                 })()}
                               </span>
-                              <span className={`ml-1 inline-block px-1.5 py-0.5 text-[9px] rounded ${assignmentSources[f.globalIndex] === 'auto_match' ? 'bg-blue-100 text-blue-700' : 'bg-violet-100 text-violet-700'}`}>
+                              <span className={`rounded px-1.5 py-0.5 text-[9px] ${assignmentSources[f.globalIndex] === 'auto_match' ? 'bg-blue-100 text-blue-700' : 'bg-violet-100 text-violet-700'}`}>
                                 {assignmentSources[f.globalIndex] === 'auto_match' ? 'Automatic match' : 'Manually assigned'}
                               </span>
                             </div>
@@ -1615,7 +1626,7 @@ const BulkImageAttendance = () => {
                               </div>
                             );
                           })()}
-                          <div className="text-[10px] text-slate-500">
+                          <div className="break-words text-[10px] text-slate-500">
                             Best candidate: {Array.isArray(f.suggestions) && f.suggestions.length
                               ? (
                                 <>
@@ -1669,16 +1680,16 @@ const BulkImageAttendance = () => {
       )}
 
       {showWebcam && (
-        <div className="fixed inset-0 bg-black z-50 flex flex-col">
+        <div className="fixed inset-0 z-50 flex flex-col bg-black">
           {/* Top bar */}
-          <div className="flex justify-between items-center px-4 py-3 bg-black/70 absolute top-0 left-0 right-0 z-10">
+          <div className="absolute left-0 right-0 top-0 z-10 flex items-center justify-between gap-2 bg-black/70 px-3 py-3 sm:px-4" style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top))' }}>
             <button
               onClick={() => { setShowWebcam(false); setZoomLevel(1); }}
               className="text-white text-sm font-medium bg-white/20 px-3 py-1.5 rounded-full"
             >
               Cancel
             </button>
-            <span className="text-white font-bold text-base tracking-wide">
+            <span className="min-w-0 truncate text-sm font-bold tracking-wide text-white sm:text-base">
               {zoomLevel > 1 ? `${zoomLevel.toFixed(1)}×` : 'Pinch to zoom'}
             </span>
             {zoomLevel > 1 && (
@@ -1717,7 +1728,7 @@ const BulkImageAttendance = () => {
           </div>
 
           {/* Zoom slider + capture button */}
-          <div className="absolute bottom-0 left-0 right-0 bg-black/60 px-6 pb-8 pt-4 flex flex-col items-center gap-4">
+          <div className="absolute bottom-0 left-0 right-0 flex flex-col items-center gap-4 bg-black/60 px-4 pb-8 pt-4 sm:px-6" style={{ paddingBottom: 'max(2rem, env(safe-area-inset-bottom))' }}>
             <input
               type="range"
               min="1"
@@ -1739,14 +1750,14 @@ const BulkImageAttendance = () => {
       )}
       {/* Confirmation Modal */}
       {showConfirmModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden transform animate-in zoom-in-95 duration-200">
-            <div className="p-6">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-sm animate-in fade-in duration-200 sm:p-4">
+          <div className="max-h-[calc(100dvh-1.5rem)] w-full max-w-md transform overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl animate-in zoom-in-95 duration-200 sm:max-h-[calc(100dvh-2rem)]">
+            <div className="p-4 sm:p-6">
               <div className="h-12 w-12 rounded-full bg-indigo-50 flex items-center justify-center text-indigo-600 mb-4">
                 <Users size={24} />
               </div>
               <h3 className="text-xl font-bold text-slate-900 mb-2">Confirm Attendance</h3>
-              <p className="text-slate-500 mb-6">
+              <p className="mb-6 break-words text-slate-500">
                 Are the students correctly labeled? You are about to mark attendance for
                 <span className="font-bold text-indigo-600 mx-1">
                   {Array.from(new Set(faces.filter(f => assign[f.globalIndex]).map(f => assign[f.globalIndex]))).length}

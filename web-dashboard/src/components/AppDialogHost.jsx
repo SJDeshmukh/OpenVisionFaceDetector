@@ -98,7 +98,7 @@ const AppDialogHost = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm sm:p-4"
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && hasCancel) cancel();
@@ -110,9 +110,9 @@ const AppDialogHost = () => {
         aria-modal="true"
         aria-labelledby="app-dialog-title"
         aria-describedby="app-dialog-message"
-        className="w-full max-w-md overflow-hidden rounded-2xl border border-[var(--border-card)] bg-[var(--bg-card)] text-[var(--text-primary)] shadow-[0_28px_90px_rgba(0,0,0,0.48)] animate-in fade-in zoom-in-95 duration-150"
+        className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-[var(--border-card)] bg-[var(--bg-card)] text-[var(--text-primary)] shadow-[0_28px_90px_rgba(0,0,0,0.48)] animate-in fade-in zoom-in-95 duration-150 sm:max-h-[calc(100dvh-2rem)]"
       >
-        <div className="flex items-start gap-4 p-5 sm:p-6">
+        <div className="flex min-h-0 items-start gap-3 overflow-y-auto p-4 sm:gap-4 sm:p-6">
           <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${style.iconClass}`}>
             <Icon size={21} aria-hidden="true" />
           </div>
@@ -152,12 +152,12 @@ const AppDialogHost = () => {
             )}
           </div>
         </div>
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--border-card)] bg-[var(--bg-card-alt)] px-5 py-4 sm:px-6">
+        <div className="grid shrink-0 grid-cols-1 gap-2 border-t border-[var(--border-card)] bg-[var(--bg-card-alt)] px-4 py-3 sm:flex sm:items-center sm:justify-end sm:px-6 sm:py-4">
           {hasCancel && (
             <button
               type="button"
               onClick={cancel}
-              className="rounded-xl border border-[var(--border-strong)] px-4 py-2.5 text-sm font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-violet-500/20"
+              className="order-2 w-full rounded-xl border border-[var(--border-strong)] px-4 py-2.5 text-sm font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-violet-500/20 sm:order-1 sm:w-auto"
             >
               {dialog.cancelLabel}
             </button>
@@ -167,7 +167,7 @@ const AppDialogHost = () => {
             type="button"
             onClick={submit}
             disabled={confirmDisabled}
-            className={`rounded-xl px-4 py-2.5 text-sm font-bold text-white shadow-lg transition focus:outline-none focus:ring-4 disabled:cursor-not-allowed disabled:opacity-50 ${style.buttonClass}`}
+            className={`order-1 w-full rounded-xl px-4 py-2.5 text-sm font-bold text-white shadow-lg transition focus:outline-none focus:ring-4 disabled:cursor-not-allowed disabled:opacity-50 sm:order-2 sm:w-auto ${style.buttonClass}`}
           >
             {dialog.confirmLabel}
           </button>

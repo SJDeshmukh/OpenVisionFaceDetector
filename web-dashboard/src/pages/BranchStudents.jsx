@@ -1,9 +1,10 @@
 import SearchableSelect from "../components/SearchableSelect";
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { Archive, Download, History, Loader2, Pencil, Plus, Search, Trash2, Upload, Users, X } from 'lucide-react';
+import { Archive, Download, History, Loader2, Pencil, Plus, Search, Trash2, Type, Upload, Users, X } from 'lucide-react';
 import { API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
+import RegistrationFieldsManager from '../components/RegistrationFieldsManager';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const emptyForm = { name: '', admission_number: '', phone: '', email: '', roll_number: '', class_id: '', original_class_id: '', effective_from: '', change_reason: '', face_image: '' };
@@ -17,16 +18,52 @@ const fileAsDataUrl = file => new Promise((resolve, reject) => {
 });
 
 const classLabel = item => item.label || [item.session_code, item.program_code || item.branch, `Year ${item.year_of_study || item.class_year}`, item.semester ? `Semester ${item.semester}` : '', item.division ? `Division ${item.division}` : ''].filter(Boolean).join(' · ');
+const scopeOrder = ['session', 'program', 'year', 'semester', 'division'];
+const emptyScopeFilters = { session: '', program: '', year: '', semester: '', division: '' };
+const scopeValue = (item, key) => ({
+  session: item.session_code || item.academic_session_id || '',
+  program: item.program_code || item.branch || item.program_id || '',
+  year: item.year_of_study || item.class_year || '',
+  semester: item.semester == null ? '' : item.semester,
+  division: item.division || '',
+}[key]);
+const uniqueSorted = values => [...new Set(values.filter(value => value !== '' && value != null).map(String))]
+  .sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
+const safeCachedValue = value => (['string', 'number'].includes(typeof value) ? String(value) : '');
+const safeStatusFilter = value => (
+  ['active', 'left_college', 'graduated', 'suspended', 'all'].includes(String(value))
+    ? String(value)
+    : 'active'
+);
+const readStudentFilterCache = key => {
+  if (!key) return {};
+  try {
+    const cached = JSON.parse(localStorage.getItem(key) || '{}');
+    return cached && typeof cached === 'object' && !Array.isArray(cached) ? cached : {};
+  } catch {
+    return {};
+  }
+};
 
 const BranchStudents = () => {
   const { user } = useAuth();
   const isInstitutionAdmin = ['vendor_admin', 'admin', 'owner'].includes(user?.role);
   const canManageStudents = isInstitutionAdmin || user?.role === 'year_admin';
+  const filterCacheKey = useMemo(() => {
+    if (!user?.vendor_id || !user?.username) return '';
+    return `tapinx:student-list-filters:v1:${encodeURIComponent(String(user.vendor_id))}:${encodeURIComponent(String(user.username).toLowerCase())}`;
+  }, [user?.vendor_id, user?.username]);
+  const cachedFilters = useMemo(() => readStudentFilterCache(filterCacheKey), [filterCacheKey]);
   const [classes, setClasses] = useState([]);
   const [students, setStudents] = useState([]);
-  const [classId, setClassId] = useState('');
+  const [scopeFilters, setScopeFilters] = useState(() => ({
+    ...emptyScopeFilters,
+    ...Object.fromEntries(scopeOrder.map(key => [key, safeCachedValue(cachedFilters.scope?.[key])])),
+  }));
+  const [classId, setClassId] = useState(() => safeCachedValue(cachedFilters.class_id));
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('active');
+  const [statusFilter, setStatusFilter] = useState(() => safeStatusFilter(cachedFilters.status));
+  const [filtersHydrated, setFiltersHydrated] = useState(Boolean(filterCacheKey));
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -44,12 +81,13 @@ const BranchStudents = () => {
   const [lifecycleReason, setLifecycleReason] = useState('');
   const [lifecycleDate, setLifecycleDate] = useState(today());
   const [correctionMode, setCorrectionMode] = useState(false);
+  const [showFieldManager, setShowFieldManager] = useState(false);
 
-  const loadStudents = async selectedClass => {
+  const loadStudents = useCallback(async () => {
     setLoading(true);
     try {
       const response = await axios.get(`${API_URL}/persons`, {
-        params: { person_type: 'student', include_images: false, status: statusFilter, ...(selectedClass ? { class_id: selectedClass } : {}) },
+        params: { person_type: 'student', include_images: false, status: statusFilter, limit: 0 },
         headers: { 'Cache-Control': 'no-cache' },
       });
       setStudents(response.data?.persons || []);
@@ -58,25 +96,124 @@ const BranchStudents = () => {
       setStudents([]);
       setError(requestError.response?.data?.error || 'Could not load branch students.');
     } finally { setLoading(false); }
-  };
+  }, [statusFilter]);
 
   useEffect(() => {
-    axios.get(`${API_URL}/classes`).then(response => {
+    axios.get(`${API_URL}/classes?include_archived=1`).then(response => {
       const rows = response.data?.classes || [];
       setClasses(rows);
       if (rows.length === 1) {
-        setClassId(String(rows[0].id));
-        setForm(current => ({ ...current, class_id: String(rows[0].id) }));
+        setClassId(current => current || String(rows[0].id));
+        setForm(current => current.class_id ? current : { ...current, class_id: String(rows[0].id) });
       }
     }).catch(requestError => setError(requestError.response?.data?.error || 'Could not load assigned branch classes.'));
-    loadStudents('');
   }, []);
 
-  useEffect(() => { setPage(1); loadStudents(classId); }, [classId, statusFilter]);
+  useEffect(() => { setPage(1); loadStudents(); }, [loadStudents]);
+
+  useEffect(() => {
+    if (!filterCacheKey) {
+      setFiltersHydrated(false);
+      return;
+    }
+    const cached = readStudentFilterCache(filterCacheKey);
+    setScopeFilters({
+      ...emptyScopeFilters,
+      ...Object.fromEntries(scopeOrder.map(key => [key, safeCachedValue(cached.scope?.[key])])),
+    });
+    setClassId(safeCachedValue(cached.class_id));
+    setStatusFilter(safeStatusFilter(cached.status));
+    setFiltersHydrated(true);
+  }, [filterCacheKey]);
+
+  useEffect(() => {
+    if (!filterCacheKey || !filtersHydrated) return;
+    try {
+      localStorage.setItem(filterCacheKey, JSON.stringify({
+        scope: scopeFilters,
+        class_id: classId,
+        status: statusFilter,
+      }));
+    } catch { /* Browser storage may be unavailable. */ }
+  }, [classId, filterCacheKey, filtersHydrated, scopeFilters, statusFilter]);
+
+  useEffect(() => {
+    if (!classes.length) return;
+    setScopeFilters(current => {
+      const next = { ...current };
+      let changed = false;
+      scopeOrder.forEach((key, index) => {
+        if (!next[key]) return;
+        const allowed = uniqueSorted(classes.filter(item => (
+          scopeOrder.slice(0, index).every(previous => (
+            !next[previous] || String(scopeValue(item, previous)) === next[previous]
+          ))
+        )).map(item => scopeValue(item, key)));
+        if (!allowed.includes(next[key])) {
+          next[key] = '';
+          scopeOrder.slice(index + 1).forEach(child => { next[child] = ''; });
+          changed = true;
+        }
+      });
+      return changed ? next : current;
+    });
+  }, [classes]);
+
+  const scopeOptions = key => uniqueSorted(classes.filter(item => (
+    scopeOrder.slice(0, scopeOrder.indexOf(key)).every(previous => (
+      !scopeFilters[previous] || String(scopeValue(item, previous)) === scopeFilters[previous]
+    ))
+  )).map(item => scopeValue(item, key)));
+
+  const matchingClasses = useMemo(() => classes.filter(item => scopeOrder.every(key => (
+    !scopeFilters[key] || String(scopeValue(item, key)) === scopeFilters[key]
+  ))), [classes, scopeFilters]);
+
+  useEffect(() => {
+    if (classId && !matchingClasses.some(item => String(item.id) === String(classId))) {
+      setClassId('');
+    } else if (!classId && matchingClasses.length === 1) {
+      setClassId(String(matchingClasses[0].id));
+    }
+  }, [classId, matchingClasses]);
+
+  const changeScopeFilter = (key, value) => {
+    setScopeFilters(current => {
+      const next = { ...current, [key]: value };
+      scopeOrder.slice(scopeOrder.indexOf(key) + 1).forEach(child => { next[child] = ''; });
+      return next;
+    });
+    setClassId('');
+    setPage(1);
+  };
+
+  const resetFilters = () => {
+    setScopeFilters(emptyScopeFilters);
+    setClassId('');
+    setStatusFilter('active');
+    setSearch('');
+    setPage(1);
+  };
+
+  const scopeIsFiltered = Boolean(classId || scopeOrder.some(key => scopeFilters[key]));
+  const matchingClassIds = useMemo(
+    () => new Set((classId ? classes.filter(item => String(item.id) === String(classId)) : matchingClasses).map(item => String(item.id))),
+    [classId, classes, matchingClasses],
+  );
+
   const filtered = useMemo(() => students.filter(student => {
     const text = `${student.name || ''} ${student.display_id || ''} ${student.custom_data?.student_id || ''} ${student.custom_data?.roll_number || ''}`.toLowerCase();
-    return text.includes(search.trim().toLowerCase());
-  }), [students, search]);
+    if (!text.includes(search.trim().toLowerCase())) return false;
+    if (!scopeIsFiltered) return true;
+    const custom = student.custom_data || {};
+    const studentClassId = String(custom.class_id || '');
+    if (studentClassId) return matchingClassIds.has(studentClassId);
+    return (classId ? classes.filter(item => String(item.id) === String(classId)) : matchingClasses).some(item => (
+      String(item.class_year || item.year_of_study || '') === String(custom.class_year || '')
+      && String(item.division || '') === String(custom.division || '')
+      && String(item.branch || item.program_code || '') === String(custom.branch || '')
+    ));
+  }), [classId, classes, matchingClassIds, matchingClasses, scopeIsFiltered, search, students]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const visible = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
@@ -84,7 +221,7 @@ const BranchStudents = () => {
     if (!canManageStudents) return;
     setCorrectionMode(false);
     setEditingId(null);
-    setForm({ ...emptyForm, class_id: classId || (classes.length === 1 ? String(classes[0].id) : '') });
+    setForm({ ...emptyForm, class_id: classId || (matchingClasses.length === 1 ? String(matchingClasses[0].id) : '') });
     setMessage(''); setError(''); setShowAdd(true);
   };
   const openEdit = student => {
@@ -154,7 +291,7 @@ const BranchStudents = () => {
       setShowAdd(false); setEditingId(null); setCorrectionMode(false);
       setMessage(`${form.name.trim()} was ${correctionMode ? 'corrected' : isTransfer ? 'transferred' : editingId ? 'updated' : 'added'} in ${classLabel(selectedClass)}.`);
       if (classId !== String(selectedClass.id)) setClassId(String(selectedClass.id));
-      else await loadStudents(classId);
+      await loadStudents();
     } catch (requestError) {
       setError(requestError.response?.data?.error || requestError.message || 'Could not save the student.');
     } finally { setSaving(false); }
@@ -194,7 +331,7 @@ const BranchStudents = () => {
         setMessage(`${student.name} was archived. Enrollment and attendance history were preserved.`);
       }
       setLifecycleAction(null);
-      await loadStudents(classId);
+      await loadStudents();
     } catch (requestError) {
       setError(requestError.response?.data?.error || `Could not ${mode === 'delete' ? 'delete' : 'archive'} the student.`);
     } finally { setSaving(false); }
@@ -230,7 +367,7 @@ const BranchStudents = () => {
       if (response.data?.errors?.length) {
         setError(`${response.data.skipped || response.data.errors.length} row(s) were skipped. ${response.data.errors[0]}`);
       }
-      await loadStudents(classId);
+      await loadStudents();
     } catch (requestError) {
       setError(requestError.response?.data?.error || 'Could not import students.');
     } finally { setImporting(false); }
@@ -243,7 +380,8 @@ const BranchStudents = () => {
           <h1 className="text-2xl font-bold text-slate-800">{isInstitutionAdmin ? 'Students' : 'Branch Students'}</h1>
           <p className="mt-1 text-sm text-slate-500">{canManageStudents ? 'Manage identities, dated enrollment history, transfers and archived students.' : 'Review students and enrollment history across all years in your assigned branch.'}</p>
         </div>
-        {canManageStudents && <div className="flex gap-2">
+        {canManageStudents && <div className="flex flex-wrap gap-2">
+          {isInstitutionAdmin && <button type="button" onClick={() => setShowFieldManager(true)} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 font-semibold text-slate-700"><Type size={17} />Manage Import Fields</button>}
           <button onClick={() => { setShowImport(true); setError(''); setMessage(''); }} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 font-semibold text-slate-700"><Upload size={17} />Bulk Import</button>
           <button onClick={openAdd} className="flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 font-semibold text-white"><Plus size={17} />Add Student</button>
         </div>}
@@ -253,8 +391,14 @@ const BranchStudents = () => {
       {!canManageStudents && <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800"><strong>Branch oversight:</strong> student creation, transfer, correction and archiving are handled by the assigned Year Admin.</div>}
 
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-          <label className="text-xs font-semibold text-slate-600">Academic class<SearchableSelect value={classId} onChange={event => setClassId(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All assigned classes</option>{classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</SearchableSelect></label>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-sm font-bold text-slate-800">Student scope</h2><p className="mt-0.5 text-xs text-slate-500">Choose filters from left to right. Semester and division appear only when configured.</p></div><button type="button" onClick={resetFilters} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Reset filters</button></div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <label className="text-xs font-semibold text-slate-600">Academic session<SearchableSelect value={scopeFilters.session} onChange={event => changeScopeFilter('session', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All configured sessions</option>{scopeOptions('session').map(value => <option key={value} value={value}>{value}</option>)}</SearchableSelect></label>
+          <label className="text-xs font-semibold text-slate-600">Branch / program<SearchableSelect value={scopeFilters.program} onChange={event => changeScopeFilter('program', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All branches / programs</option>{scopeOptions('program').map(value => <option key={value} value={value}>{value}</option>)}</SearchableSelect></label>
+          <label className="text-xs font-semibold text-slate-600">Configured year<SearchableSelect value={scopeFilters.year} onChange={event => changeScopeFilter('year', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All configured years</option>{scopeOptions('year').map(value => <option key={value} value={value}>Year {value}</option>)}</SearchableSelect></label>
+          {scopeOptions('semester').length > 0 && <label className="text-xs font-semibold text-slate-600">Semester<SearchableSelect value={scopeFilters.semester} onChange={event => changeScopeFilter('semester', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All semesters</option>{scopeOptions('semester').map(value => <option key={value} value={value}>Semester {value}</option>)}</SearchableSelect></label>}
+          {scopeOptions('division').length > 0 && <label className="text-xs font-semibold text-slate-600">Division / section<SearchableSelect value={scopeFilters.division} onChange={event => changeScopeFilter('division', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All divisions</option>{scopeOptions('division').map(value => <option key={value} value={value}>{value}</option>)}</SearchableSelect></label>}
+          <label className="text-xs font-semibold text-slate-600">Academic class<SearchableSelect value={classId} onChange={event => { setClassId(event.target.value); setPage(1); }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All classes in selected scope</option>{matchingClasses.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</SearchableSelect></label>
           <label className="text-xs font-semibold text-slate-600">Student status<SearchableSelect value={statusFilter} onChange={event => setStatusFilter(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="active">Active students</option><option value="left_college">Archived / left college</option><option value="graduated">Graduated</option><option value="suspended">Suspended</option><option value="all">All statuses</option></SearchableSelect></label>
           <label className="text-xs font-semibold text-slate-600">Search<span className="relative mt-1 block"><Search size={17} className="absolute left-3 top-3 text-slate-400" /><input value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Name, admission or roll number" className="w-full rounded-lg border border-slate-300 py-2.5 pl-10 pr-3 font-normal" /></span></label>
         </div>
@@ -279,6 +423,7 @@ const BranchStudents = () => {
       {lifecycleAction && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"><form onSubmit={submitLifecycleAction} className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-5 flex items-start justify-between"><div><h2 className="text-xl font-bold text-slate-800">{lifecycleAction.mode === 'delete' ? 'Permanently Delete Student' : 'Archive Student'}</h2><p className="text-sm text-slate-500">{lifecycleAction.mode === 'delete' ? 'Allowed only for incorrect/test records without attendance history. This cannot be undone.' : 'Login access will stop, while enrollment and attendance history remain available.'}</p></div><button type="button" aria-label="Close action" onClick={() => setLifecycleAction(null)}><X /></button></div>{error && <div className="mb-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}{lifecycleAction.mode !== 'delete' && <label className="block text-sm font-medium text-slate-700">Effective date<input required type="date" value={lifecycleDate} onChange={event => setLifecycleDate(event.target.value)} className="mt-1 w-full rounded-lg border px-3 py-2.5" /></label>}<label className="mt-4 block text-sm font-medium text-slate-700">Reason<textarea required minLength={lifecycleAction.mode === 'delete' ? 10 : 5} maxLength={255} rows={3} value={lifecycleReason} onChange={event => setLifecycleReason(event.target.value)} placeholder="Record the approved reason" className="mt-1 w-full rounded-lg border px-3 py-2.5" /></label><div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setLifecycleAction(null)} className="rounded-lg border px-4 py-2">Cancel</button><button disabled={saving} className={`flex items-center gap-2 rounded-lg px-4 py-2 font-semibold text-white disabled:opacity-50 ${lifecycleAction.mode === 'delete' ? 'bg-rose-600' : 'bg-amber-600'}`}>{saving && <Loader2 size={16} className="animate-spin" />}{lifecycleAction.mode === 'delete' ? 'Delete Permanently' : 'Archive Student'}</button></div></form></div>}
 
       {showImport && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"><form onSubmit={importStudents} className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-5 flex items-center justify-between"><div><h2 className="text-xl font-bold text-slate-800">Bulk Import Students</h2><p className="text-sm text-slate-500">Every row will be assigned to the selected class.</p></div><button type="button" onClick={() => setShowImport(false)}><X /></button></div>{error && <div className="mb-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}<label className="block text-sm font-medium text-slate-700">Target class<SearchableSelect required value={classId} onChange={event => setClassId(event.target.value)} className="mt-1 w-full rounded-lg border px-3 py-2.5"><option value="">Select target class</option>{classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</SearchableSelect></label><label className="mt-3 block text-sm font-medium text-slate-700">Import file<input required type="file" accept=".csv,.xls,.xlsx" onChange={event => setImportFile(event.target.files?.[0] || null)} className="mt-1 w-full rounded-lg border p-3 text-sm" /></label><button type="button" onClick={downloadTemplate} className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm font-semibold text-slate-700"><Download size={16} />Download CSV Template</button><p className="mt-3 text-xs text-slate-500">No row limit. Maximum file size is 10 MB. Admission number and student name are required.</p><div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setShowImport(false)} className="rounded-lg border px-4 py-2">Cancel</button><button disabled={importing} className="flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 font-semibold text-white disabled:opacity-50">{importing && <Loader2 size={16} className="animate-spin" />}Import Students</button></div></form></div>}
+      <RegistrationFieldsManager open={showFieldManager} vendorId={user?.vendor_id} onClose={() => setShowFieldManager(false)} onSaved={() => setMessage('Student import fields were updated.')} />
     </div>
   );
 };
