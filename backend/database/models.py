@@ -18,6 +18,7 @@ class Vendor(Base):
     registration_config = Column(Text)
     contact_person = Column(String(255))
     web_login_enabled = Column(Integer, default=1)
+    web_auth_mode = Column(String(32), default='both')
     frontend_bundle_id = Column(String(255))
     backend_service_id = Column(String(255))
     vertical = Column(String(255))

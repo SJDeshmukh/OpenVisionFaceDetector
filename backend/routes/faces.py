@@ -1477,20 +1477,29 @@ def upload_face():
                     login_email = login_email_from_profile(cd_obj)
                     student_phone = str(phone or "").strip()
                     
-                    if login_email and student_phone:
+                    if login_email and (is_student_vertical(vertical) or student_phone):
                         # Check if user already exists
                         c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (login_email,))
                         if not c.fetchone():
-                            # Create system user
-                            # Using phone as initial password
+                            # Academic students are passwordless; legacy
+                            # non-student leave accounts retain mobile access.
                             login_role = 'student' if is_student_vertical(vertical) else 'user'
                             sys_cols = get_table_columns(conn, "system_users")
                             is_kiosk_field = ", is_kiosk" if "is_kiosk" in sys_cols else ""
                             is_kiosk_val = ", 0" if "is_kiosk" in sys_cols else ""
-                            c.execute(
-                                f"INSERT INTO system_users (username, password, password_plain, role, vendor_id, person_id{is_kiosk_field}) VALUES (?, ?, NULL, ?, ?, ?{is_kiosk_val})",
-                                (login_email, hash_password(student_phone), login_role, vendor_id, new_id)
-                            )
+                            if login_role == 'student':
+                                c.execute(
+                                    f"""INSERT INTO system_users
+                                           (username, password, password_plain, role, vendor_id, person_id,
+                                            has_set_password, force_password_change{is_kiosk_field})
+                                       VALUES (?, NULL, NULL, ?, ?, ?, 0, 0{is_kiosk_val})""",
+                                    (login_email, login_role, vendor_id, new_id)
+                                )
+                            else:
+                                c.execute(
+                                    f"INSERT INTO system_users (username, password, password_plain, role, vendor_id, person_id{is_kiosk_field}) VALUES (?, ?, NULL, ?, ?, ?{is_kiosk_val})",
+                                    (login_email, hash_password(student_phone), login_role, vendor_id, new_id)
+                                )
                             # We don't need to commit here if the outer transaction commits
             except Exception as e:
                 pass # Non-critical if auto-creation fails 

@@ -253,15 +253,26 @@ const Login = () => {
     setVerifyingEmailCode(true);
     setEmailCodeError('');
     try {
-      const result = await login(username, password);
-      if (result.requiresEmailOtp) {
-        setEmailChallengeId(result.challengeId || '');
-        setMaskedEmail(result.maskedEmail || username);
+      let deviceId = localStorage.getItem('web_device_id');
+      if (!deviceId) {
+        deviceId = `web-${crypto.randomUUID()}`;
+        localStorage.setItem('web_device_id', deviceId);
+      }
+      const { data } = await axios.post(`${API_URL}/auth/forgot-password`, {
+        email: username,
+        device_id: deviceId,
+        platform: 'web',
+      });
+      if (data.requires_email_otp) {
+        setEmailChallengeId(data.challenge_id || '');
+        setMaskedEmail(data.masked_email || username);
         setEmailCode('');
-        setResendAvailableIn(result.resendIn || 60);
+        setResendAvailableIn(data.resend_in || 60);
         return;
       }
-      setEmailCodeError(result.error || 'Unable to send a new verification code');
+      setEmailCodeError('This account uses the administrator password reset flow.');
+    } catch (err) {
+      setEmailCodeError(err.response?.data?.error || 'Unable to send a new verification code');
     } finally {
       setVerifyingEmailCode(false);
     }
@@ -333,8 +344,30 @@ const Login = () => {
     setResetting(true);
     setResetStatus({ type: '', message: '' });
     try {
-      const { data } = await axios.post(`${API_URL}/auth/forgot-password`, { email: resetEmail.trim() });
-      setResetStatus({ type: 'success', message: data.message || 'Temporary password sent.' });
+      let deviceId = localStorage.getItem('web_device_id');
+      if (!deviceId) {
+        deviceId = `web-${crypto.randomUUID()}`;
+        localStorage.setItem('web_device_id', deviceId);
+      }
+      const normalizedEmail = resetEmail.trim().toLowerCase();
+      const { data } = await axios.post(`${API_URL}/auth/forgot-password`, {
+        email: normalizedEmail,
+        device_id: deviceId,
+        platform: 'web',
+      });
+      if (data.requires_email_otp) {
+        setUsername(normalizedEmail);
+        setPassword('');
+        setEmailChallengeId(data.challenge_id || '');
+        setMaskedEmail(data.masked_email || normalizedEmail);
+        setEmailCode('');
+        setEmailCodeError('');
+        setResendAvailableIn(data.resend_in || 60);
+        setShowForgotPassword(false);
+        setShowEmailVerification(true);
+        return;
+      }
+      setResetStatus({ type: 'success', message: data.message || 'Password reset instructions sent.' });
     } catch (err) {
       setResetStatus({
         type: 'error',
@@ -501,7 +534,7 @@ const Login = () => {
                     className="text-xs font-semibold transition-colors"
                     style={{ color: '#B69AFF' }}
                   >
-                    Forgot password?
+                    Forgot password or use email code?
                   </button>
                 </div>
 
@@ -650,7 +683,7 @@ const Login = () => {
         <span className="ml-3">TapInX © {new Date().getFullYear()}</span>
       </div>
 
-      {/* ── Password Login Email Verification ── */}
+      {/* ── Passwordless Email Sign-in ── */}
       <AnimatePresence>
         {showEmailVerification && (
           <motion.div
@@ -762,10 +795,10 @@ const Login = () => {
             >
               <div className="px-7 pt-7 pb-5" style={{ background: 'rgba(255,255,255,0.025)', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
                 <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                  <Mail size={18} style={{ color: '#9B6AFF' }} /> Reset Password
+                  <Mail size={18} style={{ color: '#9B6AFF' }} /> Sign-in help
                 </h2>
                 <p className="text-xs mt-1.5" style={{ color: '#888C92' }}>
-                  Enter your registered email to receive a five-character temporary password.
+                  Academic accounts receive a single-use code valid for five minutes. Legacy administrator accounts receive their existing reset instructions.
                 </p>
               </div>
               <form onSubmit={handleForgotPassword} className="px-7 py-6 space-y-4">
@@ -802,7 +835,7 @@ const Login = () => {
                   disabled={resetting || !resetEmail.trim()}
                   className="btn-primary w-full py-3.5 rounded-xl text-sm font-semibold"
                 >
-                  {resetting ? 'Sending…' : 'Email Temporary Password'}
+                  {resetting ? 'Sending…' : 'Send Sign-in Code'}
                 </button>
                 <button
                   type="button"

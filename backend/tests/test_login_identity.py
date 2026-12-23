@@ -219,8 +219,8 @@ def test_email_only_profile_edit_renames_login_and_revokes_google_link():
 
     assert result == "renamed"
     assert conn.execute(
-        "SELECT username, password FROM system_users WHERE person_id = 2718"
-    ).fetchone() == ("new@example.com", "existing-hash")
+        "SELECT username, password, has_set_password FROM system_users WHERE person_id = 2718"
+    ).fetchone() == ("new@example.com", None, 0)
     assert conn.execute("SELECT COUNT(*) FROM active_sessions").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM external_auth_identities").fetchone()[0] == 0
     conn.close()
@@ -286,6 +286,36 @@ def test_email_only_edit_renames_existing_login_without_phone():
 
     assert result == "renamed"
     assert conn.execute(
-        "SELECT username, password FROM system_users WHERE person_id = 2718"
-    ).fetchone() == ("new@example.com", "existing-hash")
+        "SELECT username, password, has_set_password FROM system_users WHERE person_id = 2718"
+    ).fetchone() == ("new@example.com", None, 0)
+    conn.close()
+
+
+def test_new_student_login_is_created_without_a_password_or_phone():
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""
+        CREATE TABLE system_users (
+            username TEXT PRIMARY KEY, password TEXT, password_plain TEXT,
+            role TEXT, vendor_id INTEGER, person_id INTEGER,
+            has_set_password INTEGER DEFAULT 0,
+            force_password_change INTEGER DEFAULT 0
+        );
+    """)
+
+    result = sync_person_login_identity(
+        conn,
+        person_id=400,
+        vendor_id=9,
+        profile={"email": "student@example.com"},
+        phone="",
+        student_account=True,
+        password_hasher=lambda value: f"hash:{value}",
+    )
+
+    assert result == "created"
+    assert conn.execute(
+        """SELECT username, password, password_plain, role,
+                  has_set_password, force_password_change
+             FROM system_users"""
+    ).fetchone() == ("student@example.com", None, None, "student", 0, 0)
     conn.close()

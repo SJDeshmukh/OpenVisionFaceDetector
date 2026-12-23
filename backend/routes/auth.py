@@ -10,14 +10,13 @@ from services.login_identity_service import (
     is_student_profile,
     kiosk_vendor_id_for_username,
 )
-from services.login_policy_service import can_use_password_login
+from services.login_policy_service import can_use_password_login, uses_passwordless_web_login
 from services.login_email_otp_service import (
     EmailOtpCooldownError,
     EmailOtpError,
     OTP_TTL_MINUTES,
     cancel_email_otp,
     create_email_otp,
-    requires_email_otp,
     verify_email_otp,
 )
 from middleware.handlers import rate_limit, get_client_ip
@@ -87,99 +86,18 @@ def _masked_email(value):
     return f"{visible}{'*' * max(3, len(local) - len(visible))}@{domain}"
 
 
-def _password_login_email_verification(user, username, device_id, platform, payload, get_db_connection):
-    """Return a Flask response when web password login still needs email OTP."""
-    if not requires_email_otp(user.get("role"), platform):
-        return None
-    if not is_valid_login_email(username) or not device_id:
-        return jsonify({
-            "error": "A registered email and browser identifier are required for password sign-in",
-            "code": "EMAIL_VERIFICATION_REQUIRED",
-        }), 400
-
-    challenge_id = str(payload.get("email_challenge_id") or "").strip()
-    verification_code = str(payload.get("email_code") or "").strip()
-    conn = get_db_connection()
-    try:
-        if challenge_id or verification_code:
-            try:
-                verify_email_otp(
-                    conn,
-                    challenge_id,
-                    verification_code,
-                    username,
-                    user.get("vendor_id"),
-                    device_id,
-                )
-                return None
-            except EmailOtpError as exc:
-                return jsonify({
-                    "error": str(exc),
-                    "code": "EMAIL_OTP_INVALID",
-                    "requires_email_otp": True,
-                    "challenge_id": challenge_id,
-                    "masked_email": _masked_email(username),
-                }), 401
-
-        try:
-            challenge_id, verification_code = create_email_otp(
-                conn, username, user.get("vendor_id"), device_id
-            )
-        except EmailOtpCooldownError as exc:
-            return jsonify({
-                "status": "verification_required",
-                "code": "EMAIL_OTP_COOLDOWN",
-                "requires_email_otp": True,
-                "challenge_id": exc.challenge_id,
-                "masked_email": _masked_email(username),
-                "retry_after": exc.retry_after,
-            }), 202
-
-        try:
-            from services.email_service import send_email
-
-            send_email(
-                "Your TapInX sign-in verification code",
-                (
-                    f"Your TapInX verification code is: {verification_code}\n\n"
-                    f"This code expires in {OTP_TTL_MINUTES} minutes and can be used only once.\n\n"
-                    "If you did not attempt to sign in, do not share this code and contact your administrator."
-                ),
-                username,
-                vendor_id=user.get("vendor_id"),
-                email_type="authentication",
-            )
-        except Exception:
-            cancel_email_otp(conn, challenge_id)
-            logger.exception("Unable to deliver password-login verification code username=%s", username)
-            return jsonify({
-                "error": "We could not send the verification code. Please try again shortly.",
-                "code": "EMAIL_OTP_DELIVERY_FAILED",
-            }), 503
-
-        logger.info("Password-login verification code sent username=%s", username)
-        return jsonify({
-            "status": "verification_required",
-            "requires_email_otp": True,
-            "challenge_id": challenge_id,
-            "masked_email": _masked_email(username),
-            "expires_in": OTP_TTL_MINUTES * 60,
-            "resend_in": 60,
-        }), 202
-    finally:
-        conn.close()
-
-
 @auth_bp.route("/auth/forgot-password", methods=["POST"])
 @rate_limit(limit=3, window=900)
 @error_logger
 def forgot_password():
-    """Email a five-character temporary password to a registered web administrator."""
+    """Send a one-time sign-in code, or reset a legacy administrator password."""
     from app import get_db_connection
     from services.email_service import send_email
 
     data = request.json or {}
     email = str(data.get("email") or "").strip().lower()
+    device_id = str(data.get("device_id") or "").strip()
+    platform = str(data.get("platform") or "web").strip().lower()
     if not EMAIL_PATTERN.fullmatch(email):
         return jsonify({"error": "Enter a valid registered email address"}), 400
 
@@ -189,7 +107,78 @@ def forgot_password():
         is_pg = getattr(conn, "_is_pg", False)
         placeholder = "%s" if is_pg else "?"
 
-        # Password-based web access is restricted to administrative accounts.
+        # Academic users never receive or store a password. Google is the
+        # primary sign-in method; this short-lived code is the recovery path.
+        c.execute(
+            f"""SELECT username, role, vendor_id FROM system_users
+                WHERE LOWER(TRIM(username)) = LOWER(TRIM({placeholder}))
+                  AND LOWER(role) IN ('student', 'faculty', 'year_admin', 'branch_admin')
+                LIMIT 1""",
+            (email,),
+        )
+        passwordless_account = c.fetchone()
+        if passwordless_account:
+            if platform != "web":
+                return jsonify({
+                    "error": "One-time email sign-in is available on the web app only",
+                    "code": "WEB_ONLY_SIGN_IN_CODE",
+                }), 403
+            if not device_id:
+                return jsonify({
+                    "error": "A browser identifier is required to request a sign-in code",
+                    "code": "DEVICE_ID_REQUIRED",
+                }), 400
+            username = passwordless_account["username"] if hasattr(passwordless_account, "keys") else passwordless_account[0]
+            vendor_id = passwordless_account["vendor_id"] if hasattr(passwordless_account, "keys") else passwordless_account[2]
+            try:
+                challenge_id, verification_code = create_email_otp(
+                    conn, username, vendor_id, device_id
+                )
+            except EmailOtpCooldownError as exc:
+                return jsonify({
+                    "status": "verification_required",
+                    "message": "A sign-in code was sent recently.",
+                    "requires_email_otp": True,
+                    "challenge_id": exc.challenge_id,
+                    "masked_email": _masked_email(username),
+                    "expires_in": OTP_TTL_MINUTES * 60,
+                    "resend_in": exc.retry_after,
+                }), 202
+
+            subject = "Your TapInX one-time sign-in code"
+            body = (
+                f"Your TapInX sign-in code is: {verification_code}\n\n"
+                f"This code expires in {OTP_TTL_MINUTES} minutes and can be used only once.\n\n"
+                "If you did not request this code, do not share it and contact your administrator."
+            )
+            try:
+                send_email(
+                    subject,
+                    body,
+                    username,
+                    vendor_id=vendor_id,
+                    email_type="authentication",
+                )
+            except Exception:
+                cancel_email_otp(conn, challenge_id)
+                logger.exception("Unable to deliver passwordless sign-in code username=%s", username)
+                return jsonify({
+                    "error": "The sign-in code could not be delivered. Please try again later.",
+                    "code": "EMAIL_OTP_DELIVERY_FAILED",
+                }), 503
+
+            return jsonify({
+                "status": "verification_required",
+                "message": "A one-time sign-in code was sent to your registered email.",
+                "requires_email_otp": True,
+                "challenge_id": challenge_id,
+                "masked_email": _masked_email(username),
+                "expires_in": OTP_TTL_MINUTES * 60,
+                "resend_in": 60,
+            }), 202
+
+        # Preserve the established password-reset flow for vendor and system
+        # administrators. Parent authentication is implemented separately.
         c.execute(
             f"""SELECT username, role, vendor_id FROM system_users
                 WHERE LOWER(TRIM(username)) = LOWER(TRIM({placeholder}))
@@ -299,6 +288,11 @@ def change_password():
         role = account["role"] if hasattr(account, "keys") else account[1]
         has_set_password = account["has_set_password"] if hasattr(account, "keys") else account[2]
         force_change = account["force_password_change"] if hasattr(account, "keys") else account[3]
+        if uses_passwordless_web_login(role, "web"):
+            return jsonify({
+                "error": "This account is passwordless. Use Google or a one-time email code.",
+                "code": "PASSWORDLESS_ACCOUNT",
+            }), 403
         is_required_change = force_change == 1 or (role in {"user", "student", "faculty", "year_admin", "branch_admin"} and has_set_password != 1)
         current_password = str((request.json or {}).get("current_password") or "")
         if not is_required_change and not verify_password(current_password, stored_password):
@@ -465,10 +459,13 @@ def login():
     password = str(data.get("password", "")).strip()
     device_id = str(data.get("device_id") or "").strip()
     platform = str(data.get("platform", "web") or "web").strip()
+    challenge_id = str(data.get("email_challenge_id") or "").strip()
+    verification_code = str(data.get("email_code") or "").strip()
+    has_email_code = bool(challenge_id and verification_code)
     features = []
 
-    if not username or not password:
-        return jsonify({"error": "Email and password are required"}), 400
+    if not username or (not password and not has_email_code):
+        return jsonify({"error": "Enter your email and sign-in credential"}), 400
     login_identity = normalize_login_email(username) if is_valid_login_email(username) else username
 
     conn = get_db_connection()
@@ -625,7 +622,15 @@ def login():
                     login_role = "student" if is_student_profile(
                         face_row.get("designation"), face_row.get("custom_data")
                     ) else "user"
-                    if is_pg:
+                    if login_role == "student":
+                        c.execute(
+                            f"""INSERT INTO system_users
+                                   (username, password, password_plain, role, vendor_id, person_id,
+                                    has_set_password, force_password_change{is_kiosk_field})
+                               VALUES (?, NULL, NULL, ?, ?, ?, 0, 0{is_kiosk_val})""",
+                            (login_identity, login_role, face_row['vendor_id'], face_row['id'])
+                        )
+                    elif is_pg:
                         c.execute(
                             f"INSERT INTO system_users (username, password, password_plain, role, vendor_id, person_id{is_kiosk_field}) VALUES (%s, %s, NULL, %s, %s, %s{is_kiosk_val})",
                             (login_identity, hash_password(normalized_pw), login_role, face_row['vendor_id'], face_row['id'])
@@ -641,7 +646,7 @@ def login():
                     if user:
                         # Ensure user is a dict for the next steps
                         user = dict(user) if not isinstance(user, dict) else user
-                        user['force_password_change'] = True
+                        user['force_password_change'] = login_role != "student"
         except Exception as e:
             logger.error(f"Failed student auto-login check: {e}")
 
@@ -659,11 +664,45 @@ def login():
 
     if user.get('role') != 'super_admin' and not is_valid_login_email(username):
         return jsonify({
-            "error": "Please log in using your registered email address and password"
+            "error": "Please sign in using your registered email address"
         }), 400
     username = str(user.get('username') or login_identity)
 
-    if username == "superadmin" and is_testing():
+    passwordless_web_login = uses_passwordless_web_login(user.get("role"), platform)
+    passwordless_authenticated = False
+
+    if passwordless_web_login:
+        if not has_email_code or not device_id:
+            return jsonify({
+                "error": "Use Continue with Google or request a one-time sign-in code.",
+                "code": "PASSWORDLESS_SIGN_IN_REQUIRED",
+            }), 403
+        verification_conn = get_db_connection()
+        try:
+            try:
+                verify_email_otp(
+                    verification_conn,
+                    challenge_id,
+                    verification_code,
+                    username,
+                    user.get("vendor_id"),
+                    device_id,
+                )
+            except EmailOtpError as exc:
+                return jsonify({
+                    "error": str(exc),
+                    "code": "EMAIL_OTP_INVALID",
+                    "requires_email_otp": True,
+                    "challenge_id": challenge_id,
+                    "masked_email": _masked_email(username),
+                }), 401
+        finally:
+            verification_conn.close()
+        pass_condition = True
+        passwordless_authenticated = True
+        is_student = user.get("role") == "student"
+        has_set_password = False
+    elif username == "superadmin" and is_testing():
         pass_condition = True
         is_student = False
         has_set_password = False
@@ -753,7 +792,7 @@ def login():
             )
         
     if pass_condition:
-        if not can_use_password_login(user.get("role"), platform):
+        if not passwordless_authenticated and not can_use_password_login(user.get("role"), platform):
             conn.close()
             return jsonify({
                 "error": (
@@ -762,12 +801,6 @@ def login():
                 ),
                 "code": "WEB_PASSWORD_ADMIN_ONLY",
             }), 403
-
-        email_verification_response = _password_login_email_verification(
-            user, username, device_id, platform, data, get_db_connection
-        )
-        if email_verification_response is not None:
-            return email_verification_response
 
         is_student_mobile_login = user.get("role") in {"student", "resident"}
         app_type = (data.get('app_type', '') if data else '').strip().lower()
@@ -828,13 +861,17 @@ def login():
         # vendor row has been fetched and kiosk_username is known.
         _needs_kiosk_validation = _is_kiosk_request
 
-        # Force a change after email recovery for every supported web role, and
-        # retain the existing first-login behavior for students and faculty.
+        # Retain legacy password-change behavior outside the passwordless web
+        # roles. A one-time email code never becomes a stored password.
         is_faculty = user.get('role') == 'faculty'
         reset_requires_change = user.get('force_password_change') == 1
-        if reset_requires_change or ((is_student or is_faculty) and not has_set_password):
+        if not passwordless_authenticated and (
+            reset_requires_change or ((is_student or is_faculty) and not has_set_password)
+        ):
             user['force_password_change'] = True
             logger.info(f"Forcing password set for {username} role={user.get('role')} (first login or reset)")
+        elif passwordless_authenticated:
+            user['force_password_change'] = False
 
         vendor_vertical = None
         user_vendor_id = user.get('vendor_id')
@@ -1248,9 +1285,9 @@ def register_user():
         return jsonify({"error": "Faculty accounts must be created by an assigned Year Admin"}), 403
     if not is_valid_login_email(username):
         return jsonify({"error": "A valid email address is required for login"}), 400
-    if len(password) < 8:
+    if role != "faculty" and len(password) < 8:
         return jsonify({"error": "Password must contain at least 8 characters"}), 400
-    if len(password) > 128:
+    if role != "faculty" and len(password) > 128:
         return jsonify({"error": "Password must be 128 characters or fewer"}), 400
 
     target_vendor_id = caller_vendor_id
@@ -1273,10 +1310,19 @@ def register_user():
             return jsonify({"error": "Email address is already registered"}), 409
         if role in STAFF_ROLES:
             assert_capacity(conn, target_vendor_id, "staff_users")
-        c.execute(
-            "INSERT INTO system_users (username, password, password_plain, role, vendor_id) VALUES (?, ?, NULL, ?, ?)",
-            (username, hash_password(password), role, target_vendor_id),
-        )
+        if role == "faculty":
+            c.execute(
+                """INSERT INTO system_users
+                       (username, password, password_plain, role, vendor_id,
+                        has_set_password, force_password_change)
+                   VALUES (?, NULL, NULL, ?, ?, 0, 0)""",
+                (username, role, target_vendor_id),
+            )
+        else:
+            c.execute(
+                "INSERT INTO system_users (username, password, password_plain, role, vendor_id) VALUES (?, ?, NULL, ?, ?)",
+                (username, hash_password(password), role, target_vendor_id),
+            )
         conn.commit()
         log_audit(
             "faculty_login_created" if role == "faculty" else "system_user_created",

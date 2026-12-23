@@ -186,19 +186,28 @@ def _resolve_account(conn, identity):
     elif face_matches:
         face = face_matches[0]
         role = "student" if is_student_profile(face.get("designation"), face.get("custom_data")) else "user"
-        cursor.execute(
-            """INSERT INTO system_users
-                   (username, password, password_plain, role, vendor_id, person_id,
-                    has_set_password, force_password_change)
-               VALUES (?, ?, NULL, ?, ?, ?, 1, 0)""",
-            (
-                email,
-                hash_password(secrets.token_urlsafe(48)),
-                role,
-                face["vendor_id"],
-                face["id"],
-            ),
-        )
+        if role == "student":
+            cursor.execute(
+                """INSERT INTO system_users
+                       (username, password, password_plain, role, vendor_id, person_id,
+                        has_set_password, force_password_change)
+                   VALUES (?, NULL, NULL, ?, ?, ?, 0, 0)""",
+                (email, role, face["vendor_id"], face["id"]),
+            )
+        else:
+            cursor.execute(
+                """INSERT INTO system_users
+                       (username, password, password_plain, role, vendor_id, person_id,
+                        has_set_password, force_password_change)
+                   VALUES (?, ?, NULL, ?, ?, ?, 1, 0)""",
+                (
+                    email,
+                    hash_password(secrets.token_urlsafe(48)),
+                    role,
+                    face["vendor_id"],
+                    face["id"],
+                ),
+            )
         account = _find_system_user(cursor, email)
     else:
         raise LookupError(

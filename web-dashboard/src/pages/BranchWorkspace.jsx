@@ -48,7 +48,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const [data, setData] = useState({ scopes: [], branch_scopes: [], classes: [], faculty: [], assignments: [], scope_assignments: [], timetable: [], timetable_settings: [], event_types: [], calendar_events: [], subjects: [] });
   const [dataLoaded, setDataLoaded] = useState(false);
   const [filtersHydrated, setFiltersHydrated] = useState(false);
-  const [facultyLogin, setFacultyLogin] = useState({ username: '', password: '' });
+  const [facultyLogin, setFacultyLogin] = useState({ username: '' });
   const [editingFacultyUsername, setEditingFacultyUsername] = useState(null);
   const [editingSubjectId, setEditingSubjectId] = useState(null);
   const [editingAssignmentId, setEditingAssignmentId] = useState(null);
@@ -471,7 +471,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         setMessage('Faculty login created. Map the faculty member to a year, semester and subject from Faculty Assignments.');
       }
       setEditingFacultyUsername(null);
-      setFacultyLogin({ username: '', password: '' });
+      setFacultyLogin({ username: '' });
       await load();
     } catch (error) { setMessage(error.response?.data?.error || `Unable to ${editingFacultyUsername ? 'update' : 'create'} faculty login.`); }
     finally { setBusy(false); }
@@ -647,16 +647,16 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       {canManageYearOperations && <form onSubmit={createFaculty} className={card}>
         <div className="mb-4 flex items-center gap-2"><UserPlus size={20} className="text-emerald-600"/><h2 className="font-bold text-slate-800">Register faculty login</h2></div>
         <label className="text-xs font-medium text-slate-600">Faculty email<input required type="email" className={input} value={facultyLogin.username} onChange={e => setFacultyLogin(v => ({ ...v, username: e.target.value }))}/></label>
-        <label className="mt-3 block text-xs font-medium text-slate-600">{editingFacultyUsername ? 'New password (optional)' : 'Temporary password'}<input required={!editingFacultyUsername} minLength={8} maxLength={128} type="password" className={input} value={facultyLogin.password} onChange={e => setFacultyLogin(v => ({ ...v, password: e.target.value }))}/></label>
+        {!editingFacultyUsername && <p className="mt-3 text-xs text-slate-500">The faculty member signs in with Google. If Google is unavailable, they can request a single-use email code valid for five minutes.</p>}
         <div className="mt-4 flex items-center gap-2">
           <button disabled={busy} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{editingFacultyUsername ? 'Save faculty' : 'Create faculty'}</button>
-          {editingFacultyUsername && <button type="button" onClick={() => { setEditingFacultyUsername(null); setFacultyLogin({ username: '', password: '' }); }} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600">Cancel</button>}
+          {editingFacultyUsername && <button type="button" onClick={() => { setEditingFacultyUsername(null); setFacultyLogin({ username: '' }); }} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600">Cancel</button>}
         </div>
       </form>}
 
       <section className={card}>
         <div className="mb-4 flex items-center gap-2"><Users size={20} className="text-emerald-600"/><h2 className="font-bold text-slate-800">Registered faculty</h2></div>
-        <div className="divide-y rounded-lg border">{data.faculty.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty logins registered.</p> : data.faculty.map(item => <div key={item.username} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name || item.username}</strong>{item.name && <p className="text-xs text-slate-500">{item.username}</p>}</div>{canManageYearOperations && <div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingFacultyUsername(item.username); setFacultyLogin({ username: item.username, password: '' }); }} title="Edit faculty" className="text-slate-500 hover:text-emerald-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/faculty-logins/${encodeURIComponent(item.username)}`, `Delete faculty ${item.username}?`)} title="Delete faculty" className="text-red-500"><Trash2 size={16}/></button></div>}</div>)}</div>
+        <div className="divide-y rounded-lg border">{data.faculty.length === 0 ? <p className="p-4 text-sm text-slate-500">No faculty logins registered.</p> : data.faculty.map(item => <div key={item.username} className="flex items-center justify-between gap-3 p-3"><div><strong className="text-sm text-slate-800">{item.name || item.username}</strong>{item.name && <p className="text-xs text-slate-500">{item.username}</p>}</div>{canManageYearOperations && <div className="flex items-center gap-2"><button type="button" onClick={() => { setEditingFacultyUsername(item.username); setFacultyLogin({ username: item.username }); }} title="Edit faculty" className="text-slate-500 hover:text-emerald-600"><Pencil size={15}/></button><button type="button" onClick={() => remove(`/academic/faculty-logins/${encodeURIComponent(item.username)}`, `Delete faculty ${item.username}?`)} title="Delete faculty" className="text-red-500"><Trash2 size={16}/></button></div>}</div>)}</div>
       </section>
     </div>}
 

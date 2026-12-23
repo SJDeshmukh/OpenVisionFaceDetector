@@ -40,6 +40,12 @@ from services.vendor_delete_service import (
     purge_vendor_database,
 )
 from services.attendance_action_mode_service import record_action_mode_change
+from services.vendor_web_auth_policy_service import (
+    WEB_AUTH_SSO_ONLY,
+    allows_password_auth,
+    get_vendor_web_auth_mode,
+    normalize_web_auth_mode,
+)
 from services.person_scope_service import (
     is_school_hostel,
     person_type_for,
@@ -1682,6 +1688,10 @@ def create_vendor():
     attendance_action_mode = str(data.get("attendance_action_mode") or "automatic").strip().lower()
     if attendance_action_mode not in {"automatic", "manual"}:
         return jsonify({"error": "Attendance action mode must be automatic or manual"}), 400
+    try:
+        web_auth_mode = normalize_web_auth_mode(data.get("web_auth_mode"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     
     if not company_name:
         return jsonify({"error": "Company Name is required"}), 400
@@ -1716,6 +1726,11 @@ def create_vendor():
             )
             record_action_mode_change(
                 c, vendor_id, attendance_action_mode, getattr(g, "username", "super_admin")
+            )
+        if "web_auth_mode" in vendor_cols:
+            c.execute(
+                "UPDATE vendors SET web_auth_mode = ? WHERE id = ?",
+                (web_auth_mode, vendor_id),
             )
         c.execute(
             "INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)",
@@ -1795,9 +1810,12 @@ def create_vendor():
         if c.fetchone():
             conn.rollback()
             return jsonify({"error": "One of these login email addresses is already registered"}), 409
-        if len(admin_password) < 8 or len(user_password) < 8:
+        if allows_password_auth(web_auth_mode) and len(admin_password) < 8:
             conn.rollback()
-            return jsonify({"error": "Admin and kiosk passwords must contain at least 8 characters"}), 400
+            return jsonify({"error": "Admin password must contain at least 8 characters"}), 400
+        if len(user_password) < 8:
+            conn.rollback()
+            return jsonify({"error": "Kiosk password must contain at least 8 characters"}), 400
         
         from services.auth_service import hash_password
         kiosk_pin = str(data.get("kiosk_pin") or "8888").strip()
@@ -1807,9 +1825,12 @@ def create_vendor():
         is_kiosk_field = ", is_kiosk" if "is_kiosk" in sys_user_cols else ""
         is_kiosk_val = ", 1" if "is_kiosk" in sys_user_cols else ""
 
+        admin_password_hash = (
+            hash_password(admin_password) if allows_password_auth(web_auth_mode) else None
+        )
         c.execute("""INSERT INTO system_users (username, password, password_plain, role, vendor_id, kiosk_pin)
                       VALUES (?, ?, NULL, 'vendor_admin', ?, ?)""",
-                   (admin_username, hash_password(admin_password), vendor_id, kiosk_pin))
+                   (admin_username, admin_password_hash, vendor_id, kiosk_pin))
         c.execute(f"""INSERT INTO system_users (username, password, password_plain, role, vendor_id, kiosk_pin{is_kiosk_field})
                       VALUES (?, ?, NULL, 'user', ?, ?{is_kiosk_val})""",
                    (user_username, hash_password(user_password), vendor_id, kiosk_pin))
@@ -1844,16 +1865,19 @@ def create_vendor():
                 if not is_valid_login_email(o_username):
                     conn.rollback()
                     return jsonify({"error": f"Owner login must be a valid email address: {o_username}"}), 400
-                if len(o_password) < 8:
+                if allows_password_auth(web_auth_mode) and len(o_password) < 8:
                     conn.rollback()
                     return jsonify({"error": f"Owner password must contain at least 8 characters: {o_username}"}), 400
                 c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (o_username,))
                 if c.fetchone():
                     conn.rollback()
                     return jsonify({"error": f"This owner email is already registered: {o_username}"}), 409
+                owner_password_hash = (
+                    hash_password(o_password) if allows_password_auth(web_auth_mode) else None
+                )
                 c.execute("""INSERT INTO system_users (username, password, password_plain, role, vendor_id)
                               VALUES (?, ?, NULL, 'owner', ?)""",
-                           (o_username, hash_password(o_password), vendor_id))
+                           (o_username, owner_password_hash, vendor_id))
         
         # 4. Create Default Company
         c.execute("INSERT INTO companies (name, shifts, draft_timetable, live_timetable, vendor_id) VALUES (?, ?, ?, ?, ?)", 
@@ -1884,7 +1908,11 @@ def create_vendor():
         # 7. Non-critical background tasks
         try:
             from utils import log_audit
-            log_audit('create_vendor', {'company_name': company_name}, target_vendor_id=vendor_id)
+            log_audit(
+                'create_vendor',
+                {'company_name': company_name, 'web_auth_mode': web_auth_mode},
+                target_vendor_id=vendor_id,
+            )
         except Exception: pass
         
         try:
@@ -2421,6 +2449,11 @@ def update_vendor_details(vendor_id):
         data['attendance_action_mode'] = str(data['attendance_action_mode'] or '').strip().lower()
         if data['attendance_action_mode'] not in {'automatic', 'manual'}:
             return jsonify({"error": "Attendance action mode must be automatic or manual"}), 400
+    if 'web_auth_mode' in data:
+        try:
+            data['web_auth_mode'] = normalize_web_auth_mode(data.get('web_auth_mode'))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
     
     conn = get_db_connection()
     c = conn.cursor()
@@ -2433,6 +2466,7 @@ def update_vendor_details(vendor_id):
         if not c.fetchone():
             return jsonify({"error": "Vendor not found"}), 404
         vendor_cols = get_table_columns(conn, "vendors")
+        previous_web_auth_mode = get_vendor_web_auth_mode(conn, vendor_id)
 
         # 1. Update Vendor Details
         query = "UPDATE vendors SET "
@@ -2443,6 +2477,8 @@ def update_vendor_details(vendor_id):
             fields.append("max_faces_per_frame")
         if "attendance_action_mode" in vendor_cols:
             fields.append("attendance_action_mode")
+        if "web_auth_mode" in vendor_cols:
+            fields.append("web_auth_mode")
         for field in fields:
             if field in data:
                 query += f"{field} = ?, "
@@ -2753,10 +2789,14 @@ def update_vendor_details(vendor_id):
                     c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (o_username,))
                     if c.fetchone():
                         return jsonify({"error": f"This owner email is already registered: {o_username}"}), 409
-                    if not o_password or len(str(o_password)) < 8:
+                    requires_owner_password = allows_password_auth(
+                        data.get('web_auth_mode', previous_web_auth_mode)
+                    )
+                    if requires_owner_password and (not o_password or len(str(o_password)) < 8):
                         return jsonify({"error": f"A password of at least 8 characters is required for owner {o_username}"}), 400
+                    owner_password_hash = hash_password(o_password) if o_password else None
                     c.execute("INSERT INTO system_users (username, password, password_plain, role, vendor_id) VALUES (?, ?, NULL, 'owner', ?)",
-                               (o_username, hash_password(o_password), vendor_id))
+                               (o_username, owner_password_hash, vendor_id))
             
             # Remove omitted owners
             to_remove = set(current_owners) - new_owner_usernames
@@ -2765,7 +2805,46 @@ def update_vendor_details(vendor_id):
                 c.execute("DELETE FROM system_users WHERE username = ? AND vendor_id = ? AND role = 'owner'", (r_username, vendor_id))
                 c.execute("DELETE FROM active_sessions WHERE username = ?", (r_username,))
 
+        selected_web_auth_mode = data.get('web_auth_mode', previous_web_auth_mode)
+        if (
+            'web_auth_mode' in data
+            and allows_password_auth(selected_web_auth_mode)
+        ):
+            c.execute(
+                """SELECT COUNT(*) FROM system_users
+                    WHERE vendor_id = ? AND role = 'vendor_admin'
+                      AND password IS NOT NULL AND TRIM(password) <> ''""",
+                (vendor_id,),
+            )
+            if int(c.fetchone()[0] or 0) < 1:
+                conn.rollback()
+                return jsonify({
+                    "error": (
+                        "Set an administrator password before enabling password-based web login"
+                    )
+                }), 400
+
+        web_auth_mode_changed = (
+            'web_auth_mode' in data
+            and selected_web_auth_mode != previous_web_auth_mode
+        )
+        if web_auth_mode_changed:
+            c.execute(
+                "DELETE FROM active_sessions WHERE vendor_id = ? AND platform = 'web'",
+                (vendor_id,),
+            )
+
         conn.commit()
+        if web_auth_mode_changed:
+            log_audit(
+                'vendor_web_auth_mode_update',
+                {
+                    'before': previous_web_auth_mode,
+                    'after': selected_web_auth_mode,
+                    'web_sessions_revoked': True,
+                },
+                target_vendor_id=vendor_id,
+            )
         if features_json is not None:
             cache_delete_vendor_prefix(vendor_id)
             reconcile_optional_model_memory()

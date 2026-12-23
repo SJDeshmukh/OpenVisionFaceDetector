@@ -18,7 +18,6 @@ from services.academic_lifecycle_service import (
     update_academic_session,
 )
 from services.auth_service import require_auth
-from services.auth_service import hash_password
 from services.login_identity_service import is_valid_login_email, normalize_login_email
 from services.academic_access_service import (
     ACADEMIC_ACCESS_ROLES,
@@ -409,13 +408,8 @@ def academic_year_admin_create():
         return role_error
     data = request.get_json(silent=True) or {}
     username = normalize_login_email(data.get("username"))
-    password = str(data.get("password") or "")
     if not is_valid_login_email(username):
         return jsonify({"error": "A valid Year Admin email is required"}), 400
-    if len(password) < 8:
-        return jsonify({"error": "Password must contain at least 8 characters"}), 400
-    if len(password) > 128:
-        return jsonify({"error": "Password must be 128 characters or fewer"}), 400
     conn = get_db_connection()
     try:
         acquire_vendor_mutation_locks(conn, [g.vendor_id])
@@ -429,8 +423,8 @@ def academic_year_admin_create():
         cursor.execute(
             """INSERT INTO system_users
                (username, password, password_plain, role, vendor_id, has_set_password, force_password_change)
-               VALUES (?, ?, NULL, 'year_admin', ?, 0, 1)""",
-            (username, hash_password(password), g.vendor_id),
+               VALUES (?, NULL, NULL, 'year_admin', ?, 0, 0)""",
+            (username, g.vendor_id),
         )
         replace_year_admin_scopes(conn, g.vendor_id, username, data.get("scopes"), g.username, g.user_role)
         conn.commit()
@@ -461,6 +455,15 @@ def academic_year_admin_scope_update(username):
         if not branch_admin_can_manage_year_admin(conn, g.vendor_id, g.username, normalized):
             return jsonify({"error": "Year Admin is outside your assigned branch", "code": "FORBIDDEN"}), 403
         new_username = rename_academic_admin(conn, g.vendor_id, normalized, new_username, "year_admin")
+        cursor = conn.cursor()
+        cursor.execute(
+            """UPDATE system_users
+                  SET password = NULL, password_plain = NULL,
+                      has_set_password = 0, force_password_change = 0
+                WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
+                  AND LOWER(role) = 'year_admin'""",
+            (g.vendor_id, new_username),
+        )
         replace_year_admin_scopes(conn, g.vendor_id, new_username, data.get("scopes"), g.username, g.user_role)
         conn.commit()
         log_audit("year_admin_updated", {"previous_username": normalized, "username": new_username}, target_vendor_id=g.vendor_id)
@@ -518,11 +521,8 @@ def academic_branch_admin_create():
         return role_error
     data = request.get_json(silent=True) or {}
     username = normalize_login_email(data.get("username"))
-    password = str(data.get("password") or "")
     if not is_valid_login_email(username):
         return jsonify({"error": "A valid Branch Admin email is required"}), 400
-    if len(password) < 8 or len(password) > 128:
-        return jsonify({"error": "Password must contain 8 to 128 characters"}), 400
     conn = get_db_connection()
     try:
         acquire_vendor_mutation_locks(conn, [g.vendor_id])
@@ -535,8 +535,8 @@ def academic_branch_admin_create():
         cursor.execute(
             """INSERT INTO system_users
                (username, password, password_plain, role, vendor_id, has_set_password, force_password_change)
-               VALUES (?, ?, NULL, 'branch_admin', ?, 0, 1)""",
-            (username, hash_password(password), g.vendor_id),
+               VALUES (?, NULL, NULL, 'branch_admin', ?, 0, 0)""",
+            (username, g.vendor_id),
         )
         replace_branch_admin_scopes(conn, g.vendor_id, username, data.get("scopes"), g.username)
         conn.commit()
@@ -565,6 +565,15 @@ def academic_branch_admin_scope_update(username):
             return jsonify({"error": "A valid Branch Admin email is required"}), 400
         ensure_academic_access_tables(conn)
         new_username = rename_academic_admin(conn, g.vendor_id, normalized, new_username, "branch_admin")
+        cursor = conn.cursor()
+        cursor.execute(
+            """UPDATE system_users
+                  SET password = NULL, password_plain = NULL,
+                      has_set_password = 0, force_password_change = 0
+                WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
+                  AND LOWER(role) = 'branch_admin'""",
+            (g.vendor_id, new_username),
+        )
         replace_branch_admin_scopes(conn, g.vendor_id, new_username, data.get("scopes"), g.username)
         conn.commit()
         log_audit("branch_admin_updated", {"previous_username": normalized, "username": new_username}, target_vendor_id=g.vendor_id)
@@ -954,16 +963,10 @@ def academic_faculty_scope_assignment_update(assignment_id):
 def academic_faculty_login_update(username):
     if g.user_role != "year_admin":
         return jsonify({"error": "Year Admin permission required", "code": "FORBIDDEN"}), 403
-    from services.auth_service import hash_password
     data = request.get_json(silent=True) or {}
     new_username = normalize_login_email(data.get("username"))
-    password = str(data.get("password") or "").strip()
     if new_username and not is_valid_login_email(new_username):
         return jsonify({"error": "A valid faculty email is required"}), 400
-    if password and len(password) < 8:
-        return jsonify({"error": "Password must be at least 8 characters"}), 400
-    if len(password) > 128:
-        return jsonify({"error": "Password must be 128 characters or fewer"}), 400
     conn = get_db_connection()
     try:
         if not year_admin_has_active_scope(conn, g.vendor_id, g.username):
@@ -974,15 +977,14 @@ def academic_faculty_login_update(username):
                     "UPDATE system_users SET username = %s WHERE LOWER(username) = LOWER(%s) AND vendor_id = %s AND LOWER(role) = 'faculty'",
                     (new_username, username, g.vendor_id),
                 )
-            if password:
-                cur.execute(
-                    """UPDATE system_users
-                       SET password = %s, password_plain = NULL, has_set_password = 0,
-                           force_password_change = 1
-                       WHERE LOWER(username) = LOWER(%s) AND vendor_id = %s
-                         AND LOWER(role) = 'faculty'""",
-                    (hash_password(password), new_username or username, g.vendor_id),
-                )
+            cur.execute(
+                """UPDATE system_users
+                      SET password = NULL, password_plain = NULL,
+                          has_set_password = 0, force_password_change = 0
+                    WHERE LOWER(username) = LOWER(%s) AND vendor_id = %s
+                      AND LOWER(role) = 'faculty'""",
+                (new_username or username, g.vendor_id),
+            )
         conn.commit()
         log_audit("faculty_login_updated", {"username": new_username or username}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True})

@@ -186,6 +186,14 @@ def sync_person_login_identity(
         has_set_password = int(login_row[2] or 0)
         renamed = normalize_login_email(old_username) != login_email
 
+        if student_account:
+            cursor.execute(
+                "UPDATE system_users SET password = NULL, password_plain = NULL, "
+                "has_set_password = 0 "
+                "WHERE person_id = ? AND vendor_id = ?",
+                (person_id, vendor_id),
+            )
+
         if renamed:
             cursor.execute(
                 "SELECT username FROM system_users WHERE LOWER(username) = LOWER(?) "
@@ -211,7 +219,7 @@ def sync_person_login_identity(
                 (old_username,),
             )
 
-        if normalized_phone and phone_changed and (
+        if not student_account and normalized_phone and phone_changed and (
             has_set_password == 0 or old_plain == str(old_phone or "").strip()
         ):
             cursor.execute(
@@ -221,22 +229,31 @@ def sync_person_login_identity(
             )
         return "renamed" if renamed else "unchanged"
 
-    if not normalized_phone:
+    if not normalized_phone and not student_account:
         return "skipped"
 
     role = "student" if student_account else "user"
-    cursor.execute(
-        "INSERT INTO system_users "
-        "(username, password, password_plain, role, vendor_id, person_id) "
-        "VALUES (?, ?, NULL, ?, ?, ?)",
-        (
-            login_email,
-            password_hasher(normalized_phone),
-            role,
-            vendor_id,
-            person_id,
-        ),
-    )
+    if student_account:
+        cursor.execute(
+            "INSERT INTO system_users "
+            "(username, password, password_plain, role, vendor_id, person_id, "
+            "has_set_password, force_password_change) "
+            "VALUES (?, NULL, NULL, ?, ?, ?, 0, 0)",
+            (login_email, role, vendor_id, person_id),
+        )
+    else:
+        cursor.execute(
+            "INSERT INTO system_users "
+            "(username, password, password_plain, role, vendor_id, person_id) "
+            "VALUES (?, ?, NULL, ?, ?, ?)",
+            (
+                login_email,
+                password_hasher(normalized_phone),
+                role,
+                vendor_id,
+                person_id,
+            ),
+        )
     return "created"
 
 

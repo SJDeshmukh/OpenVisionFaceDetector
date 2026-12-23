@@ -122,9 +122,9 @@ export default function InstitutionAccess({ section = 'overview' }) {
   const activeSection = isYearAdmin ? 'overview' : section;
   const [data, setData] = useState({ scopes: [], branch_scopes: [], classes: [], faculty: [], assignments: [], timetable: [], institution_holidays: [], oversight: { branches: [], faculty_directory: [] } });
   const [config, setConfig] = useState({ sessions: [], programs: [] });
-  const [yearAdmin, setYearAdmin] = useState({ username: '', password: '', scopes: [{ ...emptyScope }] });
+  const [yearAdmin, setYearAdmin] = useState({ username: '', scopes: [{ ...emptyScope }] });
   const [editingUsername, setEditingUsername] = useState('');
-  const [branchAdmin, setBranchAdmin] = useState({ username: '', password: '', scopes: [{ ...emptyBranchScope }] });
+  const [branchAdmin, setBranchAdmin] = useState({ username: '', scopes: [{ ...emptyBranchScope }] });
   const [editingBranchUsername, setEditingBranchUsername] = useState('');
   const [holiday, setHoliday] = useState({ academic_session_id: '', name: '', holiday_date: '', notes: '' });
   const [busy, setBusy] = useState(false);
@@ -182,7 +182,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
       } else {
         await axios.post(`${API_URL}/academic/year-admins`, { ...yearAdmin, scopes });
       }
-      setYearAdmin({ username: '', password: '', scopes: [{ ...emptyScope }] });
+      setYearAdmin({ username: '', scopes: [{ ...emptyScope }] });
       setEditingUsername('');
       setMessage(editingUsername ? 'Year Admin email and scopes updated. The administrator must sign in again.' : 'Year Admin created and scoped successfully.');
       await load();
@@ -206,7 +206,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
       } else {
         await axios.post(`${API_URL}/academic/branch-admins`, { ...branchAdmin, scopes });
       }
-      setBranchAdmin({ username: '', password: '', scopes: [{ ...emptyBranchScope }] });
+      setBranchAdmin({ username: '', scopes: [{ ...emptyBranchScope }] });
       setEditingBranchUsername('');
       setMessage(editingBranchUsername ? 'Branch Admin email and scopes updated. The administrator must sign in again.' : 'Branch Admin created successfully.');
       await load();
@@ -245,7 +245,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
 
   const editBranchAdmin = (username, scopes) => {
     setEditingBranchUsername(username);
-    setBranchAdmin({ username, password: '', scopes: scopes.map(scope => ({
+    setBranchAdmin({ username, scopes: scopes.map(scope => ({
       academic_session_id: String(scope.academic_session_id), program_id: String(scope.program_id),
     })) });
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -254,7 +254,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
   const editYearAdmin = (username, scopes) => {
     setEditingUsername(username);
     setYearAdmin({
-      username, password: '',
+      username,
       scopes: scopes.map(scope => ({
         academic_session_id: String(scope.academic_session_id),
         program_id: String(scope.program_id),
@@ -365,7 +365,7 @@ export default function InstitutionAccess({ section = 'overview' }) {
         <div className="mb-4 flex items-center gap-2"><ShieldCheck className="text-indigo-600" size={20}/><h2 className="font-bold text-slate-800">{editingUsername ? 'Edit Year Admin' : 'Create Year Admin'}</h2></div>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-medium text-slate-600">Login email<input required type="email" className={input} value={yearAdmin.username} onChange={e => setYearAdmin(v => ({ ...v, username: e.target.value }))}/>{editingUsername && <span className="mt-1 block text-[11px] font-normal text-slate-500">Changing this email signs the administrator out of existing sessions.</span>}</label>
-          {!editingUsername && <label className="text-xs font-medium text-slate-600">Temporary password<input required minLength={8} maxLength={128} type="password" className={input} value={yearAdmin.password} onChange={e => setYearAdmin(v => ({ ...v, password: e.target.value }))}/></label>}
+          {!editingUsername && <p className="text-xs text-slate-500">Google sign-in is enabled automatically. A five-minute one-time email code is available as fallback.</p>}
         </div>
         <div className="mt-4 space-y-3">
           {yearAdmin.scopes.map((scope, index) => {
@@ -380,21 +380,21 @@ export default function InstitutionAccess({ section = 'overview' }) {
             </div>;
           })}
         </div>
-        <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => setYearAdmin(v => ({ ...v, scopes: [...v.scopes, { ...emptyScope }] }))} className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm"><Plus size={15}/>Add scope</button><button disabled={busy} className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{editingUsername ? 'Save administrator' : 'Create Year Admin'}</button>{editingUsername && <button type="button" onClick={() => { setEditingUsername(''); setYearAdmin({ username: '', password: '', scopes: [{ ...emptyScope }] }); }} className="rounded-lg border px-4 py-2 text-sm">Cancel</button>}</div>
+        <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => setYearAdmin(v => ({ ...v, scopes: [...v.scopes, { ...emptyScope }] }))} className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm"><Plus size={15}/>Add scope</button><button disabled={busy} className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{editingUsername ? 'Save administrator' : 'Create Year Admin'}</button>{editingUsername && <button type="button" onClick={() => { setEditingUsername(''); setYearAdmin({ username: '', scopes: [{ ...emptyScope }] }); }} className="rounded-lg border px-4 py-2 text-sm">Cancel</button>}</div>
       </form>}
 
       {isInstitutionAdmin && <form onSubmit={saveBranchAdmin} className={card}>
         <div className="mb-4 flex items-center gap-2"><ShieldCheck className="text-violet-600" size={20}/><h2 className="font-bold text-slate-800">{editingBranchUsername ? 'Edit Branch Admin' : 'Create Branch Admin'}</h2></div>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-medium text-slate-600">Login email<input required type="email" className={input} value={branchAdmin.username} onChange={e => setBranchAdmin(v => ({ ...v, username: e.target.value }))}/>{editingBranchUsername && <span className="mt-1 block text-[11px] font-normal text-slate-500">Changing this email signs the administrator out of existing sessions.</span>}</label>
-          {!editingBranchUsername && <label className="text-xs font-medium text-slate-600">Temporary password<input required minLength={8} maxLength={128} type="password" className={input} value={branchAdmin.password} onChange={e => setBranchAdmin(v => ({ ...v, password: e.target.value }))}/></label>}
+          {!editingBranchUsername && <p className="text-xs text-slate-500">Google sign-in is enabled automatically. A five-minute one-time email code is available as fallback.</p>}
         </div>
         <div className="mt-4 space-y-3">{branchAdmin.scopes.map((scope, index) => <div key={index} className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-[1fr_1fr_auto]">
           <SearchableSelect required className={input} value={scope.academic_session_id} onChange={e => setBranchScope(index, 'academic_session_id', e.target.value)}><option value="">Session</option>{config.sessions.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}</SearchableSelect>
           <SearchableSelect required className={input} value={scope.program_id} onChange={e => setBranchScope(index, 'program_id', e.target.value)}><option value="">Branch / program</option>{config.programs.filter(p => p.is_active).map(p => <option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</SearchableSelect>
           {branchAdmin.scopes.length > 1 && <button type="button" onClick={() => setBranchAdmin(v => ({ ...v, scopes: v.scopes.filter((_, i) => i !== index) }))} className="mt-1 text-red-500"><Trash2 size={18}/></button>}
         </div>)}</div>
-        <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => setBranchAdmin(v => ({ ...v, scopes: [...v.scopes, { ...emptyBranchScope }] }))} className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm"><Plus size={15}/>Add branch</button><button disabled={busy} className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white">{editingBranchUsername ? 'Save administrator' : 'Create Branch Admin'}</button>{editingBranchUsername && <button type="button" onClick={() => { setEditingBranchUsername(''); setBranchAdmin({ username: '', password: '', scopes: [{ ...emptyBranchScope }] }); }} className="rounded-lg border px-4 py-2 text-sm">Cancel</button>}</div>
+        <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => setBranchAdmin(v => ({ ...v, scopes: [...v.scopes, { ...emptyBranchScope }] }))} className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm"><Plus size={15}/>Add branch</button><button disabled={busy} className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white">{editingBranchUsername ? 'Save administrator' : 'Create Branch Admin'}</button>{editingBranchUsername && <button type="button" onClick={() => { setEditingBranchUsername(''); setBranchAdmin({ username: '', scopes: [{ ...emptyBranchScope }] }); }} className="rounded-lg border px-4 py-2 text-sm">Cancel</button>}</div>
       </form>}
 
     </div>}

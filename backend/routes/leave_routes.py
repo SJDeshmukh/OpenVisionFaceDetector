@@ -3040,28 +3040,23 @@ def generate_student_logins():
                 skipped_count += 1
                 continue
                 
-            # Create system user
-            # Default password is the student's phone number.
-            # Skip students without a phone instead of raising and rolling back
-            # the entire batch (hash_password rejects empty strings).
-            phone = (row.get('phone') or "").strip()
-            if not phone:
-                skipped_count += 1
-                continue
-            # Normalize the phone before hashing so login comparisons
-            # (which also normalize) are format-agnostic.
-            phone = phone.replace("+91", "").replace(" ", "").replace("-", "")
-            if phone.startswith("0") and len(phone) > 10:
-                phone = phone[1:]
+            # Student accounts are passwordless. Google is primary and the web
+            # recovery path sends a browser-bound, single-use email code.
             if is_pg:
                 c.execute(
-                    "INSERT INTO system_users (username, password, password_plain, role, vendor_id, person_id) VALUES (%s, %s, NULL, 'user', %s, %s)",
-                    (login_email, hash_password(phone), vendor_id, row.get('id'))
+                    """INSERT INTO system_users
+                           (username, password, password_plain, role, vendor_id, person_id,
+                            has_set_password, force_password_change)
+                       VALUES (%s, NULL, NULL, 'student', %s, %s, 0, 0)""",
+                    (login_email, vendor_id, row.get('id'))
                 )
             else:
                 c.execute(
-                    "INSERT INTO system_users (username, password, password_plain, role, vendor_id, person_id) VALUES (?, ?, NULL, 'user', ?, ?)",
-                    (login_email, hash_password(phone), vendor_id, row.get('id'))
+                    """INSERT INTO system_users
+                           (username, password, password_plain, role, vendor_id, person_id,
+                            has_set_password, force_password_change)
+                       VALUES (?, NULL, NULL, 'student', ?, ?, 0, 0)""",
+                    (login_email, vendor_id, row.get('id'))
                 )
             created_count += 1
             

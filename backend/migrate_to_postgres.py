@@ -34,11 +34,30 @@ def get_postgres_conn():
 def migrate_table(sqlite_conn, pg_conn, table_name, columns, pg_columns=None, conflict_col='id'):
     if pg_columns is None:
         pg_columns = columns
+
+    # Backups can predate additive columns. Keep source/destination mappings
+    # aligned while omitting fields that do not exist in the older source.
+    c_lite = sqlite_conn.cursor()
+    try:
+        c_lite.execute(f"PRAGMA table_info({table_name})")
+        source_columns = {str(row[1]) for row in (c_lite.fetchall() or [])}
+        column_pairs = [
+            (source, destination)
+            for source, destination in zip(columns, pg_columns)
+            if source in source_columns
+        ]
+        if not column_pairs:
+            logger.warning("Skipping %s: no compatible source columns", table_name)
+            return
+        columns = [source for source, _ in column_pairs]
+        pg_columns = [destination for _, destination in column_pairs]
+    except sqlite3.OperationalError as exc:
+        logger.warning("Skipping %s: %s", table_name, exc)
+        return
         
     logger.info(f"Migrating table: {table_name}...")
     
     # Read from SQLite
-    c_lite = sqlite_conn.cursor()
     try:
         query = f"SELECT {', '.join(columns)} FROM {table_name}"
         c_lite.execute(query)
@@ -146,8 +165,8 @@ def run_safe_migration():
     # Migration mappings: (table_name, sqlite_columns, pg_columns, conflict_col)
     tables = [
         ('vendors', 
-         ['id', 'company_name', 'email', 'phone', 'status', 'created_at', 'contact_person', 'web_login_enabled', 'frontend_bundle_id', 'backend_service_id', 'config'], 
-         ['id', 'company_name', 'email', 'phone', 'status', 'created_at', 'contact_person', 'web_login_enabled', 'frontend_bundle_id', 'backend_service_id', 'registration_config'],
+         ['id', 'company_name', 'email', 'phone', 'status', 'created_at', 'contact_person', 'web_login_enabled', 'web_auth_mode', 'frontend_bundle_id', 'backend_service_id', 'config'], 
+         ['id', 'company_name', 'email', 'phone', 'status', 'created_at', 'contact_person', 'web_login_enabled', 'web_auth_mode', 'frontend_bundle_id', 'backend_service_id', 'registration_config'],
          'id'),
         ('attendance_action_mode_history',
          ['id', 'vendor_id', 'mode', 'effective_from_utc', 'changed_by', 'created_at'],

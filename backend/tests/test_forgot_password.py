@@ -128,8 +128,8 @@ def test_forgot_password_does_not_change_password_when_delivery_fails(tmp_path, 
     assert force_change == 0
 
 
-def test_student_password_reset_is_not_available_for_web_login(tmp_path, monkeypatch):
-    db_path = tmp_path / "student-password-reset-disabled.db"
+def test_student_forgot_password_sends_single_use_five_minute_code(tmp_path, monkeypatch):
+    db_path = tmp_path / "student-passwordless-code.db"
     conn = sqlite3.connect(db_path)
     conn.executescript(
         """
@@ -156,28 +156,43 @@ def test_student_password_reset_is_not_available_for_web_login(tmp_path, monkeyp
         "app",
         SimpleNamespace(get_db_connection=_connection_factory(db_path)),
     )
-    delivered = []
-    monkeypatch.setattr(email_service, "send_email", lambda *args, **kwargs: delivered.append(args))
+    monkeypatch.setenv("SECRET_KEY", "forgot-password-code-test-secret")
+    delivered = {}
+
+    def send_email(subject, body, recipient, **kwargs):
+        delivered.update(subject=subject, body=body, recipient=recipient, kwargs=kwargs)
+
+    monkeypatch.setattr(email_service, "send_email", send_email)
     app = Flask(__name__)
     with app.test_request_context(
         "/auth/forgot-password",
         method="POST",
-        json={"email": "student@example.com"},
+        json={"email": "student@example.com", "device_id": "web-browser-1"},
     ):
         response, status = _undecorated(auth.forgot_password)()
 
-    assert status == 404
-    assert "No web-login account" in response.get_json()["error"]
-    assert delivered == []
+    payload = response.get_json()
+    assert status == 202
+    assert payload["requires_email_otp"] is True
+    assert payload["expires_in"] == 300
+    assert payload["resend_in"] == 60
+    assert re.search(r"sign-in code is: \d{6}", delivered["body"])
+    assert delivered["recipient"] == "student@example.com"
     conn = sqlite3.connect(db_path)
     stored_hash = conn.execute(
         "SELECT password FROM system_users WHERE username = 'student@example.com'"
     ).fetchone()[0]
+    challenge = conn.execute(
+        "SELECT code_hash, device_id, consumed_at FROM login_email_challenges WHERE id = ?",
+        (payload["challenge_id"],),
+    ).fetchone()
     conn.close()
     assert stored_hash == original_hash
+    assert challenge[0] not in delivered["body"]
+    assert challenge[1:] == ("web-browser-1", None)
 
 
-def test_first_login_student_can_set_password_without_current_password(tmp_path, monkeypatch):
+def test_passwordless_student_cannot_set_a_web_password(tmp_path, monkeypatch):
     db_path = tmp_path / "student-first-login.db"
     conn = sqlite3.connect(db_path)
     conn.execute(
@@ -208,17 +223,18 @@ def test_first_login_student_can_set_password_without_current_password(tmp_path,
         json={"password": "new-password"},
         headers={"Authorization": "Bearer web-token"},
     ):
-        response = _undecorated(auth.change_password)()
+        response, status = _undecorated(auth.change_password)()
 
-    assert response.get_json()["status"] == "success"
+    assert status == 403
+    assert response.get_json()["code"] == "PASSWORDLESS_ACCOUNT"
     conn = sqlite3.connect(db_path)
     password_hash, password_plain, has_set, force_change = conn.execute(
         "SELECT password, password_plain, has_set_password, force_password_change FROM system_users"
     ).fetchone()
     conn.close()
-    assert verify_password("new-password", password_hash)
+    assert verify_password("9876543210", password_hash)
     assert password_plain is None
-    assert (has_set, force_change) == (1, 0)
+    assert (has_set, force_change) == (0, 0)
 
 
 def test_student_role_can_reset_password_with_cookie_authenticated_session(tmp_path, monkeypatch):

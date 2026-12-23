@@ -419,6 +419,7 @@ export const AuthProvider = ({ children }) => {
         requiresEmailOtp: Boolean(data.requires_email_otp),
         challengeId: data.challenge_id,
         maskedEmail: data.masked_email,
+        resendIn: Number.parseInt(data.resend_in, 10) || 0,
         retryAfter: Number.parseInt(data.retry_after, 10) || 0,
       };
     }

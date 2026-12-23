@@ -3,7 +3,6 @@ import re
 import uuid
 import csv
 import io
-import secrets
 import pandas as pd
 from flask import Blueprint, request, jsonify, g
 from utils import (
@@ -768,17 +767,25 @@ def bulk_registration_upload():
                     row_enrollment_result = enrollment_result
 
                 # Optional: Automated Login Creation ("Inking")
-                if inking_enabled and is_valid_login_email(login_email) and phone:
+                if inking_enabled and is_valid_login_email(login_email) and (school_student_flow or phone):
                     c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (login_email,))
                     if not c.fetchone():
                         login_role = 'student' if school_student_flow else 'user'
                         sys_cols = get_table_columns(conn, "system_users")
                         is_kiosk_field = ", is_kiosk" if "is_kiosk" in sys_cols else ""
                         is_kiosk_val = ", 0" if "is_kiosk" in sys_cols else ""
-                        c.execute(f"""
-                            INSERT INTO system_users (username, password, password_plain, role, vendor_id, person_id{is_kiosk_field})
-                            VALUES (?, ?, NULL, ?, ?, ?{is_kiosk_val})
-                        """, (login_email, hash_password(phone), login_role, vendor_id, person_id))
+                        if login_role == 'student':
+                            c.execute(f"""
+                                INSERT INTO system_users
+                                    (username, password, password_plain, role, vendor_id,
+                                     person_id, has_set_password, force_password_change{is_kiosk_field})
+                                VALUES (?, NULL, NULL, ?, ?, ?, 0, 0{is_kiosk_val})
+                            """, (login_email, login_role, vendor_id, person_id))
+                        else:
+                            c.execute(f"""
+                                INSERT INTO system_users (username, password, password_plain, role, vendor_id, person_id{is_kiosk_field})
+                                VALUES (?, ?, NULL, ?, ?, ?{is_kiosk_val})
+                            """, (login_email, hash_password(phone), login_role, vendor_id, person_id))
 
                 if identifier_key:
                     student_by_identifier[identifier_key] = int(person_id)
@@ -1070,7 +1077,6 @@ EMAIL_RE = re.compile(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}')
 @require_auth(roles=['year_admin'])
 def create_faculty_single():
     """Create a single faculty login account."""
-    from services.auth_service import hash_password
     scope_error = _faculty_provisioning_scope_error()
     if scope_error:
         return scope_error
@@ -1081,12 +1087,6 @@ def create_faculty_single():
     name = str(data.get('name') or '').strip()
     phone = str(data.get('phone') or '').strip()
     designation = str(data.get('designation') or '').strip() or 'Faculty'
-    password = str(data.get('password') or '').strip()
-    if len(password) < 8:
-        return jsonify({"error": "Password must contain at least 8 characters"}), 400
-    if len(password) > 128:
-        return jsonify({"error": "Password must be 128 characters or fewer"}), 400
-
     if not email or not EMAIL_RE.match(email):
         return jsonify({"error": "A valid email address is required"}), 400
 
@@ -1112,11 +1112,12 @@ def create_faculty_single():
         )
         person_id = c.lastrowid
 
-        hashed = hash_password(password)
         c.execute("""
-            INSERT INTO system_users (username, password, password_plain, role, vendor_id, has_set_password, person_id)
-            VALUES (?, ?, NULL, 'faculty', ?, 0, ?)
-        """, (email, hashed, vendor_id, person_id))
+            INSERT INTO system_users
+                (username, password, password_plain, role, vendor_id,
+                 has_set_password, force_password_change, person_id)
+            VALUES (?, NULL, NULL, 'faculty', ?, 0, 0, ?)
+        """, (email, vendor_id, person_id))
         conn.commit()
 
         log_audit('faculty_created_single', details={"email": email}, target_vendor_id=vendor_id)
@@ -1131,7 +1132,6 @@ def create_faculty_single():
 @require_auth(roles=['year_admin'])
 def bulk_registration_upload_faculty():
     """Extract faculty logins and metadata (Name, Phone, Designation) from Excel/CSV."""
-    from services.auth_service import hash_password
     scope_error = _faculty_provisioning_scope_error()
     if scope_error:
         return scope_error
@@ -1206,7 +1206,7 @@ def bulk_registration_upload_faculty():
         c = conn.cursor()
         created = 0
         skipped = 0
-        temporary_credentials = []
+        created_accounts = []
 
         for item in emails_to_process:
             email = item['email']
@@ -1232,12 +1232,13 @@ def bulk_registration_upload_faculty():
             person_id = c.lastrowid
 
             # Create SystemUser
-            temporary_password = secrets.token_urlsafe(12)
             c.execute("""
-                INSERT INTO system_users (username, password, password_plain, role, vendor_id, has_set_password, person_id)
-                VALUES (?, ?, NULL, 'faculty', ?, 0, ?)
-            """, (email, hash_password(temporary_password), vendor_id, person_id))
-            temporary_credentials.append({"email": email, "temporary_password": temporary_password})
+                INSERT INTO system_users
+                    (username, password, password_plain, role, vendor_id,
+                     has_set_password, force_password_change, person_id)
+                VALUES (?, NULL, NULL, 'faculty', ?, 0, 0, ?)
+            """, (email, vendor_id, person_id))
+            created_accounts.append({"email": email})
             created += 1
 
         conn.commit()
@@ -1250,7 +1251,7 @@ def bulk_registration_upload_faculty():
             "message": f"Created {created} faculty login(s). {skipped} already existed.",
             "created": created,
             "skipped": skipped,
-            "temporary_credentials": temporary_credentials,
+            "created_accounts": created_accounts,
             "header_mapping": {key: str(value) for key, value in header_mapping.items()},
             "mapping_method": mapping_result['method'],
             "mapping_warning": mapping_result.get('warning'),
@@ -1290,7 +1291,8 @@ def list_faculty_logins():
             logins.append({
                 "email": r.get("username"),
                 "last_login": r.get("last_active_at"),
-                "status": "CHANGED" if r.get("has_set_password") == 1 else "DEFAULT",
+                "status": "PASSWORDLESS",
+                "authentication": "Google or one-time email code",
                 "name": r.get("name") or "",
                 "phone": r.get("phone") or "",
                 "designation": r.get("designation") or (r.get("role") or "").upper()
@@ -1346,15 +1348,13 @@ def delete_faculty_login(username):
 @bulk_registration_bp.route("/bulk-registration/faculty/<username>", methods=["PUT"])
 @require_auth(roles=['year_admin'])
 def update_faculty_login(username):
-    """Update metadata and password for a specific faculty login."""
-    from services.auth_service import hash_password
+    """Update metadata for a specific passwordless faculty login."""
     scope_error = _faculty_provisioning_scope_error()
     if scope_error:
         return scope_error
     vendor_id = g.vendor_id
     data = request.json or {}
     
-    new_password = data.get("password")
     new_name = data.get("name")
     new_phone = data.get("phone")
     new_designation = data.get("designation")
@@ -1371,14 +1371,13 @@ def update_faculty_login(username):
         person_id = row[0]
 
         # 1. Update system_users
-        if new_password:
-            hashed_pw = hash_password(new_password)
-            c.execute("""
-                UPDATE system_users 
-                SET password = ?, password_plain = NULL, has_set_password = 1
-                WHERE username = ? AND vendor_id = ?
-            """, (hashed_pw, username, vendor_id))
-        
+        c.execute(
+            """UPDATE system_users
+                  SET password = NULL, password_plain = NULL,
+                      has_set_password = 0, force_password_change = 0
+                WHERE username = ? AND vendor_id = ? AND LOWER(role) = 'faculty'""",
+            (username, vendor_id),
+        )
         if new_email and new_email != username:
             # Check if new username is taken
             c.execute("SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?)", (new_email,))

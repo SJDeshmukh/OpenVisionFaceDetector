@@ -243,14 +243,13 @@ const People = () => {
     name: '',
     email: '',
     phone: '',
-    designation: '',
-    password: ''
+    designation: ''
   });
 
   // Add Faculty (single) State
   const [isAddFacultyModalOpen, setIsAddFacultyModalOpen] = useState(false);
   const [addFacultyFormData, setAddFacultyFormData] = useState({
-    name: '', email: '', phone: '', designation: '', password: ''
+    name: '', email: '', phone: '', designation: ''
   });
 
   // Toast State
@@ -1028,8 +1027,7 @@ const People = () => {
       name: faculty.name || '',
       email: faculty.email || '',
       phone: faculty.phone || '',
-      designation: faculty.designation || '',
-      password: '' // Don't show old password
+      designation: faculty.designation || ''
     });
     setIsFacultyEditModalOpen(true);
   };
@@ -1062,7 +1060,7 @@ const People = () => {
       if (res.data?.success) {
         addToast(`${staffLabel} added successfully`, 'success');
         setIsAddFacultyModalOpen(false);
-        setAddFacultyFormData({ name: '', email: '', phone: '', designation: '', password: '' });
+        setAddFacultyFormData({ name: '', email: '', phone: '', designation: '' });
         fetchFacultyLogins();
       } else {
         addToast(res.data?.error || 'Failed to add faculty', 'error');
@@ -2033,7 +2031,7 @@ const People = () => {
                 <Shield size={20} className="text-indigo-600" />
                 {staffLabel} Accounts
               </h3>
-              <p className="text-sm text-slate-500 mt-1 italic">Logins created via Excel upload. Default password is <span className="text-amber-600 font-bold">1234</span> until changed.</p>
+              <p className="text-sm text-slate-500 mt-1">Passwordless accounts use Google sign-in, with a five-minute one-time email code as fallback.</p>
             </div>
             <div className="flex gap-2">
               <button
@@ -2067,7 +2065,7 @@ const People = () => {
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-xs uppercase tracking-wider">
                     <th className="px-6 py-3 font-semibold">Email (Username)</th>
-                    <th className="px-6 py-3 font-semibold">Current Password</th>
+                    <th className="px-6 py-3 font-semibold">Authentication</th>
                     <th className="px-6 py-3 font-semibold">Last Login</th>
                     <th className="px-6 py-3 font-semibold">Status</th>
                     <th className="px-6 py-3 font-semibold text-right">Actions</th>
@@ -2080,23 +2078,14 @@ const People = () => {
                         <span className="font-mono text-indigo-600 font-medium text-xs">{f.email}</span>
                       </td>
                       <td className="px-6 py-3">
-                        <code className="bg-amber-50 text-amber-700 px-2 py-0.5 rounded font-mono font-bold text-xs border border-amber-100">
-                          {f.password_plain || '••••••••'}
-                        </code>
+                        <span className="text-xs font-medium text-slate-600">{f.authentication || 'Google or one-time email code'}</span>
                       </td>
                       <td className="px-6 py-3 text-slate-500 text-xs">{f.last_login || 'Never'}</td>
                       <td className="px-6 py-3">
-                        {f.status === 'DEFAULT' ? (
-                          <span className="inline-flex items-center gap-1.5 text-amber-600 text-xs font-semibold">
-                            <div className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                            Pending First Login
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 text-green-600 text-xs font-semibold">
-                            <div className="w-1.5 h-1.5 rounded-full bg-green-500" />
-                            Password Set
-                          </span>
-                        )}
+                        <span className="inline-flex items-center gap-1.5 text-green-600 text-xs font-semibold">
+                          <div className="w-1.5 h-1.5 rounded-full bg-green-500" />
+                          Passwordless
+                        </span>
                       </td>
                       <td className="px-6 py-3 text-right">
                         <div className="flex justify-end space-x-2">
@@ -3447,7 +3436,7 @@ const People = () => {
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
               <div>
                 <h2 className="text-lg font-bold text-slate-800">Upload {staffLabel} Logins</h2>
-                <p className="text-xs text-slate-500 mt-0.5">Extracts emails from any column and creates {staffLabel.toLowerCase()} accounts with password 1234</p>
+                <p className="text-xs text-slate-500 mt-0.5">Extracts emails and creates passwordless {staffLabel.toLowerCase()} accounts</p>
               </div>
               <button onClick={() => { setIsFacultyUploadModalOpen(false); setFacultyUploadProgress(null); setFacultyUploadResult(null); setFacultyUploadError(null); }} className="p-2 rounded-lg hover:bg-slate-100 transition-colors">
                 <X size={20} className="text-slate-500" />
@@ -3460,7 +3449,7 @@ const People = () => {
                   <p className="text-slate-500 text-sm mb-6 leading-relaxed">
                     Upload a CSV or Excel file containing {staffLabel.toLowerCase()} data. Any cell with an <strong>@ symbol</strong> will be treated as an email and a {staffLabel.toLowerCase()} login will be created for it.
                     <br /><br />
-                    Default password: <code className="bg-amber-50 text-amber-700 px-2 py-0.5 rounded font-mono font-bold">1234</code> — the {staffLabel.toLowerCase()} will be forced to change it on first login.
+                    Accounts use Google sign-in. If Google is unavailable, the {staffLabel.toLowerCase()} can request a single-use email code valid for five minutes.
                   </p>
                   <label className="flex items-center justify-center gap-2 w-full py-3 px-4 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 transition-all cursor-pointer font-medium shadow-lg shadow-indigo-500/30">
                     <input
@@ -3515,7 +3504,7 @@ const People = () => {
                   </div>
                   <h3 className="text-lg font-bold text-slate-800 mb-1">Logins Created!</h3>
                   <p className="text-slate-500 text-sm">{facultyUploadResult.message}</p>
-                  <p className="text-xs text-slate-400 mt-2">{staffPluralLabel} can now log in with their email and password <code className="bg-amber-50 text-amber-700 px-1.5 rounded font-mono font-bold">1234</code></p>
+                  <p className="text-xs text-slate-400 mt-2">{staffPluralLabel} can now sign in with Google or request a one-time email code.</p>
                   <button
                     onClick={() => { setIsFacultyUploadModalOpen(false); setFacultyUploadProgress(null); setFacultyUploadResult(null); }}
                     className="mt-6 px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-all font-medium text-sm"
@@ -3607,20 +3596,9 @@ const People = () => {
                 />
               </div>
 
-              <div className="space-y-2 pt-2 border-t border-slate-100">
-                <label className="text-sm font-bold text-slate-700">
-                  Initial Password
-                  <span className="text-[10px] font-bold text-slate-400 font-mono tracking-tight ml-2">(default: 1234)</span>
-                </label>
-                <input
-                  type="text"
-                  value={addFacultyFormData.password}
-                  onChange={(e) => setAddFacultyFormData({ ...addFacultyFormData, password: e.target.value })}
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none font-mono"
-                  placeholder="1234"
-                />
-                <p className="text-[10px] text-slate-400 italic">The {staffLabel.toLowerCase()} will be prompted to change this on first login.</p>
-              </div>
+              <p className="rounded-xl border border-indigo-100 bg-indigo-50 px-4 py-3 text-xs text-indigo-700">
+                No password is created. The {staffLabel.toLowerCase()} will use Google or a single-use email code.
+              </p>
 
               <div className="flex gap-3 pt-4">
                 <button
@@ -3707,20 +3685,9 @@ const People = () => {
                 />
               </div>
 
-              <div className="space-y-2 pt-2 border-t border-slate-100">
-                <label className="text-sm font-bold text-slate-700 flex items-center gap-2">
-                  Reset Password
-                  <span className="text-[10px] font-bold text-slate-400 font-mono tracking-tight">(OPTIONAL)</span>
-                </label>
-                <input
-                  type="text"
-                  value={facultyFormData.password}
-                  onChange={(e) => setFacultyFormData({ ...facultyFormData, password: e.target.value })}
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none font-mono"
-                  placeholder="New password"
-                />
-                <p className="text-[10px] text-slate-400 italic">Leave empty to keep current password. The {staffLabel.toLowerCase()} will be notified of the change.</p>
-              </div>
+              <p className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+                Authentication remains passwordless. Updating the email also changes the Google and one-time-code sign-in address.
+              </p>
 
               <div className="flex gap-3 pt-4">
                 <button

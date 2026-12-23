@@ -1,8 +1,7 @@
-"""Password-login email verification challenges.
+"""Short-lived email sign-in challenges for passwordless web accounts.
 
-The password remains the first factor.  This module creates a short-lived,
-single-use email code that must be verified before a web session is issued.
-Only a keyed digest is persisted; the six-digit code is never stored.
+Only a keyed digest is persisted; the six-digit code is never stored. Codes
+are browser-bound, expire after five minutes, and are consumed exactly once.
 """
 
 import hashlib
