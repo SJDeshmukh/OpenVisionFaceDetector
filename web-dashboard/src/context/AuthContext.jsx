@@ -471,6 +471,12 @@ export const AuthProvider = ({ children }) => {
 
   const googleLogin = async (vendorId = null) => {
     try {
+      const parsedVendorId = (
+        typeof vendorId === 'number' || typeof vendorId === 'string'
+      ) ? Number(vendorId) : null;
+      const selectedVendorId = Number.isSafeInteger(parsedVendorId) && parsedVendorId > 0
+        ? parsedVendorId
+        : null;
       let deviceId = localStorage.getItem('web_device_id');
       if (!deviceId) {
         deviceId = `web-${crypto.randomUUID()}`;
@@ -490,7 +496,7 @@ export const AuthProvider = ({ children }) => {
       const { data } = await axios.post(`${API_URL}/auth/google`, {
         id_token: idToken,
         device_id: deviceId,
-        ...(vendorId ? { vendor_id: vendorId } : {}),
+        ...(selectedVendorId ? { vendor_id: selectedVendorId } : {}),
       });
       if (data?.status !== 'success') {
         throw new Error(data?.error || 'Google sign-in failed');

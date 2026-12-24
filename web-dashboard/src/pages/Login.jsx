@@ -290,7 +290,10 @@ const Login = () => {
     setError('');
     setGoogleLoading(true);
     try {
-      const result = await googleLogin(vendorId);
+      const selectedVendorId = (
+        typeof vendorId === 'number' || typeof vendorId === 'string'
+      ) ? vendorId : null;
+      const result = await googleLogin(selectedVendorId);
       if (result.requiresAccountSelection) {
         setAccountChoiceMode('google');
         setAccountChoices(result.accounts || []);
@@ -608,7 +611,7 @@ const Login = () => {
                 <motion.button
                   custom={4} variants={itemVariants} initial={false} animate="visible"
                   type="button"
-                  onClick={handleGoogleLogin}
+                  onClick={() => handleGoogleLogin()}
                   disabled={loading || googleLoading || isAuthTransitioning}
                   data-auth-state={googleLoading ? 'authenticating' : 'idle'}
                   className="auth-login-trigger w-full py-3 rounded-xl text-sm font-semibold flex items-center justify-center gap-3 transition-all duration-200 disabled:opacity-60 disabled:cursor-not-allowed"
