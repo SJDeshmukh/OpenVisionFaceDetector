@@ -549,6 +549,18 @@ DEFAULT_LECTURE_PARENT_TEMPLATE = (
     "_This is an automated notification from {college_name} via TapInX._"
 )
 
+DEFAULT_EXAM_PARENT_TEMPLATE = (
+    "📝 *Examination Attendance Update*\n\n"
+    "Dear Parent/Guardian,\n"
+    "Attendance for *{student_name}* has been marked *{status}* for "
+    "*{subject}*.\n\n"
+    "📅 *Date:* {lecture_date}\n"
+    "🕒 *Time:* {lecture_time}\n"
+    "🏫 *Examination room:* {class_name}\n"
+    "👩‍🏫 *Invigilator:* {faculty_name}\n\n"
+    "_This is an automated notification from {college_name} via TapInX._"
+)
+
 
 def _lecture_notification_statuses(settings):
     raw = (settings or {}).get("lecture_parent_statuses")
@@ -718,6 +730,167 @@ def notify_lecture_parent_attendance_async(vendor_id, lecture_id, attendance_ent
             logger.exception("Lecture parent WhatsApp notification failed for lecture %s", lecture_id)
 
     submit_whatsapp_job(worker)
+
+
+def _claim_exam_delivery(cursor, conn, vendor_id, exam_session_id, person_id, attendance_status, phone):
+    """Atomically claim one exam-status notification without duplicate sends."""
+    cursor.execute(
+        """INSERT INTO exam_whatsapp_deliveries
+           (vendor_id, exam_session_id, person_id, attendance_status, recipient_phone, status, attempts)
+           VALUES (?, ?, ?, ?, ?, 'queued', 0)
+           ON CONFLICT(vendor_id, exam_session_id, person_id, attendance_status) DO NOTHING""",
+        (vendor_id, exam_session_id, person_id, attendance_status, clean_phone_number(phone)),
+    )
+    conn.commit()
+    cursor.execute(
+        """UPDATE exam_whatsapp_deliveries
+           SET status = 'processing', attempts = attempts + 1,
+               attempted_at = CURRENT_TIMESTAMP, recipient_phone = ?, error = NULL
+           WHERE vendor_id = ? AND exam_session_id = ? AND person_id = ?
+             AND attendance_status = ? AND status IN ('queued', 'failed') AND attempts < 3""",
+        (clean_phone_number(phone), vendor_id, exam_session_id, person_id, attendance_status),
+    )
+    claimed = int(cursor.rowcount or 0) == 1
+    conn.commit()
+    return claimed
+
+
+def dispatch_exam_parent_notifications(vendor_id, exam_session_id, attendance_entries):
+    """Send configured, idempotent parent WhatsApp notifications for an exam."""
+    if not _vendor_has_feature(vendor_id, "bulk_image_attendance"):
+        return {"status": "skipped", "reason": "Bulk attendance is not enabled"}
+    settings = get_or_create_settings(vendor_id)
+    enabled_statuses = _lecture_notification_statuses(settings)
+    if not settings or not settings.get("lecture_parent_alerts") or not enabled_statuses:
+        return {"status": "skipped", "reason": "Parent attendance notifications are disabled"}
+    if not whatsapp_instance_is_connected(vendor_id, settings.get("status")):
+        return {"status": "skipped", "reason": "WhatsApp is disconnected"}
+
+    normalized_entries = {}
+    for entry in attendance_entries or []:
+        try:
+            person_id = int(entry.get("person_id"))
+            status = str(entry.get("status") or "present").strip().lower()
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if person_id > 0 and status in enabled_statuses:
+            normalized_entries[person_id] = status
+    if not normalized_entries:
+        return {"status": "skipped", "reason": "No configured attendance statuses were marked"}
+
+    conn = get_db()
+    sent = failed = skipped = 0
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT e.paper_name, e.exam_name, e.exam_date, e.start_time, e.room,
+                      e.invigilator_username, v.company_name
+                 FROM academic_exam_sessions e
+                 JOIN vendors v ON v.id = e.vendor_id
+                WHERE e.id = ? AND e.vendor_id = ?""",
+            (exam_session_id, vendor_id),
+        )
+        exam = cursor.fetchone()
+        if not exam:
+            return {"status": "skipped", "reason": "Examination room was not found"}
+
+        paper_name = _row_value(exam, 0, "paper_name")
+        exam_name = _row_value(exam, 1, "exam_name")
+        exam_date = _row_value(exam, 2, "exam_date")
+        exam_time = _row_value(exam, 3, "start_time")
+        room = _row_value(exam, 4, "room")
+        invigilator = _row_value(exam, 5, "invigilator_username")
+        college_name = _row_value(exam, 6, "company_name")
+        configured_template = str(settings.get("lecture_parent_template") or "")[:4000]
+        template = (
+            DEFAULT_EXAM_PARENT_TEMPLATE
+            if not configured_template or configured_template == DEFAULT_LECTURE_PARENT_TEMPLATE
+            else configured_template
+        )
+
+        for person_id, requested_status in normalized_entries.items():
+            cursor.execute(
+                """SELECT a.status, f.name, f.custom_data, f.student_status, f.login_enabled
+                     FROM academic_exam_attendance a
+                     JOIN faces f ON f.id = a.person_id AND f.vendor_id = a.vendor_id
+                    WHERE a.vendor_id = ? AND a.exam_session_id = ? AND a.person_id = ?""",
+                (vendor_id, exam_session_id, person_id),
+            )
+            student = cursor.fetchone()
+            current_status = str(_row_value(student, 0, "status") or "").lower()
+            if (
+                not student
+                or current_status != requested_status
+                or not is_active_student(
+                    _row_value(student, 3, "student_status"),
+                    _row_value(student, 4, "login_enabled"),
+                )
+            ):
+                skipped += 1
+                continue
+
+            student_name = _row_value(student, 1, "name")
+            custom_data = _row_value(student, 2, "custom_data")
+            parent_phone, _ = _linked_parent_contact(cursor, vendor_id, person_id, custom_data)
+            if not parent_phone or not _claim_exam_delivery(
+                cursor, conn, vendor_id, exam_session_id, person_id, current_status, parent_phone,
+            ):
+                skipped += 1
+                continue
+
+            message = _render_configured_message(template, {
+                "student_name": _message_field(student_name, "Student", 100),
+                "status": current_status.title(),
+                "subject": _message_field(paper_name or exam_name, "Examination", 120),
+                "lecture_date": _message_field(exam_date, "-", 30),
+                "lecture_time": _message_field(exam_time, "-", 30),
+                "class_name": _message_field(room, "Examination room", 100),
+                "faculty_name": _message_field(invigilator, "Invigilator", 100),
+                "college_name": _message_field(college_name, "College", 140),
+            })
+            result = send_whatsapp_text(vendor_id, parent_phone, message)
+            was_sent = bool(result and result.get("success") is True and result.get("messageId"))
+            cursor.execute(
+                """UPDATE exam_whatsapp_deliveries
+                   SET status = ?, message_id = ?, error = ?,
+                       sent_at = CASE WHEN ? = 'sent' THEN CURRENT_TIMESTAMP ELSE sent_at END
+                   WHERE vendor_id = ? AND exam_session_id = ? AND person_id = ?
+                     AND attendance_status = ? AND status = 'processing'""",
+                (
+                    "sent" if was_sent else "failed",
+                    str((result or {}).get("messageId") or "")[:255] or None,
+                    None if was_sent else str((result or {}).get("error") or "Delivery failed")[:500],
+                    "sent" if was_sent else "failed",
+                    vendor_id, exam_session_id, person_id, current_status,
+                ),
+            )
+            conn.commit()
+            if was_sent:
+                sent += 1
+            else:
+                failed += 1
+        return {"status": "completed", "sent": sent, "failed": failed, "skipped": skipped}
+    finally:
+        conn.close()
+
+
+def notify_exam_parent_attendance_async(vendor_id, exam_session_id, attendance_entries):
+    """Queue exam parent messages after the attendance transaction commits."""
+    entries_snapshot = [
+        {"person_id": entry.get("person_id"), "status": entry.get("status", "present")}
+        for entry in (attendance_entries or []) if isinstance(entry, dict)
+    ]
+
+    def worker():
+        try:
+            dispatch_exam_parent_notifications(vendor_id, exam_session_id, entries_snapshot)
+        except Exception:
+            logger.exception(
+                "Exam parent WhatsApp notification failed for examination room %s",
+                exam_session_id,
+            )
+
+    return submit_whatsapp_job(worker)
 
 
 def dispatch_leave_event_notification(vendor_id, leave_request_id, status_update):

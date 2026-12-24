@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 
 from db_factory import get_db_connection
 from services.academic_lifecycle_service import (
@@ -273,6 +273,16 @@ def academic_exam_session_attendance(exam_session_id):
             exam_session_id, entries,
         )
         conn.commit()
+        try:
+            from services.evolution_whatsapp_service import notify_exam_parent_attendance_async
+            notify_exam_parent_attendance_async(g.vendor_id, exam_session_id, entries)
+        except Exception:
+            # Attendance is authoritative. A notification-provider failure must
+            # never roll back or misreport the committed examination record.
+            current_app.logger.exception(
+                "Could not queue exam parent WhatsApp notifications for exam %s",
+                exam_session_id,
+            )
         log_audit(
             "academic_exam_attendance_marked",
             {"exam_session_id": exam_session_id, "marked": marked},

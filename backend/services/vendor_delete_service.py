@@ -9,6 +9,7 @@ DIRECT_DELETE_ORDER = (
     "shift_assignments",
     "holidays",
     "lecture_whatsapp_deliveries",
+    "exam_whatsapp_deliveries",
     "lecture_attendance",
     "academic_exam_attendance",
     "academic_exam_candidates",

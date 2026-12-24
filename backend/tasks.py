@@ -178,6 +178,7 @@ def process_delete_vendor_task(vendor_id):
             ("class_batch_items", f"DELETE FROM class_batch_items WHERE batch_id IN (SELECT id FROM class_batches WHERE vendor_id = {placeholder})", (vendor_id,)),
             ("registration_batch_items", f"DELETE FROM registration_batch_items WHERE batch_id IN (SELECT id FROM registration_batches WHERE vendor_id = {placeholder})", (vendor_id,)),
             ("lecture_whatsapp_deliveries", f"DELETE FROM lecture_whatsapp_deliveries WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("exam_whatsapp_deliveries", f"DELETE FROM exam_whatsapp_deliveries WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("lecture_attendance", f"DELETE FROM lecture_attendance WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("academic_exam_attendance", f"DELETE FROM academic_exam_attendance WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("academic_exam_candidates", f"DELETE FROM academic_exam_candidates WHERE vendor_id = {placeholder}", (vendor_id,)),

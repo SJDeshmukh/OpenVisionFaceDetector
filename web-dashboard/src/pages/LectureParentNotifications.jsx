@@ -98,7 +98,7 @@ const LectureParentNotifications = () => {
         template: settings.template,
       }, auth);
       setSettings(response.data?.settings || settings);
-      setMessage('Lecture parent WhatsApp settings saved successfully.');
+      setMessage('Academic attendance WhatsApp settings saved successfully.');
     } catch (error) {
       setMessage(error.response?.data?.error || 'Unable to save notification settings.');
     } finally {
@@ -113,7 +113,7 @@ const LectureParentNotifications = () => {
     <div className="mx-auto max-w-6xl space-y-6 p-6 lg:p-8">
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Parent WhatsApp Notifications</h1>
-        <p className="mt-1 text-sm text-slate-500">Configure one institution-wide message policy for lecture attendance marked through Bulk Attendance.</p>
+        <p className="mt-1 text-sm text-slate-500">Configure one institution-wide message policy for class, practical and examination attendance marked through Bulk Attendance.</p>
       </div>
 
       {message && <div className="rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-sm text-violet-800">{message}</div>}
@@ -123,7 +123,7 @@ const LectureParentNotifications = () => {
           <div className="flex items-start gap-3">
             <div className="rounded-xl bg-violet-100 p-2.5 text-violet-700"><BellRing size={20} /></div>
             <div>
-              <h2 className="font-semibold text-slate-900">Lecture attendance alerts</h2>
+              <h2 className="font-semibold text-slate-900">Academic attendance alerts</h2>
               <p className="mt-1 text-sm text-slate-500">This master switch applies to every branch, year, subject and faculty member.</p>
             </div>
           </div>
@@ -156,13 +156,13 @@ const LectureParentNotifications = () => {
 
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs leading-5 text-slate-600">
               <div className="flex items-center gap-2 font-semibold text-slate-800"><ShieldCheck size={16} /> Delivery safeguards</div>
-              <p className="mt-1">Only the registered parent/guardian number is used. Re-saving the same lecture status does not send duplicates, and failed deliveries are retried at most three times.</p>
+              <p className="mt-1">Only the registered parent/guardian number is used. Re-saving the same lecture or examination status does not send duplicates, and failed deliveries are retried at most three times.</p>
             </div>
           </div>
 
           <div>
             <label htmlFor="lecture-parent-template" className="text-sm font-semibold text-slate-800">WhatsApp message template</label>
-            <p className="mt-1 text-xs text-slate-500">Use the fields below to personalize each lecture message.</p>
+            <p className="mt-1 text-xs text-slate-500">Use the fields below to personalize each attendance message. Examination notifications map subject, date, time, room and invigilator into the same fields.</p>
             <div className="mt-3 flex flex-wrap gap-2">
               {TEMPLATE_FIELDS.map((field) => <button type="button" key={field} onClick={() => insertField(field)} className="rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-medium text-violet-700">{field}</button>)}
             </div>

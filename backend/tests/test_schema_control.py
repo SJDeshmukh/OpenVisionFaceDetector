@@ -25,7 +25,7 @@ def test_alembic_history_has_one_head_and_no_broken_links():
     parents = {item["down_revision"] for item in revisions if item["down_revision"]}
 
     assert parents.issubset(ids)
-    assert ids - parents == {"d42f6a8c1e90"}
+    assert ids - parents == {"e73b1c9d4a20"}
 
 
 def test_schema_control_never_logs_database_credentials():

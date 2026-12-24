@@ -3075,7 +3075,7 @@ def _legacy_delete_vendor(vendor_id):
 
         tables = [
             # Child tables first (they reference faces/parent_users/lectures/schedules which reference vendors)
-            "lecture_whatsapp_deliveries", "lecture_attendance", "parent_security_events", "parent_face_registration_requests",
+            "lecture_whatsapp_deliveries", "exam_whatsapp_deliveries", "lecture_attendance", "parent_security_events", "parent_face_registration_requests",
             "parent_face_challenges", "face_reset_requests", "student_parents",
             "advance_revisions", "advances", "leave_requests", "person_embeddings",
             "report_delivery_jobs", "automated_report_deliveries", "automated_report_schedules",
@@ -3156,6 +3156,7 @@ def _legacy_delete_vendor(vendor_id):
             ("class_batch_items", f"DELETE FROM class_batch_items WHERE batch_id IN (SELECT id FROM class_batches WHERE vendor_id = {placeholder})", (vendor_id,)),
             ("registration_batch_items", f"DELETE FROM registration_batch_items WHERE batch_id IN (SELECT id FROM registration_batches WHERE vendor_id = {placeholder})", (vendor_id,)),
             ("lecture_whatsapp_deliveries", f"DELETE FROM lecture_whatsapp_deliveries WHERE vendor_id = {placeholder}", (vendor_id,)),
+            ("exam_whatsapp_deliveries", f"DELETE FROM exam_whatsapp_deliveries WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("lecture_attendance", f"DELETE FROM lecture_attendance WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("parent_security_events", f"DELETE FROM parent_security_events WHERE vendor_id = {placeholder}", (vendor_id,)),
             ("parent_face_registration_requests", f"DELETE FROM parent_face_registration_requests WHERE vendor_id = {placeholder}", (vendor_id,)),

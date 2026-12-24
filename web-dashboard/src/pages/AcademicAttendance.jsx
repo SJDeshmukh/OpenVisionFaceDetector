@@ -1,5 +1,5 @@
 import SearchableSelect from "../components/SearchableSelect";
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { BookOpen, CalendarDays, CheckCircle2, ClipboardCheck, FlaskConical, GraduationCap, Images, Loader2, Search, Users, X, XCircle } from 'lucide-react';
 import { API_URL } from '../config';
@@ -55,11 +55,48 @@ const AcademicAttendance = () => {
       .finally(() => setLoadingScopes(false));
   }, []);
 
-  useEffect(() => {
-    axios.get(`${API_URL}/academic/exam-sessions`)
-      .then(response => setExamSessions(response.data?.exam_sessions || []))
-      .catch(() => setExamSessions([]));
+  const loadExamSessions = useCallback(async () => {
+    try {
+      const response = await axios.get(`${API_URL}/academic/exam-sessions`);
+      setExamSessions(response.data?.exam_sessions || []);
+    } catch {
+      setExamSessions([]);
+    }
   }, []);
+
+  useEffect(() => { loadExamSessions(); }, [loadExamSessions]);
+
+  // Attendance may be marked from the Bulk Attendance page or another device.
+  // Refresh the selected examination when this view becomes active so the
+  // summary never keeps a stale pre-marking snapshot in browser history.
+  useEffect(() => {
+    if (attendanceMode !== 'exam' || !selectedExamId) return undefined;
+    let cancelled = false;
+    const refreshSelectedExam = async () => {
+      try {
+        const response = await axios.get(`${API_URL}/academic/exam-sessions/${selectedExamId}`);
+        const updated = response.data?.exam_session;
+        if (!cancelled && updated) {
+          setExamSessions(current => current.map(item => (
+            String(item.id) === String(updated.id) ? updated : item
+          )));
+        }
+      } catch (requestError) {
+        if (!cancelled) setError(requestError.response?.data?.error || 'Could not refresh examination attendance.');
+      }
+    };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') refreshSelectedExam();
+    };
+    refreshSelectedExam();
+    window.addEventListener('focus', refreshSelectedExam);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', refreshSelectedExam);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
+  }, [attendanceMode, selectedExamId]);
 
   const options = key => unique(classes.filter(item => {
     const order = ['session', 'branch', 'year', 'semester', 'division'];
