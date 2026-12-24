@@ -404,18 +404,23 @@ def list_practicals(conn, vendor_id, actor, actor_role="branch_admin"):
         f"""SELECT DISTINCT p.id, p.class_id, p.name, p.subject_name, p.session_type,
                   p.faculty_username, p.room, p.status, c.label AS class_label,
                   c.academic_session_id, c.program_id, c.year_of_study, c.semester,
-                  c.division, s.code AS session_code, ap.code AS program_code
+                  c.division, s.code AS session_code, ap.code AS program_code,
+                  s.start_date AS session_start_date
            FROM academic_practicals p
            JOIN classes c ON c.id = p.class_id AND c.vendor_id = p.vendor_id
            {scope_join}
            LEFT JOIN academic_sessions s ON s.id = c.academic_session_id AND s.vendor_id = c.vendor_id
            LEFT JOIN academic_programs ap ON ap.id = c.program_id AND ap.vendor_id = c.vendor_id
-           WHERE p.vendor_id = ? ORDER BY s.start_date DESC, ap.code, c.year_of_study, p.name""",
+           WHERE p.vendor_id = ?
+           ORDER BY session_start_date DESC, ap.code, c.year_of_study, p.name""",
         (actor, vendor_id),
     )
-    columns = ["id", "class_id", "name", "subject_name", "session_type", "faculty_username", "room", "status", "class_label", "academic_session_id", "program_id", "year_of_study", "semester", "division", "session_code", "program_code"]
+    columns = ["id", "class_id", "name", "subject_name", "session_type", "faculty_username", "room", "status", "class_label", "academic_session_id", "program_id", "year_of_study", "semester", "division", "session_code", "program_code", "session_start_date"]
     practicals = [_dict(row, columns) for row in (cursor.fetchall() or [])]
     for practical in practicals:
+        # Used only to produce deterministic cross-session ordering. Keep the
+        # public response compatible with clients that consume practical data.
+        practical.pop("session_start_date", None)
         cursor.execute(
             """SELECT id, name, sort_order FROM academic_practical_groups
                WHERE vendor_id = ? AND practical_id = ? ORDER BY sort_order, name""",

@@ -100,6 +100,7 @@ def test_equal_split_balances_all_class_students(practical_db):
     practical = list_practicals(practical_db, 8, "branch@example.edu")[0]
 
     assert practical["id"] == practical_id
+    assert "session_start_date" not in practical
     assert [group["student_count"] for group in practical["groups"]] == [3, 2]
     assert practical["student_count"] == 5
 
