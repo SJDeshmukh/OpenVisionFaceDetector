@@ -810,6 +810,7 @@ def academic_schedule_list():
             conn, g.vendor_id, g.username, g.user_role,
             request.args.get("date") or date.today().isoformat(),
             request.args.get("class_id"),
+            assigned_to_me=request.args.get("assigned_to_me") == "1",
         )
         return jsonify({"success": True, "date": request.args.get("date") or date.today().isoformat(), "items": items})
     except Exception as exc:

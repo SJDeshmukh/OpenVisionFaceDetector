@@ -26,6 +26,7 @@ from services.batch_recognition import (
     EMBEDDING_MODEL_VERSION,
     classify_face_decision,
     enforce_unique_predictions,
+    resolved_face_label,
 )
 from services.bulk_face_engine import (
     DEFAULT_CONF_THRESHOLD,
@@ -888,10 +889,9 @@ def _detect_faces_from_bytes(image_bytes: bytes, params: dict, vendor_id):
                 ((bx2, by2), (bx2 - corner, by2)), ((bx2, by2), (bx2, by2 - corner)),
             ):
                 cv2.line(draw, start, end, box_color, line_width, cv2.LINE_AA)
-            top_match = suggestions[0] if suggestions else None
-            top_sim = float(top_match.get('similarity') or 0) if top_match else 0.0
-            if top_match and (decision == 'matched' or top_sim >= 0.60):
-                safe_name = str(top_match.get("name") or "Recognized").encode("ascii", "ignore").decode("ascii")[:24] or "Recognized"
+            resolved_name, top_sim = resolved_face_label(prepared)
+            if resolved_name:
+                safe_name = resolved_name.encode("ascii", "ignore").decode("ascii")[:24] or "Recognized"
                 label = f"{safe_name}  {top_sim * 100:.0f}%"
             else:
                 label = "Unknown"

@@ -140,6 +140,27 @@ def classify_face_decision(
     return "matched"
 
 
+def resolved_face_label(face: dict, *, include_recognition: bool = True) -> tuple[str, float | None]:
+    """Return the final assignment or a unique above-threshold model identity."""
+    assigned_name = str(face.get("assigned_name") or "").strip()
+    if assigned_name:
+        return assigned_name, None
+    if not include_recognition or face.get("recognition_decision") != "matched":
+        return "", None
+    suggestions = face.get("suggestions") or []
+    if not suggestions:
+        return "", None
+    top = suggestions[0]
+    try:
+        similarity = float(top.get("similarity") or 0.0)
+    except (TypeError, ValueError):
+        return "", None
+    name = str(top.get("name") or "").strip()
+    if not name or similarity < AUTO_MAP_MIN_SIMILARITY_01:
+        return "", None
+    return name, similarity
+
+
 def enforce_unique_predictions(
     faces: list[dict],
     min_similarity: float = AUTO_MAP_MIN_SIMILARITY_01,

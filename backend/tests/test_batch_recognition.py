@@ -8,6 +8,7 @@ from services.batch_recognition import (
     classify_face_decision,
     complete_linkage_clusters,
     enforce_unique_predictions,
+    resolved_face_label,
 )
 
 
@@ -132,6 +133,31 @@ def test_unique_resolution_does_not_promote_candidate_below_auto_map_floor():
 
     assert all(face["recognition_decision"] == "unknown" for face in faces)
     assert all("duplicate_identity_conflict" not in face for face in faces)
+
+
+def test_overlay_uses_only_unique_auto_mapped_identity():
+    matched = {
+        "recognition_decision": "matched",
+        "suggestions": [{"person_id": 7, "name": "Jayant", "similarity": .86}],
+    }
+    duplicate = {
+        "recognition_decision": "review_required",
+        "suggestions": [{"person_id": 7, "name": "Jayant", "similarity": .82}],
+    }
+
+    assert resolved_face_label(matched) == ("Jayant", .86)
+    assert resolved_face_label(duplicate) == ("", None)
+
+
+def test_overlay_prefers_saved_assignment_and_hides_recognition_for_final_evidence():
+    face = {
+        "assigned_name": "Pratibha",
+        "recognition_decision": "matched",
+        "suggestions": [{"person_id": 7, "name": "Jayant", "similarity": .86}],
+    }
+
+    assert resolved_face_label(face) == ("Pratibha", None)
+    assert resolved_face_label({**face, "assigned_name": ""}, include_recognition=False) == ("", None)
 
 
 def test_legacy_assignment_defaults_to_non_learning_auto_source():

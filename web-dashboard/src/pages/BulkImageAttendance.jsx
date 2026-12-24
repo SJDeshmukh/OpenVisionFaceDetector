@@ -10,6 +10,53 @@ import { Upload, Check, Users, Camera, Loader2, Wand2, Cpu, BookOpen, Plus, Tras
 import modelManager from '../lib/model-manager';
 import { confirmDialog } from '../lib/dialogService';
 
+const localDateKey = (date = new Date()) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const timeToMinutes = (value) => {
+  const match = String(value || '').match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  return (hours * 60) + minutes;
+};
+
+// Prefer the period happening now. Before the first period, choose the next
+// upcoming one; completed periods remain available for explicit selection.
+const currentOrUpcomingPeriod = (items, now = new Date()) => {
+  const currentMinutes = (now.getHours() * 60) + now.getMinutes();
+  const timed = items
+    .map(item => ({
+      item,
+      start: timeToMinutes(item.start_time),
+      end: timeToMinutes(item.end_time),
+    }))
+    .filter(entry => entry.start !== null)
+    .sort((left, right) => left.start - right.start);
+  return timed.find(entry => (
+    entry.start <= currentMinutes
+      && (entry.end === null || currentMinutes <= entry.end)
+  ))?.item || timed.find(entry => entry.start > currentMinutes)?.item || null;
+};
+
+const faceOverlayRevision = (faces = []) => {
+  let hash = 2166136261;
+  faces.forEach(face => {
+    const top = Array.isArray(face.suggestions) ? face.suggestions[0] : null;
+    const token = `${face.index}:${face.assigned_person_id || ''}:${face.recognition_decision || ''}:${top?.person_id || ''}:${Math.round(Number(top?.similarity || 0) * 1000)}`;
+    for (let index = 0; index < token.length; index += 1) {
+      hash ^= token.charCodeAt(index);
+      hash = Math.imul(hash, 16777619);
+    }
+  });
+  return (hash >>> 0).toString(36);
+};
+
 const BulkImageAttendance = () => {
   const { user } = useAuth();
   const attendanceRole = String(user?.role || '').trim().toLowerCase();
@@ -27,12 +74,13 @@ const BulkImageAttendance = () => {
   const assignmentSourcesRef = useRef({});
   assignmentSourcesRef.current = assignmentSources;
   const [loading, setLoading] = useState(false);
+  const [isConfirmingSave, setIsConfirmingSave] = useState(false);
   const [isSavingAssignments, setIsSavingAssignments] = useState(false);
+  const [isConfirmingMark, setIsConfirmingMark] = useState(false);
   const [isEndingSession, setIsEndingSession] = useState(false);
   const batchEpochRef = useRef(0);
   const [marking, setMarking] = useState({});
   const [isMarkingAll, setIsMarkingAll] = useState(false);
-  const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [classes, setClasses] = useState([]);
   const [selectedClass, setSelectedClass] = useState(() => {
     try {
@@ -46,6 +94,7 @@ const BulkImageAttendance = () => {
   const [sessionError, setSessionError] = useState('');
   const [todaySchedule, setTodaySchedule] = useState([]);
   const [selectedScheduleKey, setSelectedScheduleKey] = useState('');
+  const timedClassAutoSelectedRef = useRef(false);
 
   // ── Lecture mode state ────────────────────────────────────────────────────
   const [lectures, setLectures] = useState([]);
@@ -106,8 +155,13 @@ const BulkImageAttendance = () => {
       item => String(item.subject || '').trim().toLowerCase() === String(selectedSubject).trim().toLowerCase(),
     ));
   const attendanceSchedule = useMemo(
-    () => todaySchedule.filter(item => item.attendance_mode !== 'DISABLED' && item.subject_name),
-    [todaySchedule],
+    () => todaySchedule.filter(item => {
+      if (item.attendance_mode === 'DISABLED' || !item.subject_name) return false;
+      const category = String(item.category || '').trim().toUpperCase();
+      const isPractical = ['PRACTICAL', 'LAB'].includes(category) || item.practical_id;
+      return attendanceMode === 'practical' ? isPractical : !isPractical;
+    }),
+    [attendanceMode, todaySchedule],
   );
   const blockedSchedule = useMemo(
     () => todaySchedule.find(item => item.attendance_mode === 'DISABLED' && item.period_number == null),
@@ -240,6 +294,17 @@ const BulkImageAttendance = () => {
   }, [user?.id, requestedExamId]);
 
   useEffect(() => {
+    if (attendanceMode !== 'exam' || selectedExamId || requestedExamId) return;
+    const today = localDateKey();
+    const eligibleToday = examSessions.filter(item => (
+      ['READY', 'ACTIVE'].includes(String(item.status || '').toUpperCase())
+        && String(item.exam_date || '').slice(0, 10) === today
+    ));
+    const automaticExam = currentOrUpcomingPeriod(eligibleToday);
+    if (automaticExam) setSelectedExamId(String(automaticExam.id));
+  }, [attendanceMode, examSessions, requestedExamId, selectedExamId]);
+
+  useEffect(() => {
     if (attendanceMode !== 'exam' || !selectedExamId) return;
     axios.get(`${API_URL}/academic/exam-sessions/${selectedExamId}`)
       .then(response => {
@@ -298,14 +363,35 @@ const BulkImageAttendance = () => {
         const r = await axios.get(`${API_URL}/classes`);
         const rows = r.data?.classes || [];
         setClasses(rows);
-        if (user?.role === 'faculty' && rows.length === 1) {
+        let automaticClass = null;
+        if (canActAsFaculty && !timedClassAutoSelectedRef.current) {
+          timedClassAutoSelectedRef.current = true;
+          try {
+            const scheduleResponse = await axios.get(`${API_URL}/academic/schedule`, {
+              params: { date: localDateKey(), assigned_to_me: '1' },
+            });
+            const eligible = (scheduleResponse.data?.items || []).filter(item => (
+              item.attendance_mode !== 'DISABLED' && item.subject_name
+            ));
+            const automaticPeriod = currentOrUpcomingPeriod(eligible);
+            automaticClass = rows.find(item => String(item.id) === String(automaticPeriod?.class_id));
+          } catch (_) {
+            // The normal class selector remains available if no timed assignment exists.
+          }
+        }
+        if (automaticClass || (canActAsFaculty && rows.length === 1)) {
+          const row = automaticClass || rows[0];
           const onlyClass = {
-            id: rows[0].id,
-            class_year: rows[0].class_year || '',
-            division: rows[0].division || '',
-            branch: rows[0].branch || '',
+            id: row.id,
+            class_year: row.class_year || '',
+            division: row.division || '',
+            branch: row.branch || '',
           };
           setSelectedClass(current => {
+            if (automaticClass) {
+              localStorage.setItem('lastClassFilter', JSON.stringify(onlyClass));
+              return onlyClass;
+            }
             const alreadySelected = rows.some(item =>
               (current.id && String(item.id) === String(current.id))
               || (!current.id
@@ -321,7 +407,7 @@ const BulkImageAttendance = () => {
       } catch (_) { }
     })();
     // Load threshold for selected class if any
-  }, [attendanceMode, user, selectedClass.id, selectedClass.class_year, selectedClass.division, selectedClass.branch, selectedClassRecord?.id]);
+  }, [attendanceMode, user, canActAsFaculty, selectedClass.id, selectedClass.class_year, selectedClass.division, selectedClass.branch, selectedClassRecord?.id]);
 
   useEffect(() => {
     if (!selectedClassRecord?.id || String(selectedClass.id || '') === String(selectedClassRecord.id)) return;
@@ -345,7 +431,7 @@ const BulkImageAttendance = () => {
   };
 
   useEffect(() => {
-    if (attendanceMode === 'lecture') fetchLectures();
+    if (attendanceMode !== 'exam') fetchLectures();
   }, [attendanceMode, user?.id]);
 
   useEffect(() => {
@@ -359,15 +445,21 @@ const BulkImageAttendance = () => {
       setSelectedScheduleKey('');
       return;
     }
-    const scheduleDate = new Date().toLocaleDateString('en-CA');
+    const scheduleDate = localDateKey();
     axios.get(`${API_URL}/academic/schedule`, { params: { date: scheduleDate, class_id: selectedClassRecord.id } })
       .then(response => {
         const items = response.data?.items || [];
         setTodaySchedule(items);
-        const allowed = items.filter(item => item.attendance_mode !== 'DISABLED' && item.subject_name);
-        if (allowed.length === 1) {
-          setSelectedScheduleKey(`${allowed[0].source}:${allowed[0].id}`);
-          setSelectedSubject(allowed[0].subject_name || '');
+        const allowed = items.filter(item => {
+          if (item.attendance_mode === 'DISABLED' || !item.subject_name) return false;
+          const category = String(item.category || '').trim().toUpperCase();
+          const isPractical = ['PRACTICAL', 'LAB'].includes(category) || item.practical_id;
+          return attendanceMode === 'practical' ? isPractical : !isPractical;
+        });
+        const automaticPeriod = currentOrUpcomingPeriod(allowed);
+        if (automaticPeriod) {
+          setSelectedScheduleKey(`${automaticPeriod.source}:${automaticPeriod.id}`);
+          setSelectedSubject(automaticPeriod.subject_name || '');
         } else {
           setSelectedScheduleKey('');
           setSelectedSubject(allowed.length === 0 && assignedSubjects.length === 1
@@ -519,10 +611,12 @@ const BulkImageAttendance = () => {
         const status = await axios.get(`${API_URL}/class-batch/status?batch_id=${batchId}`);
         const batchClassId = status.data?.batch?.class_id;
         const batchExamId = status.data?.batch?.exam_session_id;
+        const batchLectureId = status.data?.batch?.lecture_id;
         const isSubmitted = String(status.data?.batch?.status || '').toLowerCase() === 'submitted';
         const matchesScope = attendanceMode === 'exam'
           ? String(batchExamId || '') === String(selectedExamId || '')
-          : (!selectedClassRecord?.id || String(batchClassId || '') === String(selectedClassRecord.id));
+          : ((!selectedClassRecord?.id || String(batchClassId || '') === String(selectedClassRecord.id))
+            && String(batchLectureId || '') === String(selectedLectureId || ''));
         if (matchesScope && !isSubmitted) {
           return batchId; // batch is valid for the selected exact class
         }
@@ -538,6 +632,7 @@ const BulkImageAttendance = () => {
       } : {
         ...selectedClass,
         class_id: selectedClassRecord?.id,
+        lecture_id: Number(selectedLectureId),
       }),
     });
     const id = res.data?.batch_id;
@@ -881,7 +976,21 @@ const BulkImageAttendance = () => {
   };
 
   const saveMappings = async () => {
-    if (isSavingAssignments) return;
+    if (isConfirmingSave || isSavingAssignments) return;
+    const assignedCount = new Set(
+      faces.map(face => assign[face.globalIndex]).filter(Boolean).map(String),
+    ).size;
+    setIsConfirmingSave(true);
+    let confirmed = false;
+    try {
+      confirmed = await confirmDialog(
+        `Save the reviewed assignments for ${assignedCount} student${assignedCount === 1 ? '' : 's'}? Manually confirmed labels may update their face templates.`,
+        { title: 'Save face assignments?', confirmLabel: 'Save assignments', cancelLabel: 'Cancel' },
+      );
+    } finally {
+      setIsConfirmingSave(false);
+    }
+    if (!confirmed) return;
     setIsSavingAssignments(true);
     try {
       await commitBatchAssignments({ silent: false });
@@ -944,7 +1053,7 @@ const BulkImageAttendance = () => {
       // Refreshing lectures also re-runs the implicit lecture association. This
       // repairs an already-missing lecture ID immediately, without requiring a
       // browser refresh, while retaining the selected academic filters.
-      if (attendanceMode === 'lecture' && !selectedLectureId) await fetchLectures();
+      if (attendanceMode !== 'exam' && !selectedLectureId) await fetchLectures();
     } finally {
       setIsEndingSession(false);
     }
@@ -1010,7 +1119,7 @@ const BulkImageAttendance = () => {
   };
 
   const markAll = async () => {
-    if (isMarkingAll) return;
+    if (isConfirmingMark || isMarkingAll) return;
     if (!canMarkAttendance) {
       alert('Only the assigned faculty member can mark attendance.');
       return;
@@ -1031,21 +1140,28 @@ const BulkImageAttendance = () => {
       return;
     }
 
-    setShowConfirmModal(true);
+    setIsConfirmingMark(true);
+    let confirmed = false;
+    try {
+      confirmed = await confirmDialog(
+        `Mark ${distinctPeople.size} recognized student${distinctPeople.size === 1 ? '' : 's'} present for "${selectedSubject}"? The reviewed assignments will be saved first.`,
+        { title: 'Mark attendance?', confirmLabel: 'Mark attendance', cancelLabel: 'Cancel' },
+      );
+    } finally {
+      setIsConfirmingMark(false);
+    }
+    if (confirmed) await confirmMarking();
   };
 
   const confirmMarking = async () => {
     if (!canMarkAttendance) {
-      setShowConfirmModal(false);
       alert('Only the assigned faculty member can mark attendance.');
       return;
     }
     if (!attendanceTargetReady) {
-      setShowConfirmModal(false);
       alert('Select an assigned lecture or examination room before marking attendance.');
       return;
     }
-    setShowConfirmModal(false);
     setIsMarkingAll(true);
     try {
       const distinctPeople = new Set();
@@ -1108,6 +1224,8 @@ const BulkImageAttendance = () => {
         }
         await finalizeClassroomEvidence();
       }
+    } catch (error) {
+      alert(error.response?.data?.error || error.message || 'Attendance could not be marked.');
     } finally {
       setIsMarkingAll(false);
     }
@@ -1180,9 +1298,10 @@ const BulkImageAttendance = () => {
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
-        <div className="mb-4 grid w-full grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-1 sm:inline-grid sm:w-auto">
-          <button type="button" onClick={() => { setAttendanceMode('lecture'); setSelectedExamId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'lecture' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Lecture / Practical</button>
-          <button type="button" onClick={() => { setAttendanceMode('exam'); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'exam' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Examination Room</button>
+        <div className="mb-4 grid w-full grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-1 sm:inline-grid sm:w-auto">
+          <button type="button" onClick={() => { setAttendanceMode('lecture'); setSelectedExamId(''); setSelectedScheduleKey(''); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'lecture' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Class / Lecture</button>
+          <button type="button" onClick={() => { setAttendanceMode('practical'); setSelectedExamId(''); setSelectedScheduleKey(''); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'practical' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Practical / Lab</button>
+          <button type="button" onClick={() => { setAttendanceMode('exam'); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'exam' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Examination</button>
         </div>
         <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {attendanceMode === 'exam' ? <>
@@ -1226,7 +1345,7 @@ const BulkImageAttendance = () => {
             ))}
           </SearchableSelect>
 
-          {todaySchedule.length > 0 && (
+          {attendanceSchedule.length > 0 && (
             <SearchableSelect
               className={`w-full min-w-0 rounded-lg border p-2 ${blockedSchedule ? 'bg-amber-50 text-amber-800' : 'bg-white'}`}
               value={selectedScheduleKey}
@@ -1263,10 +1382,10 @@ const BulkImageAttendance = () => {
               <SearchableSelect
                 value={selectedSubject}
                 onChange={e => { setSelectedSubject(e.target.value); setSessionError(''); }}
-                disabled={todaySchedule.length > 0}
+              disabled={attendanceSchedule.length > 0}
                 className="w-full min-w-0 rounded-lg border border-slate-200 bg-white p-2"
               >
-                <option value="">{todaySchedule.length > 0 ? 'Select scheduled period first' : 'Select Subject'}</option>
+                <option value="">{attendanceSchedule.length > 0 ? 'Select scheduled period first' : `Select ${attendanceMode === 'practical' ? 'Practical Subject' : 'Subject'}`}</option>
                 {filteredMapped.map(s => <option key={s.subject} value={s.subject}>{s.subject}</option>)}
               </SearchableSelect>
             );
@@ -1287,7 +1406,7 @@ const BulkImageAttendance = () => {
             <span className="min-w-0 break-words rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700 lg:col-span-2 xl:col-span-3 2xl:col-span-4">
               {presentCount} / {lectureRoster.length || availablePeople.length} present (Roster Synced)
             </span>
-          ) : attendanceMode === 'lecture' && selectedSubject && !sessionError ? (
+          ) : attendanceMode !== 'exam' && selectedSubject && !sessionError ? (
             <span className="inline-flex min-w-0 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 lg:col-span-2 xl:col-span-3 2xl:col-span-4">
               <Loader2 size={14} className="animate-spin" /> Preparing attendance session…
             </span>
@@ -1348,12 +1467,12 @@ const BulkImageAttendance = () => {
           </button>
           <button
             onClick={saveMappings}
-            disabled={faces.length === 0 || isProcessing || isSavingAssignments || isMarkingAll || isEndingSession}
-            aria-busy={isSavingAssignments}
+            disabled={faces.length === 0 || isProcessing || isConfirmingSave || isSavingAssignments || isConfirmingMark || isMarkingAll || isEndingSession}
+            aria-busy={isConfirmingSave || isSavingAssignments}
             className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-xs text-white hover:bg-emerald-700 disabled:opacity-50 sm:w-auto sm:px-4 sm:text-sm"
           >
-            {isSavingAssignments ? (
-              <><Loader2 size={18} className="animate-spin" /><span>Saving embeddings…</span></>
+            {isConfirmingSave || isSavingAssignments ? (
+              <><Loader2 size={18} className="animate-spin" /><span>{isConfirmingSave ? 'Awaiting confirmation…' : 'Saving embeddings…'}</span></>
             ) : (
               <span>Save Assignments</span>
             )}
@@ -1362,11 +1481,11 @@ const BulkImageAttendance = () => {
           {canMarkAttendance ? (
             <button
               onClick={markAll}
-              disabled={!attendanceTargetReady || faces.length === 0 || isProcessing || isMarkingAll || isSavingAssignments || isEndingSession}
+              disabled={!attendanceTargetReady || faces.length === 0 || isProcessing || isConfirmingMark || isMarkingAll || isConfirmingSave || isSavingAssignments || isEndingSession}
               className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs text-white hover:bg-indigo-700 disabled:opacity-50 sm:w-auto sm:px-4 sm:text-sm"
             >
-              {isMarkingAll ? (
-                <><Loader2 size={18} className="animate-spin" /><span>Marking...</span></>
+              {isConfirmingMark || isMarkingAll ? (
+                <><Loader2 size={18} className="animate-spin" /><span>{isConfirmingMark ? 'Awaiting confirmation…' : 'Marking...'}</span></>
               ) : (
                 <span>Mark Attendance</span>
               )}
@@ -1462,7 +1581,7 @@ const BulkImageAttendance = () => {
                 </div>
                 <div className="relative flex h-52 flex-shrink-0 items-center justify-center overflow-hidden bg-slate-100 min-[420px]:h-64 sm:h-80">
                   <img
-                      src={`${API_URL}/class-batch/item-image/${item.id}?type=${(frameViews[item.id] || (item.status === 'done' ? 'annotated' : 'original')) === 'annotated' ? 'annotated' : 'raw'}`}
+                      src={`${API_URL}/class-batch/item-image/${item.id}?type=${(frameViews[item.id] || (item.status === 'done' ? 'annotated' : 'original')) === 'annotated' ? 'annotated' : 'raw'}&v=${faceOverlayRevision(item.mappedFaces)}`}
                       alt={`Attendance upload ${item.seq || ''} — ${(frameViews[item.id] || (item.status === 'done' ? 'annotated' : 'original')) === 'annotated' ? 'detection results' : 'original image'}`}
                       className={`w-full h-full object-contain p-2 ${item.status !== 'done' ? 'opacity-70 blur-[1px]' : ''}`}
                       onError={(e) => {
@@ -1692,8 +1811,8 @@ const BulkImageAttendance = () => {
                                   {" "}
                                   {(f.suggestions[0].similarity * 100).toFixed(1)}%
                                   {f.suggestions[0].similarity < AUTO_MAP_MIN_SIMILARITY && (
-                                    <span className="ml-1 rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[9px] font-medium text-slate-700" title="Candidates below 58% are suggestions only and are not automatically assigned.">
-                                      Below 58% · review only
+                                    <span className="ml-1 rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[9px] font-medium text-slate-700" title="Candidates below 60% are suggestions only and are not automatically assigned.">
+                                      Below 60% · review only
                                     </span>
                                   )}
                                   {typeof f.suggestions[0].score_margin === 'number' && (
@@ -1801,45 +1920,6 @@ const BulkImageAttendance = () => {
             >
               <Camera size={28} className="text-black" />
             </button>
-          </div>
-        </div>
-      )}
-      {/* Confirmation Modal */}
-      {canMarkAttendance && showConfirmModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-sm animate-in fade-in duration-200 sm:p-4">
-          <div className="max-h-[calc(100dvh-1.5rem)] w-full max-w-md transform overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl animate-in zoom-in-95 duration-200 sm:max-h-[calc(100dvh-2rem)]">
-            <div className="p-4 sm:p-6">
-              <div className="h-12 w-12 rounded-full bg-indigo-50 flex items-center justify-center text-indigo-600 mb-4">
-                <Users size={24} />
-              </div>
-              <h3 className="text-xl font-bold text-slate-900 mb-2">Confirm Attendance</h3>
-              <p className="mb-6 break-words text-slate-500">
-                Are the students correctly labeled? You are about to mark attendance for
-                <span className="font-bold text-indigo-600 mx-1">
-                  {Array.from(new Set(faces.filter(f => assign[f.globalIndex]).map(f => assign[f.globalIndex]))).length}
-                </span>
-                recognized students for the lecture
-                <span className="font-bold text-slate-700 ml-1">"{selectedSubject}"</span>.
-              </p>
-
-              <div className="flex flex-col sm:flex-row gap-3">
-                <button
-                  onClick={confirmMarking}
-                  className="flex-1 px-4 py-3 bg-indigo-600 text-white rounded-xl font-semibold hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-200"
-                >
-                  Yes, Mark Attendance
-                </button>
-                <button
-                  onClick={() => setShowConfirmModal(false)}
-                  className="flex-1 px-4 py-3 bg-slate-100 text-slate-700 rounded-xl font-semibold hover:bg-slate-200 transition-colors"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-            <div className="bg-slate-50 px-6 py-4 border-t border-slate-100 italic text-xs text-slate-400 text-center">
-              This action will sync the roster to the core attendance logs in real-time.
-            </div>
           </div>
         </div>
       )}

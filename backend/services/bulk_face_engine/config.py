@@ -20,7 +20,7 @@ DEFAULT_SIMILARITY_THRESHOLD = 0.35  # Raw cosine similarity [-1, 1]
 DEFAULT_SIMILARITY_THRESHOLD_01 = (DEFAULT_SIMILARITY_THRESHOLD + 1.0) / 2.0  # 0.675 in [0, 1]
 # Product safety floor for automatic attendance assignment. Candidates below
 # this score remain visible for review but must never be auto-selected.
-AUTO_MAP_MIN_SIMILARITY_01 = 0.58
+AUTO_MAP_MIN_SIMILARITY_01 = 0.60
 DEFAULT_AMBIGUITY_MARGIN = 0.05  # Raw cosine margin
 
 EMBEDDING_DIM = 512

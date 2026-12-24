@@ -842,7 +842,7 @@ def create_lecture():
         if schedule_source == "CALENDAR":
             c.execute(
                 """SELECT e.id, e.class_id, e.event_date, e.subject_name, e.faculty_username,
-                          e.start_time, t.attendance_mode
+                          e.start_time, t.attendance_mode, t.category
                    FROM academic_calendar_events e
                    JOIN academic_event_types t ON t.id = e.event_type_id AND t.vendor_id = e.vendor_id
                    WHERE e.id = ? AND e.vendor_id = ?""",
@@ -861,7 +861,8 @@ def create_lecture():
             calendar_event_id = schedule_id
         else:
             c.execute(
-                """SELECT id, class_id, subject_name, faculty_username, start_time, weekday
+                """SELECT id, class_id, subject_name, faculty_username, start_time, weekday,
+                          practical_id
                    FROM academic_timetable_entries WHERE id = ? AND vendor_id = ?""",
                 (schedule_id, vendor_id),
             )
@@ -984,6 +985,27 @@ def get_lecture(lecture_id):
             "custom_data": mr[5]
         }
 
+    c.execute(
+        """SELECT tt.practical_id
+           FROM lectures l
+           LEFT JOIN academic_timetable_entries tt
+             ON tt.id = l.timetable_entry_id AND tt.vendor_id = l.vendor_id
+           WHERE l.id = ? AND l.vendor_id = ?""",
+        (lecture_id, vendor_id),
+    )
+    practical_row = c.fetchone()
+    practical_id = int(practical_row[0]) if practical_row and practical_row[0] is not None else None
+    practical_member_ids = None
+    if practical_id is not None:
+        c.execute(
+            """SELECT DISTINCT person_id FROM academic_practical_group_members
+               WHERE vendor_id = ? AND practical_id = ?""",
+            (vendor_id, practical_id),
+        )
+        configured_members = {int(row[0]) for row in (c.fetchall() or [])}
+        if configured_members:
+            practical_member_ids = configured_members
+
     # 2. Fetch all students who *should* be in this class
     is_pg = getattr(conn, "_is_pg", False)
     ph = "%s" if is_pg else "?"
@@ -1008,6 +1030,8 @@ def get_lecture(lecture_id):
 
         if person_type_for(f_cd, f_role, vertical) != "student":
             continue
+        if practical_member_ids is not None and int(fid) not in practical_member_ids:
+            continue
         if not class_scope_matches(
             f_cd, class_year=l_year, division=l_div, branch=l_branch,
         ):
@@ -1031,6 +1055,8 @@ def get_lecture(lecture_id):
     conn.close()
 
     result = dict(lec)
+    result['attendance_type'] = 'PRACTICAL' if practical_id is not None else 'CLASS'
+    result['practical_id'] = practical_id
     result['attendance']    = sorted(roster, key=lambda x: (x['status'] != 'present', x['name'] or ''))
     result['present_count'] = sum(1 for r in roster if r['status'] == 'present')
     result['absent_count']  = sum(1 for r in roster if r['status'] == 'absent')
@@ -1472,6 +1498,27 @@ def academic_attendance_scopes():
     try:
         ensure_academic_access_tables(conn)
         classes = _academic_attendance_classes(conn, g.vendor_id, g.username, role)
+        cursor = conn.cursor()
+        for academic_class in classes:
+            practical_params = [g.vendor_id, int(academic_class["id"])]
+            practical_filter = ""
+            if role == "faculty":
+                practical_filter = " AND LOWER(faculty_username) = LOWER(?)"
+                practical_params.append(g.username)
+            cursor.execute(
+                """SELECT id, name, subject_name, session_type, faculty_username, room
+                   FROM academic_practicals
+                   WHERE vendor_id = ? AND class_id = ? AND status = 'ACTIVE'"""
+                + practical_filter + " ORDER BY name, id",
+                tuple(practical_params),
+            )
+            academic_class["practicals"] = [
+                {
+                    "id": row[0], "name": row[1], "subject_name": row[2],
+                    "session_type": row[3], "faculty_username": row[4], "room": row[5],
+                }
+                for row in (cursor.fetchall() or [])
+            ]
         return jsonify({"classes": classes, "role": role})
     finally:
         conn.close()
@@ -1576,7 +1623,7 @@ def export_academic_attendance_report():
 @require_feature("bulk_image_attendance", "classes", "lecture_wise_reports")
 @require_auth()
 def academic_attendance_records():
-    """Role-scoped lecture attendance for one configured academic class and day."""
+    """Role-scoped class or practical attendance for one configured class/day."""
     role = str(g.user_role or "").lower()
     if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "year_admin", "faculty"}:
         return jsonify({"error": "Academic attendance access is not available for this role"}), 403
@@ -1593,6 +1640,9 @@ def academic_attendance_records():
     if len(subject) > 120:
         return jsonify({"error": "Subject is too long"}), 400
     lecture_id_value = str(request.args.get("lecture_id") or "").strip()
+    attendance_type = str(request.args.get("attendance_type") or "CLASS").strip().upper()
+    if attendance_type not in {"CLASS", "PRACTICAL"}:
+        return jsonify({"error": "Attendance type must be class or practical"}), 400
 
     conn = _row(get_db_connection())
     try:
@@ -1611,17 +1661,24 @@ def academic_attendance_records():
         if not class_row:
             return jsonify({"error": "Class not found"}), 404
         class_data = dict(class_row)
-        if role == "faculty" and subject and not faculty_can_use_class_subject(
-            c, g.vendor_id, g.username, class_data["class_year"],
-            class_data["division"], class_data["branch"], subject,
-        ):
-            return jsonify({"error": "This subject is not assigned to you for the selected class"}), 403
-
         lecture_sql = """SELECT l.id, l.subject, l.lecture_date, l.start_time, l.teacher,
                                 COUNT(la.id) AS marked_count,
-                                SUM(CASE WHEN LOWER(la.status) = 'present' THEN 1 ELSE 0 END) AS present_count
+                                SUM(CASE WHEN LOWER(la.status) = 'present' THEN 1 ELSE 0 END) AS present_count,
+                                COALESCE(tt.practical_id, 0) AS practical_id,
+                                CASE WHEN tt.practical_id IS NOT NULL
+                                          OR UPPER(COALESCE(et.category, '')) IN ('PRACTICAL', 'LAB')
+                                     THEN 'PRACTICAL' ELSE 'CLASS' END AS attendance_type,
+                                COALESCE(ap.name, ce.title, l.subject) AS attendance_title
                          FROM lectures l
                          LEFT JOIN lecture_attendance la ON la.lecture_id = l.id AND la.vendor_id = l.vendor_id
+                         LEFT JOIN academic_timetable_entries tt
+                           ON tt.id = l.timetable_entry_id AND tt.vendor_id = l.vendor_id
+                         LEFT JOIN academic_practicals ap
+                           ON ap.id = tt.practical_id AND ap.vendor_id = l.vendor_id
+                         LEFT JOIN academic_calendar_events ce
+                           ON ce.id = l.academic_calendar_event_id AND ce.vendor_id = l.vendor_id
+                         LEFT JOIN academic_event_types et
+                           ON et.id = ce.event_type_id AND et.vendor_id = l.vendor_id
                          WHERE l.vendor_id = ? AND l.lecture_date = ?
                            AND (l.class_id = ? OR (l.class_id IS NULL
                              AND LOWER(TRIM(COALESCE(l.class_year, ''))) = LOWER(TRIM(?))
@@ -1631,13 +1688,22 @@ def academic_attendance_records():
         if subject:
             lecture_sql += " AND LOWER(TRIM(l.subject)) = LOWER(TRIM(?))"
             params.append(subject)
-        lecture_sql += " GROUP BY l.id, l.subject, l.lecture_date, l.start_time, l.teacher ORDER BY l.start_time DESC, l.id DESC"
+        if attendance_type == "PRACTICAL":
+            lecture_sql += " AND (tt.practical_id IS NOT NULL OR UPPER(COALESCE(et.category, '')) IN ('PRACTICAL', 'LAB'))"
+        else:
+            lecture_sql += " AND tt.practical_id IS NULL AND UPPER(COALESCE(et.category, '')) NOT IN ('PRACTICAL', 'LAB')"
+        lecture_sql += """ GROUP BY l.id, l.subject, l.lecture_date, l.start_time, l.teacher,
+                            tt.practical_id, et.category, ap.name, ce.title
+                            ORDER BY l.start_time DESC, l.id DESC"""
         c.execute(lecture_sql, tuple(params))
         lectures = [dict(row) for row in (c.fetchall() or [])]
         if role == "faculty":
             lectures = [
                 lecture for lecture in lectures
-                if faculty_can_use_class_subject(
+                if (
+                    str(lecture.get("teacher") or "").strip().casefold()
+                    == str(g.username or "").strip().casefold()
+                ) or faculty_can_use_class_subject(
                     c, g.vendor_id, g.username, class_data["class_year"],
                     class_data["division"], class_data["branch"], lecture.get("subject") or "",
                 )
@@ -1652,6 +1718,16 @@ def academic_attendance_records():
             selected_lecture = lectures[0]
 
         roster_ids = _faculty_student_ids(c, g.vendor_id, [class_data])
+        practical_id = int((selected_lecture or {}).get("practical_id") or 0)
+        if practical_id and roster_ids:
+            c.execute(
+                """SELECT DISTINCT person_id FROM academic_practical_group_members
+                   WHERE vendor_id = ? AND practical_id = ?""",
+                (g.vendor_id, practical_id),
+            )
+            configured_members = {int(row[0]) for row in (c.fetchall() or [])}
+            if configured_members:
+                roster_ids &= configured_members
         students = []
         if roster_ids:
             marks = ",".join("?" for _ in roster_ids)
@@ -1678,6 +1754,7 @@ def academic_attendance_records():
         return jsonify({
             "class": class_data,
             "date": selected_day.isoformat(),
+            "attendance_type": attendance_type,
             "lectures": lectures,
             "selected_lecture": selected_lecture,
             "records": records,

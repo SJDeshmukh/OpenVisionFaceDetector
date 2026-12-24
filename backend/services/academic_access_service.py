@@ -121,6 +121,7 @@ def _ensure_academic_access_tables_unlocked(conn):
         f"""CREATE TABLE IF NOT EXISTS academic_timetable_entries (
             id {serial}, vendor_id INTEGER NOT NULL, class_id INTEGER NOT NULL,
             faculty_username TEXT NOT NULL, subject_name TEXT NOT NULL,
+            practical_id INTEGER,
             weekday INTEGER NOT NULL, period_number INTEGER NOT NULL,
             start_time TEXT, end_time TEXT, room TEXT, created_by TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -202,7 +203,8 @@ def _ensure_academic_access_tables_unlocked(conn):
     if _is_pg(conn):
         cursor.execute(
             "SELECT table_name, column_name FROM information_schema.columns "
-            "WHERE table_schema = current_schema() AND table_name IN ('lectures', 'academic_subjects')"
+            "WHERE table_schema = current_schema() AND table_name IN "
+            "('lectures', 'academic_subjects', 'academic_timetable_entries')"
         )
         columns = {}
         for row in cursor.fetchall() or []:
@@ -213,6 +215,8 @@ def _ensure_academic_access_tables_unlocked(conn):
             cursor.execute("ALTER TABLE lectures ADD COLUMN timetable_entry_id INTEGER")
         if "semester" not in columns.get("academic_subjects", set()):
             cursor.execute("ALTER TABLE academic_subjects ADD COLUMN semester INTEGER")
+        if "practical_id" not in columns.get("academic_timetable_entries", set()):
+            cursor.execute("ALTER TABLE academic_timetable_entries ADD COLUMN practical_id INTEGER")
     else:
         try:
             cursor.execute("ALTER TABLE system_users ADD COLUMN contact_phone TEXT")
@@ -225,6 +229,10 @@ def _ensure_academic_access_tables_unlocked(conn):
                 pass
         try:
             cursor.execute("ALTER TABLE academic_subjects ADD COLUMN semester INTEGER")
+        except Exception:
+            pass
+        try:
+            cursor.execute("ALTER TABLE academic_timetable_entries ADD COLUMN practical_id INTEGER")
         except Exception:
             pass
     conn.commit()
@@ -657,6 +665,11 @@ def list_faculty_assigned_classes(conn, vendor_id, username, include_archived=Fa
                  AND c2.year_of_study = a.year_of_study
                  AND (a.semester IS NULL OR c2.semester = a.semester)
                WHERE a.vendor_id = ? AND LOWER(a.faculty_username) = LOWER(?)
+               UNION
+               SELECT ap.vendor_id, ap.class_id, ap.faculty_username, ap.subject_name
+               FROM academic_practicals ap
+               WHERE ap.vendor_id = ? AND LOWER(ap.faculty_username) = LOWER(?)
+                 AND ap.status = 'ACTIVE'
            )
            SELECT c.id, c.class_year, c.division, c.branch, c.label,
                   c.academic_session_id, c.program_id, c.year_of_study, c.semester,
@@ -668,7 +681,7 @@ def list_faculty_assigned_classes(conn, vendor_id, username, include_archived=Fa
            LEFT JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
            WHERE c.vendor_id = ?""" + active_clause +
         " ORDER BY c.year_of_study, c.semester, c.division, a.subject_name",
-        (vendor_id, username, vendor_id, username, vendor_id),
+        (vendor_id, username, vendor_id, username, vendor_id, username, vendor_id),
     )
     columns = [
         "id", "class_year", "division", "branch", "label", "academic_session_id",
@@ -751,10 +764,16 @@ def faculty_can_use_class_subject(cursor, vendor_id, username, class_year, divis
                    AND (a.semester IS NULL OR a.semester = cl.semester)
                    AND LOWER(a.faculty_username) = LOWER(?)
                    AND LOWER(TRIM(a.subject_name)) = LOWER(TRIM(?))
+               ) OR EXISTS (
+                 SELECT 1 FROM academic_practicals p
+                 WHERE p.vendor_id = cl.vendor_id AND p.class_id = cl.id
+                   AND p.status = 'ACTIVE'
+                   AND LOWER(p.faculty_username) = LOWER(?)
+                   AND LOWER(TRIM(p.subject_name)) = LOWER(TRIM(?))
                )
              ) LIMIT 1""",
         (vendor_id, class_year or "", division or "", branch or "",
-         username, subject or "", username, subject or ""),
+         username, subject or "", username, subject or "", username, subject or ""),
     )
     return bool(cursor.fetchone())
 
@@ -2876,20 +2895,20 @@ def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
     if entry_id is not None:
         cursor.execute(
             """UPDATE academic_timetable_entries SET class_id = ?, faculty_username = ?,
-                      subject_name = ?, weekday = ?, period_number = ?, start_time = ?,
+                      subject_name = ?, practical_id = ?, weekday = ?, period_number = ?, start_time = ?,
                       end_time = ?, room = ?, updated_at = CURRENT_TIMESTAMP
                WHERE id = ? AND vendor_id = ?""",
-            (class_id, faculty, subject, weekday, period_number, start_time, end_time, room, entry_id, vendor_id),
+            (class_id, faculty, subject, practical_id, weekday, period_number, start_time, end_time, room, entry_id, vendor_id),
         )
         if cursor.rowcount != 1:
             raise AcademicLifecycleError("Timetable entry not found", "TIMETABLE_NOT_FOUND", 404)
         return entry_id
     cursor.execute(
         """INSERT INTO academic_timetable_entries
-           (vendor_id, class_id, faculty_username, subject_name, weekday, period_number,
+           (vendor_id, class_id, faculty_username, subject_name, practical_id, weekday, period_number,
             start_time, end_time, room, created_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (vendor_id, class_id, faculty, subject, weekday, period_number, start_time, end_time, room, actor),
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (vendor_id, class_id, faculty, subject, practical_id, weekday, period_number, start_time, end_time, room, actor),
     )
     return cursor.lastrowid
 
@@ -3047,15 +3066,21 @@ def delete_academic_calendar_event(conn, vendor_id, actor, actor_role, event_id)
     cursor.execute("DELETE FROM academic_calendar_events WHERE id = ? AND vendor_id = ?", (event_id, vendor_id))
 
 
-def list_resolved_academic_schedule(conn, vendor_id, username, role, schedule_date, class_id=None):
+def list_resolved_academic_schedule(
+    conn, vendor_id, username, role, schedule_date, class_id=None, *, assigned_to_me=False,
+):
     ensure_academic_access_tables(conn)
     try:
         resolved_date = date.fromisoformat(str(schedule_date)[:10])
     except ValueError as exc:
         raise AcademicLifecycleError("A valid schedule date is required") from exc
     cursor = conn.cursor()
-    if class_id in (None, ""):
+    assigned_to_me = bool(assigned_to_me)
+    if class_id in (None, "") and not assigned_to_me:
         raise AcademicLifecycleError("A class is required to view the resolved schedule")
+    if assigned_to_me and str(role or "").lower() not in {"faculty", "branch_admin", "year_admin"}:
+        raise AcademicLifecycleError("A faculty assignment is required", "FORBIDDEN", 403)
+    faculty_view = str(role or "").lower() == "faculty" or assigned_to_me
     params = [vendor_id, resolved_date.isoformat()]
     class_filter = ""
     if class_id not in (None, ""):
@@ -3065,11 +3090,15 @@ def list_resolved_academic_schedule(conn, vendor_id, username, role, schedule_da
             raise AcademicLifecycleError("Invalid class") from exc
         if not _class_in_actor_scope(conn, vendor_id, username, role, class_id) and role != "faculty":
             raise AcademicLifecycleError("This class is outside your academic scope", "FORBIDDEN", 403)
-        if role == "faculty":
+        if faculty_view:
             cursor.execute(
                 """SELECT 1 FROM faculty_academic_assignments
-                   WHERE vendor_id = ? AND class_id = ? AND LOWER(faculty_username) = LOWER(?) LIMIT 1""",
-                (vendor_id, class_id, username),
+                   WHERE vendor_id = ? AND class_id = ? AND LOWER(faculty_username) = LOWER(?)
+                   UNION ALL
+                   SELECT 1 FROM academic_practicals
+                   WHERE vendor_id = ? AND class_id = ? AND status = 'ACTIVE'
+                     AND LOWER(faculty_username) = LOWER(?) LIMIT 1""",
+                (vendor_id, class_id, username, vendor_id, class_id, username),
             )
             if not cursor.fetchone():
                 raise AcademicLifecycleError("This class is outside your faculty assignment", "FORBIDDEN", 403)
@@ -3094,7 +3123,7 @@ def list_resolved_academic_schedule(conn, vendor_id, username, role, schedule_da
         class_filter = " AND e.class_id = ?"
         params.append(class_id)
     faculty_filter = ""
-    if role == "faculty":
+    if faculty_view:
         faculty_filter = """ AND (
             LOWER(e.faculty_username) = LOWER(?) OR
             (t.attendance_mode = 'DISABLED' AND EXISTS (
@@ -3127,32 +3156,37 @@ def list_resolved_academic_schedule(conn, vendor_id, username, role, schedule_da
 
     timetable_params = [vendor_id, resolved_date.isoweekday()]
     timetable_class_filter = ""
-    if class_id is not None:
+    if class_id not in (None, ""):
         timetable_class_filter = " AND t.class_id = ?"
         timetable_params.append(class_id)
     timetable_faculty_filter = ""
-    if role == "faculty":
+    if faculty_view:
         timetable_faculty_filter = " AND LOWER(t.faculty_username) = LOWER(?)"
         timetable_params.append(username)
     cursor.execute(
         """SELECT t.id, t.class_id, t.period_number, t.start_time, t.end_time,
                   t.subject_name, t.faculty_username, t.room, c.label AS class_label,
-                  c.class_year, c.division, c.branch
+                  c.class_year, c.division, c.branch, t.practical_id,
+                  p.name AS practical_name, p.session_type AS practical_session_type
            FROM academic_timetable_entries t JOIN classes c ON c.id = t.class_id AND c.vendor_id = t.vendor_id
+           LEFT JOIN academic_practicals p ON p.id = t.practical_id AND p.vendor_id = t.vendor_id
            WHERE t.vendor_id = ? AND t.weekday = ?""" + timetable_class_filter + timetable_faculty_filter +
         " ORDER BY t.period_number, t.start_time, t.id",
         tuple(timetable_params),
     )
-    timetable_columns = ["id", "class_id", "period_number", "start_time", "end_time", "subject_name", "faculty_username", "room", "class_label", "class_year", "division", "branch"]
+    timetable_columns = ["id", "class_id", "period_number", "start_time", "end_time", "subject_name", "faculty_username", "room", "class_label", "class_year", "division", "branch", "practical_id", "practical_name", "practical_session_type"]
     timetable = []
     for row in cursor.fetchall() or []:
         item = _dict(row, timetable_columns)
         key = (int(item["class_id"]), int(item["period_number"]))
         if int(item["class_id"]) in all_day_class_ids or key in overridden:
             continue
+        is_practical = item.get("practical_id") not in (None, "")
         timetable.append({
             **item, "source": "TIMETABLE", "event_date": resolved_date.isoformat(),
-            "title": item["subject_name"], "event_type_name": "Regular Lecture",
-            "category": "LECTURE", "attendance_mode": "REQUIRED", "color": "#2563eb", "notes": None,
+            "title": item.get("practical_name") or item["subject_name"],
+            "event_type_name": item.get("practical_session_type") or ("Practical / Lab" if is_practical else "Regular Lecture"),
+            "category": "PRACTICAL" if is_practical else "LECTURE",
+            "attendance_mode": "REQUIRED", "color": "#7c3aed" if is_practical else "#2563eb", "notes": None,
         })
     return calendar + timetable

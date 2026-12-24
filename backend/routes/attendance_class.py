@@ -21,6 +21,7 @@ from services.bulk_face_engine import (
     extract_consistent_enrollment_prototype,
 )
 from services.bulk_face_engine.config import AUTO_MAP_MIN_SIMILARITY_01
+from services.batch_recognition import resolved_face_label
 from services.auth_service import require_auth
 from services.academic_access_service import (
     INSTITUTION_ADMIN_ROLES,
@@ -64,8 +65,8 @@ def _decode_stored_image(image_b64):
     return cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
 
 
-def _render_final_assignment_evidence(image_b64, faces_json):
-    """Render immutable-looking proof from the final server-side assignments."""
+def _render_assignment_overlay(image_b64, faces_json, *, include_recognition=False):
+    """Render labels from the latest server-side assignment/recognition state."""
     image = _decode_stored_image(image_b64)
     if image is None or image.size == 0:
         return None
@@ -84,12 +85,18 @@ def _render_final_assignment_evidence(image_b64, faces_json):
             continue
         x1, y1 = max(0, min(width - 1, x1)), max(0, min(height - 1, y1))
         x2, y2 = max(x1 + 1, min(width, x2)), max(y1 + 1, min(height, y2))
-        assigned_name = str(face.get('assigned_name') or '').strip()
-        label = assigned_name or 'Unknown'
+        resolved_name, similarity = resolved_face_label(
+            face, include_recognition=include_recognition,
+        )
+        label = (
+            f"{resolved_name}  {similarity * 100:.0f}%"
+            if resolved_name and similarity is not None
+            else resolved_name or 'Unknown'
+        )
         # OpenCV's built-in font is ASCII-only. Preserve a readable fallback
         # without allowing arbitrary text to affect file paths or markup.
-        safe_label = label.encode('ascii', 'ignore').decode('ascii').strip()[:48] or ('Student' if assigned_name else 'Unknown')
-        color = (46, 160, 67) if assigned_name else (100, 116, 139)
+        safe_label = label.encode('ascii', 'ignore').decode('ascii').strip()[:48] or ('Student' if resolved_name else 'Unknown')
+        color = (46, 160, 67) if resolved_name else (100, 116, 139)
         thickness = max(2, width // 700)
         cv2.rectangle(image, (x1, y1), (x2, y2), color, thickness, cv2.LINE_AA)
         font_scale = max(0.45, min(0.85, width / 1400.0))
@@ -160,13 +167,40 @@ def _class_batch_scope_allowed(
         )
     )
 
+
+def _practical_candidate_ids(conn, vendor_id, lecture_id, class_id):
+    """Return an optional-practical roster, or None for a full-class session."""
+    if lecture_id in (None, ""):
+        return None
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT l.class_id, tt.practical_id
+           FROM lectures l
+           LEFT JOIN academic_timetable_entries tt
+             ON tt.id = l.timetable_entry_id AND tt.vendor_id = l.vendor_id
+           WHERE l.id = ? AND l.vendor_id = ?""",
+        (int(lecture_id), vendor_id),
+    )
+    row = cursor.fetchone()
+    if not row or row[0] is None or int(row[0]) != int(class_id):
+        raise ValueError("The attendance session does not match the selected class")
+    if row[1] is None:
+        return None
+    cursor.execute(
+        """SELECT DISTINCT person_id FROM academic_practical_group_members
+           WHERE vendor_id = ? AND practical_id = ?""",
+        (vendor_id, int(row[1])),
+    )
+    members = [int(item[0]) for item in (cursor.fetchall() or [])]
+    return members or None
+
 @attendance_class_bp.route("/class-batch/start", methods=["POST"])
 @require_feature("bulk_image_attendance")
 @require_auth()
 @validate_request(ClassBatchStartSchema)
 def class_batch_start(valid_data: ClassBatchStartSchema):
     vendor_id = g.vendor_id
-    if valid_data.exam_session_id is not None and valid_data.class_id is not None:
+    if valid_data.exam_session_id is not None and (valid_data.class_id is not None or valid_data.lecture_id is not None):
         return jsonify({"error": "Select either a class or an examination room, not both"}), 400
     bid = str(uuid.uuid4())[:12]
     conn = get_db_connection()
@@ -216,11 +250,16 @@ def class_batch_start(valid_data: ClassBatchStartSchema):
     ):
         conn.close()
         return jsonify({"error": "This class is not assigned to you"}), 403
+    try:
+        _practical_candidate_ids(conn, vendor_id, valid_data.lecture_id, class_id)
+    except (TypeError, ValueError) as exc:
+        conn.close()
+        return jsonify({"error": str(exc)}), 409
     c.execute(
         """INSERT INTO class_batches
-           (id, vendor_id, class_id, exam_session_id, class_year, division, branch, status)
-           VALUES (?, ?, ?, NULL, ?, ?, ?, ?)""",
-        (bid, vendor_id, class_id, class_year or '', division or '', branch or '', 'active'),
+           (id, vendor_id, class_id, exam_session_id, lecture_id, class_year, division, branch, status)
+           VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?)""",
+        (bid, vendor_id, class_id, valid_data.lecture_id, class_year or '', division or '', branch or '', 'active'),
     )
     conn.commit(); conn.close()
     return jsonify({"batch_id": bid, "class_id": int(class_id)})
@@ -244,7 +283,7 @@ def class_batch_add(valid_data: ClassBatchAddSchema):
     _ensure_class_batch_tables(conn)
     c = conn.cursor()
     c.execute(
-        "SELECT class_id, exam_session_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
+        "SELECT class_id, exam_session_id, class_year, division, branch, lecture_id FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
     )
     batch_row = c.fetchone()
@@ -272,6 +311,12 @@ def class_batch_add(valid_data: ClassBatchAddSchema):
     })
     if exam_session_id:
         params["candidate_person_ids"] = exam_candidate_ids(conn, vendor_id, int(exam_session_id))
+    else:
+        practical_candidates = _practical_candidate_ids(
+            conn, vendor_id, batch_row[5], batch_row[0],
+        )
+        if practical_candidates is not None:
+            params["candidate_person_ids"] = practical_candidates
     files = request.files.getlist('images')
     if not files and 'image' in request.files: files = [request.files['image']]
     if not files: conn.close(); return jsonify({"error": "no images"}), 400
@@ -357,7 +402,7 @@ def class_batch_add_inferred():
     _ensure_class_batch_tables(conn)
     c = conn.cursor()
     c.execute(
-        "SELECT id, class_id, exam_session_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
+        "SELECT id, class_id, exam_session_id, class_year, division, branch, lecture_id FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
     )
     batch_row = c.fetchone()
@@ -370,10 +415,13 @@ def class_batch_add_inferred():
     ):
         conn.close()
         return jsonify({"error": "This class is not assigned to you"}), 403
+    candidate_person_ids = exam_candidate_ids(conn, vendor_id, int(exam_session_id)) if exam_session_id else _practical_candidate_ids(
+        conn, vendor_id, batch_row[6], class_id,
+    )
     vcache = _ensure_vendor_emb_cache(
         vendor_id, class_year=class_year, division=division,
         branch=branch, class_id=class_id, person_type="student",
-        person_ids=(exam_candidate_ids(conn, vendor_id, int(exam_session_id)) if exam_session_id else None),
+        person_ids=candidate_person_ids,
     )
     created_ids = []
     for item in items_data:
@@ -438,7 +486,7 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
     c = conn.cursor()
     acquire_vendor_mutation_locks(conn, [vendor_id])
     c.execute(
-        "SELECT class_id, exam_session_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
+        "SELECT class_id, exam_session_id, class_year, division, branch, lecture_id FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
     )
     batch_row = c.fetchone()
@@ -452,6 +500,7 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
     class_year = batch_row['class_year'] if isinstance(batch_row, sqlite3.Row) else batch_row[2]
     division = batch_row['division'] if isinstance(batch_row, sqlite3.Row) else batch_row[3]
     branch = batch_row['branch'] if isinstance(batch_row, sqlite3.Row) else batch_row[4]
+    lecture_id = batch_row['lecture_id'] if isinstance(batch_row, sqlite3.Row) else batch_row[5]
     if not _class_batch_scope_allowed(
         conn, class_year, division, branch, class_id=class_id,
         exam_session_id=exam_session_id, write=True,
@@ -474,6 +523,10 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
     accepted_augmented_views = 0
     learning_outcomes = []
     person_name_cache = {}
+    practical_candidates = None if exam_session_id else _practical_candidate_ids(
+        conn, vendor_id, lecture_id, class_id,
+    )
+    practical_candidate_set = set(practical_candidates or []) if practical_candidates is not None else None
     for a in assigns:
         try:
             item_id, face_index, person_id = a.item_id, a.face_index, a.person_id
@@ -494,6 +547,8 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 conn, vendor_id, int(exam_session_id), pid_key,
             ):
                 raise ValueError('Assigned student is not in this examination room')
+            if practical_candidate_set is not None and pid_key not in practical_candidate_set:
+                raise ValueError('Assigned student is not in this practical-group roster')
             if not exam_session_id and g.user_role == 'faculty' and not faculty_can_access_student(
                 conn, vendor_id, g.username, pid_key,
             ):
@@ -554,7 +609,7 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 if suggested_similarity < AUTO_MAP_MIN_SIMILARITY_01:
                     conn.close()
                     return jsonify({
-                        "error": "Automatic assignment is below the 58% confidence requirement; verify the student manually."
+                        "error": "Automatic assignment is below the 60% confidence requirement; verify the student manually."
                     }), 400
             if assignment_source == 'manual_confirm' and not suggested_matches:
                 conn.close()
@@ -994,7 +1049,7 @@ def class_batch_status(valid_data: ClassBatchStatusSchema):
     _ensure_class_batch_tables(conn)
     c = conn.cursor()
     c.execute(
-        "SELECT id, class_id, exam_session_id, class_year, division, branch, status FROM class_batches WHERE id = ? AND vendor_id = ?",
+        "SELECT id, class_id, exam_session_id, class_year, division, branch, status, lecture_id FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
     )
     b = c.fetchone()
@@ -1015,7 +1070,7 @@ def class_batch_status(valid_data: ClassBatchStatusSchema):
         conn.close()
         items = [{"id": r[0], "seq": r[1], "image": r[2], "annotated": r[3], "faces": json.loads(r[4] or "[]"), "status": r[5]} for r in rows]
         
-    return jsonify({"batch": {"id": b[0], "class_id": b[1], "exam_session_id": b[2], "class_year": b[3], "division": b[4], "branch": b[5], "status": b[6]}, "items": items})
+    return jsonify({"batch": {"id": b[0], "class_id": b[1], "exam_session_id": b[2], "class_year": b[3], "division": b[4], "branch": b[5], "status": b[6], "lecture_id": b[7]}, "items": items})
 
 @attendance_class_bp.route("/class-batch/item-image/<item_id>", methods=["GET"])
 @require_feature("bulk_image_attendance")
@@ -1055,14 +1110,19 @@ def class_batch_item_image(item_id):
         
     # A completed scan may legitimately have no annotated image (for example
     # when no faces were found). In that case still show the uploaded image.
-    if image_type == 'final':
+    if image_type in {'final', 'annotated'}:
         if str(row[8] or '').lower() != 'submitted':
-            return jsonify({"error": "Final attendance evidence is not available"}), 404
-        rendered = _render_final_assignment_evidence(row[0], row[7])
+            if image_type == 'final':
+                return jsonify({"error": "Final attendance evidence is not available"}), 404
+        rendered = _render_assignment_overlay(
+            row[0], row[7], include_recognition=image_type == 'annotated',
+        )
         if not rendered:
-            return jsonify({"error": "image not available"}), 404
-        from flask import Response
-        return Response(rendered, mimetype="image/jpeg")
+            if image_type == 'final':
+                return jsonify({"error": "image not available"}), 404
+        else:
+            from flask import Response
+            return Response(rendered, mimetype="image/jpeg")
     img_b64 = (row[1] or row[0]) if image_type == 'annotated' else row[0]
     
     if not img_b64:
@@ -1119,7 +1179,7 @@ def class_batch_refresh():
     if not bid: return jsonify({"error": "batch_id required"}), 400
     conn = get_db_connection(); _ensure_class_batch_tables(conn); c = conn.cursor()
     c.execute(
-        "SELECT id, vendor_id, class_id, exam_session_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
+        "SELECT id, vendor_id, class_id, exam_session_id, class_year, division, branch, lecture_id FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
     )
     row = c.fetchone()
@@ -1135,6 +1195,10 @@ def class_batch_refresh():
     }
     if row[3]:
         params["candidate_person_ids"] = exam_candidate_ids(conn, vendor_id, int(row[3]))
+    else:
+        practical_candidates = _practical_candidate_ids(conn, vendor_id, row[7], row[2])
+        if practical_candidates is not None:
+            params["candidate_person_ids"] = practical_candidates
     try:
         if 'fast' in data: params["fast"] = bool(data.get('fast'))
         if 'det_max_side' in data and data.get('det_max_side') is not None: params["det_max_side"] = int(data.get('det_max_side'))

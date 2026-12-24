@@ -433,14 +433,28 @@ def test_active_configured_practical_is_available_and_can_be_scheduled(access_db
         "end_time": "12:00",
     })
     stored = access_db.execute(
-        "SELECT faculty_username, subject_name, room FROM academic_timetable_entries WHERE id = ?",
+        "SELECT faculty_username, subject_name, room, practical_id FROM academic_timetable_entries WHERE id = ?",
         (entry_id,),
     ).fetchone()
     assert dict(stored) == {
         "faculty_username": "faculty@example.edu",
         "subject_name": "Data Structures",
         "room": "Lab 4",
+        "practical_id": practical_id,
     }
+    schedule = list_resolved_academic_schedule(
+        access_db, 8, "faculty@example.edu", "faculty", "2026-06-09", allowed,
+    )
+    assert len(schedule) == 1
+    assert schedule[0]["category"] == "PRACTICAL"
+    assert schedule[0]["practical_id"] == practical_id
+    assert schedule[0]["title"] == "Data Structures Lab"
+
+    assigned = list_faculty_assigned_classes(access_db, 8, "faculty@example.edu")
+    assert [item["id"] for item in assigned] == [allowed]
+    assert assigned[0]["mapped_subjects"] == [{
+        "subject": "Data Structures", "faculty": "faculty@example.edu",
+    }]
 
 
 def test_timetable_rejects_invalid_times_and_resource_overlaps(access_db):
@@ -649,6 +663,43 @@ def test_branch_calendar_overrides_timetable_and_controls_attendance(access_db):
         access_db, 8, "faculty@example.edu", "faculty", "2026-06-08", allowed,
     )
     assert monday_after_delete[0]["source"] == "TIMETABLE"
+
+
+def test_faculty_can_resolve_own_schedule_across_assigned_classes(access_db):
+    _, _, _, first_class, second_class = _structure(access_db)
+    for class_id, subject, period, start, end in (
+        (first_class, "Data Structures", 1, "09:00", "10:00"),
+        (second_class, "Applied Mathematics", 2, "10:00", "11:00"),
+    ):
+        save_academic_subject(access_db, 8, "year1@example.edu", {
+            "class_id": class_id, "name": subject,
+        })
+        assign_faculty(access_db, 8, "year1@example.edu", "year_admin", {
+            "faculty_username": "faculty@example.edu", "class_id": class_id,
+            "subject_name": subject,
+        })
+        save_timetable_entry(access_db, 8, "year1@example.edu", "year_admin", {
+            "class_id": class_id, "faculty_username": "faculty@example.edu",
+            "subject_name": subject, "weekday": 1, "period_number": period,
+            "start_time": start, "end_time": end,
+        })
+    access_db.commit()
+
+    schedule = list_resolved_academic_schedule(
+        access_db, 8, "faculty@example.edu", "faculty", "2026-06-08",
+        assigned_to_me=True,
+    )
+
+    assert [(item["class_id"], item["subject_name"]) for item in schedule] == [
+        (first_class, "Data Structures"),
+        (second_class, "Applied Mathematics"),
+    ]
+    with pytest.raises(AcademicLifecycleError) as forbidden:
+        list_resolved_academic_schedule(
+            access_db, 8, "institution@example.edu", "college_admin", "2026-06-08",
+            assigned_to_me=True,
+        )
+    assert forbidden.value.status == 403
 
 
 def test_custom_event_type_is_limited_to_assigned_branch(access_db):
