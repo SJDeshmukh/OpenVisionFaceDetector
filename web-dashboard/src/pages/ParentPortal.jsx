@@ -564,6 +564,7 @@ const ParentPortal = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const activeSection = location.pathname.endsWith('/leaves') ? 'leaves' : 'attendance';
+  const hasLeaveManagement = Boolean(user?.features?.includes('leave_management'));
   const [pending, setPending] = useState([]);
   const [history, setHistory] = useState([]);
   const [faceRegistered, setFaceRegistered] = useState(false);
@@ -636,7 +637,13 @@ const ParentPortal = () => {
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (activeSection === 'leaves' && !hasLeaveManagement) {
+      navigate('/parent/attendance', { replace: true });
+      return;
+    }
+    if (activeSection === 'leaves') load();
+  }, [activeSection, hasLeaveManagement, load, navigate]);
   useEffect(() => {
     if (activeSection === 'attendance') loadAttendance(attendanceDate);
   }, [activeSection, attendanceDate, loadAttendance]);
@@ -714,7 +721,9 @@ const ParentPortal = () => {
   };
   const navItems = [
     { key: 'attendance', label: 'Attendance', icon: UsersRound, path: '/parent/attendance' },
-    { key: 'leaves', label: 'Leave approvals', icon: ClipboardCheck, path: '/parent/leaves' },
+    ...(hasLeaveManagement
+      ? [{ key: 'leaves', label: 'Leave approvals', icon: ClipboardCheck, path: '/parent/leaves' }]
+      : []),
   ];
   const refresh = activeSection === 'attendance' ? () => loadAttendance(attendanceDate) : load;
   const refreshing = activeSection === 'attendance' ? attendanceLoading : loading;

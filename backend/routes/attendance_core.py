@@ -140,6 +140,40 @@ def _enabled_features(cursor, vendor_id):
         return set()
 
 
+def _authenticated_person_id(cursor, conn, vendor_id, username):
+    """Resolve a person-linked login inside its own vendor, or fail closed."""
+    normalized_username = str(username or "").strip().lower()
+    if not normalized_username:
+        return None
+    placeholder = "%s" if getattr(conn, "_is_pg", False) else "?"
+    cursor.execute(
+        f"""SELECT person_id FROM system_users
+             WHERE vendor_id = {placeholder} AND LOWER(username) = {placeholder}
+               AND person_id IS NOT NULL LIMIT 1""",
+        (vendor_id, normalized_username),
+    )
+    row = cursor.fetchone()
+    if row and row[0] is not None:
+        return int(row[0])
+    # Legacy accounts may predate the person_id link. Parse profiles in Python
+    # so one malformed historical JSON value cannot break authorization.
+    cursor.execute(
+        f"SELECT id, custom_data FROM faces WHERE vendor_id = {placeholder}",
+        (vendor_id,),
+    )
+    for face_id, custom_data in cursor.fetchall() or []:
+        profile = parse_custom_data(custom_data)
+        identifiers = {
+            str(face_id).strip().lower(),
+            str(profile.get("student_id") or "").strip().lower(),
+            str(profile.get("id_number") or "").strip().lower(),
+            str(profile.get("employee_id") or "").strip().lower(),
+        }
+        if normalized_username in identifiers:
+            return int(face_id)
+    return None
+
+
 @attendance_core_bp.route("/attendance/latest-states", methods=["GET"])
 @require_feature("enable_attendance", "checkin_checkout", "mobile_app")
 @require_auth()
@@ -151,8 +185,21 @@ def latest_attendance_states():
     set_row_factory(conn)
     try:
         cursor = conn.cursor()
+        caller_role = str(getattr(g, "user_role", "") or "").strip().lower()
+        placeholder = "%s" if getattr(conn, "_is_pg", False) else "?"
+        person_scope = ""
+        params = [vendor_id]
+        if caller_role in {"user", "student"}:
+            scoped_person_id = _authenticated_person_id(
+                cursor, conn, vendor_id, getattr(g, "username", ""),
+            )
+            if scoped_person_id is None:
+                person_scope = " AND 1 = 0"
+            else:
+                person_scope = f" AND person_id = {placeholder}"
+                params.append(scoped_person_id)
         cursor.execute(
-            """SELECT person_id, name, status, timestamp
+            f"""SELECT person_id, name, status, timestamp
                FROM (
                    SELECT person_id, name, status, timestamp, id,
                           ROW_NUMBER() OVER (
@@ -160,12 +207,13 @@ def latest_attendance_states():
                               ORDER BY timestamp DESC, id DESC
                           ) AS row_number
                    FROM attendance
-                   WHERE vendor_id = ? AND person_id IS NOT NULL
+                   WHERE vendor_id = {placeholder} AND person_id IS NOT NULL
+                     {person_scope}
                      AND UPPER(COALESCE(status, '')) <> 'CHECK_OUT_SUPERSEDED'
                ) ranked
                WHERE row_number = 1
                ORDER BY person_id""",
-            (vendor_id,),
+            tuple(params),
         )
         states = [
             {
@@ -246,29 +294,8 @@ def get_attendance_filters(valid_data: AttendanceFilterSchema):
             logger.debug("Failed to load registration config for vendor %s", vendor_id, exc_info=True)
 
     if caller_role in ('user', 'student'):
-        is_pg = getattr(conn, "_is_pg", False)
-        ph = "%s" if is_pg else "?"
-        c.execute(f"SELECT person_id FROM system_users WHERE vendor_id = {ph} AND username = {ph} AND person_id IS NOT NULL", (vendor_id, caller_user))
-        u_row = c.fetchone()
-        scoped_pid = u_row[0] if u_row and u_row[0] else None
-        if not scoped_pid and caller_user:
-            if is_pg:
-                c.execute("""SELECT id FROM faces WHERE vendor_id = %s AND (
-                    id::text = %s OR
-                    LOWER(TRIM(custom_data::jsonb->>'student_id')) = LOWER(TRIM(%s)) OR
-                    LOWER(TRIM(custom_data::jsonb->>'id_number')) = LOWER(TRIM(%s)) OR
-                    LOWER(TRIM(custom_data::jsonb->>'employee_id')) = LOWER(TRIM(%s))
-                ) LIMIT 1""", (vendor_id, caller_user, caller_user, caller_user, caller_user))
-            else:
-                c.execute("""SELECT id FROM faces WHERE vendor_id = ? AND (
-                    CAST(id AS TEXT) = ? OR
-                    LOWER(TRIM(json_extract(custom_data, '$.student_id'))) = LOWER(TRIM(?)) OR
-                    LOWER(TRIM(json_extract(custom_data, '$.id_number'))) = LOWER(TRIM(?)) OR
-                    LOWER(TRIM(json_extract(custom_data, '$.employee_id'))) = LOWER(TRIM(?))
-                ) LIMIT 1""", (vendor_id, caller_user, caller_user, caller_user, caller_user))
-            fc_row = c.fetchone()
-            if fc_row: scoped_pid = fc_row[0]
-
+        ph = "%s" if getattr(conn, "_is_pg", False) else "?"
+        scoped_pid = _authenticated_person_id(c, conn, vendor_id, caller_user)
         if scoped_pid:
             c.execute(f"""SELECT f.id, f.name, f.department, f.designation, f.shift, f.phone,
                                 f.custom_data,
@@ -422,7 +449,12 @@ def get_attendance_summary(valid_data: AttendanceFilterSchema):
     late_enabled = vendor_has_feature(vendor_id, "late_mark")
 
     date_str = valid_data.start_date or datetime.now().strftime('%Y-%m-%d')
-    cache_key = f"vendor:{vendor_id}:attendance_summary:{date_str}:{valid_data.person_type or 'default'}"
+    caller_role = str(getattr(g, "user_role", "") or "").strip().lower()
+    caller_user = str(getattr(g, "username", "") or "").strip().lower()
+    cache_key = (
+        f"vendor:{vendor_id}:role:{caller_role}:user:{caller_user}:"
+        f"attendance_summary:{date_str}:{valid_data.person_type or 'default'}"
+    )
     cached = cache_get(cache_key)
     if cached: return jsonify(cached)
 
@@ -430,6 +462,13 @@ def get_attendance_summary(valid_data: AttendanceFilterSchema):
     set_row_factory(conn)
     c = conn.cursor()
     _vertical, wanted_type, people = _person_scope_context(c, vendor_id, valid_data.person_type)
+    scoped_person_id = None
+    if caller_role in {"user", "student"}:
+        scoped_person_id = _authenticated_person_id(c, conn, vendor_id, caller_user)
+        people = (
+            {scoped_person_id: people[scoped_person_id]}
+            if scoped_person_id in people else {}
+        )
     
     c.execute("SELECT live_timetable, working_hours, shifts FROM companies WHERE vendor_id = ?", (vendor_id,))
     crow = c.fetchone()
@@ -451,14 +490,22 @@ def get_attendance_summary(valid_data: AttendanceFilterSchema):
 
     range_end = (target_date + timedelta(days=2)).strftime('%Y-%m-%d 00:00:00')
     _is_pg_summary = getattr(conn, "_is_pg", False)
+    person_scope_sql = ""
+    summary_params = [f"{date_str} 00:00:00", range_end, vendor_id]
+    if caller_role in {"user", "student"}:
+        if scoped_person_id is None:
+            person_scope_sql = " AND 1 = 0"
+        else:
+            person_scope_sql = " AND person_id = %s" if _is_pg_summary else " AND person_id = ?"
+            summary_params.append(scoped_person_id)
     if _is_pg_summary:
         c.execute(
             """SELECT id, person_id, name, timestamp, status, activity, is_late,
                       device_id, vendor_id, attendance_date, class_year, division,
                       branch, subject, lecture_id
                FROM attendance WHERE timestamp >= %s AND timestamp < %s AND vendor_id = %s
-               ORDER BY timestamp ASC""",
-            (f"{date_str} 00:00:00", range_end, vendor_id),
+               """ + person_scope_sql + " ORDER BY timestamp ASC",
+            tuple(summary_params),
         )
     else:
         c.execute(
@@ -466,8 +513,8 @@ def get_attendance_summary(valid_data: AttendanceFilterSchema):
                       device_id, vendor_id, attendance_date, class_year, division,
                       branch, subject, lecture_id
                FROM attendance WHERE timestamp >= ? AND timestamp < ? AND vendor_id = ?
-               ORDER BY timestamp ASC""",
-            (f"{date_str} 00:00:00", range_end, vendor_id),
+               """ + person_scope_sql + " ORDER BY timestamp ASC",
+            tuple(summary_params),
         )
     rows = c.fetchall()
     conn.close()
@@ -2006,36 +2053,7 @@ def get_attendance(valid_data: AttendanceFilterSchema):
     query += " AND UPPER(COALESCE(a.status, '')) <> 'CHECK_OUT_SUPERSEDED'"
     if getattr(g, "user_role", None) in ('user', 'student'):
         uname = str(getattr(g, "username", "") or "").strip()
-        c.execute(
-            f"SELECT person_id FROM system_users WHERE vendor_id = {placeholder} AND username = {placeholder} AND person_id IS NOT NULL",
-            (vendor_id, uname)
-        )
-        u_row = c.fetchone()
-        scoped_pid = u_row[0] if u_row and u_row[0] else None
-        if not scoped_pid and uname:
-            if is_pg:
-                c.execute("""
-                    SELECT id FROM faces 
-                    WHERE vendor_id = %s AND (
-                        id::text = %s OR
-                        LOWER(TRIM(custom_data::jsonb->>'student_id')) = LOWER(TRIM(%s)) OR
-                        LOWER(TRIM(custom_data::jsonb->>'id_number')) = LOWER(TRIM(%s)) OR
-                        LOWER(TRIM(custom_data::jsonb->>'employee_id')) = LOWER(TRIM(%s))
-                    ) LIMIT 1
-                """, (vendor_id, uname, uname, uname, uname))
-            else:
-                c.execute("""
-                    SELECT id FROM faces 
-                    WHERE vendor_id = ? AND (
-                        CAST(id AS TEXT) = ? OR
-                        LOWER(TRIM(json_extract(custom_data, '$.student_id'))) = LOWER(TRIM(?)) OR
-                        LOWER(TRIM(json_extract(custom_data, '$.id_number'))) = LOWER(TRIM(?)) OR
-                        LOWER(TRIM(json_extract(custom_data, '$.employee_id'))) = LOWER(TRIM(?))
-                    ) LIMIT 1
-                """, (vendor_id, uname, uname, uname, uname))
-            fc_row = c.fetchone()
-            if fc_row:
-                scoped_pid = fc_row[0]
+        scoped_pid = _authenticated_person_id(c, conn, vendor_id, uname)
         if scoped_pid:
             query += f" AND a.person_id = {placeholder}"
             params.append(scoped_pid)

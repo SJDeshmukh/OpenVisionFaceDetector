@@ -12,7 +12,7 @@ export const STAFF_NAV_ITEMS = [
   { key: 'cameras', label: 'Cameras', path: '/cameras' },
   { key: 'reports', label: 'Reports', path: '/reports' },
   { key: 'settings', label: 'Settings', path: '/settings' },
-  { key: 'leave_management', label: 'Leave Management', path: '/leave-management', required: true },
+  { key: 'leave_management', label: 'Leave Management', path: '/leave-management' },
   { key: 'face_reset_requests', label: 'Face Reset Requests', path: '/face-reset-requests' },
   { key: 'hostel_alerts', label: 'Hostel Alerts', path: '/hostel-alerts' },
   { key: 'hostel_allocation', label: 'Hostel Allocation', path: '/hostel-allocation' },
@@ -66,13 +66,13 @@ export const staffNavItemsForFeatures = (features) => {
 export const normalizeStaffNavKeys = (value) => {
   const source = Array.isArray(value) ? value : DEFAULT_STAFF_NAV_KEYS;
   const selected = new Set(source.filter(key => KNOWN_KEYS.has(key)));
-  selected.add('leave_management');
   return STAFF_NAV_ITEMS.map(item => item.key).filter(key => selected.has(key));
 };
 
 export const staffCanAccessNav = (staffSession, key) => {
   if (!staffSession) return true;
-  return normalizeStaffNavKeys(staffSession.navbar_items).includes(key);
+  const allowed = normalizeStaffNavKeys(staffSession.navbar_items);
+  return allowed.length === 0 ? key === 'dashboard' : allowed.includes(key);
 };
 
 export const staffCanAccessPath = (staffSession, path) => {
@@ -83,7 +83,6 @@ export const staffCanAccessPath = (staffSession, path) => {
 
 export const toggleStaffNavKey = (value, key) => {
   const selected = new Set(normalizeStaffNavKeys(value));
-  if (key === 'leave_management') return [...selected];
   if (selected.has(key)) selected.delete(key);
   else selected.add(key);
   return STAFF_NAV_ITEMS.map(item => item.key).filter(itemKey => selected.has(itemKey));

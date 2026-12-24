@@ -1924,6 +1924,7 @@ def update_leave_request(request_id):
 @leave_bp.route("/parent/pending", methods=["GET"])
 @leave_bp.route("/parent/requests", methods=["GET"])
 @leave_bp.route("/parent/history", methods=["GET"])
+@require_feature("leave_management")
 def get_parent_pending_requests():
     vendor_id, error = authenticate_vendor_access()
     if error: return error
@@ -2305,6 +2306,7 @@ def parent_register_face():
         conn.close()
 
 @leave_bp.route("/parent/approve", methods=["POST"])
+@require_feature("leave_management")
 @rate_limit(key_func=lambda: _parent_rate_key("parent-leave-approve"), limit=30, window=300)
 def parent_approve_request():
     vendor_id, error = authenticate_vendor_access()

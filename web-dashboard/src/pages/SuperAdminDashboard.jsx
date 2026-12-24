@@ -241,7 +241,7 @@ const SuperAdminDashboard = () => {
         { field: 'email', label: 'Student Email', type: 'email', required: true, options: [] },
         { field: 'phone', label: 'Student Mobile Number', type: 'text', required: true, options: [] },
         { field: 'class_id', label: 'Class / Division', type: 'class_select', required: true, options: [] }
-      ]
+      ], default_features: ['reports', 'report_detailed', 'enable_attendance', 'bulk_image_attendance', 'classes', 'academic_management', 'lecture_wise_reports']
     },
     {
       value: 'tuition_bulk_attendance', label: 'Tuition / Coaching Bulk Attendance', default_frontend_bundle_id: 'attendx_tuition_bulk_ui', default_registration_config: [
@@ -249,24 +249,24 @@ const SuperAdminDashboard = () => {
         { field: 'email', label: 'Student Email', type: 'email', required: true, options: [] },
         { field: 'phone', label: 'Parent / Student Mobile', type: 'text', required: true, options: [] },
         { field: 'class_id', label: 'Batch', type: 'class_select', required: true, options: [] }
-      ]
+      ], default_features: ['reports', 'report_detailed', 'enable_attendance', 'bulk_image_attendance', 'classes', 'lecture_wise_reports']
     },
     {
-      value: 'school', label: 'School / College / Tuitions', default_frontend_bundle_id: 'attendance_ui', default_registration_config: [
+      value: 'school', label: 'School / College', default_frontend_bundle_id: 'tapinx_ui', default_registration_config: [
         { field: 'student_id', label: 'Student ID', type: 'text', required: true, options: [] },
         { field: 'email', label: 'Student Email', type: 'email', required: true, options: [] },
         { field: 'student_phone', label: 'Phone Number of Student', type: 'text', required: true, options: [] }
-      ]
+      ], default_features: ['reports', 'report_detailed', 'mobile_app', 'live_attendance', 'cameras', 'enable_attendance', 'checkin_checkout']
     },
     {
-      value: 'hostel', label: 'Hostel / Accommodation', default_frontend_bundle_id: 'attendance_ui', default_registration_config: [
+      value: 'hostel', label: 'Hostel', default_frontend_bundle_id: 'tapinx_ui', default_registration_config: [
         { field: 'student_id', label: 'Resident ID', type: 'text', required: true, options: [] },
         { field: 'email', label: 'Resident Email', type: 'email', required: true, options: [] },
         { field: 'student_phone', label: 'Phone Number of Resident', type: 'text', required: true, options: [] },
         { field: 'parent_name', label: 'Parent / Guardian Name', type: 'text', required: false, options: [] },
         { field: 'parent_phone', label: 'Parent / Guardian WhatsApp Number', type: 'text', required: false, options: [] },
         { field: 'class_id', label: 'Room/Block', type: 'class_select', required: true, options: [] }
-      ]
+      ], default_features: ['reports', 'report_detailed', 'mobile_app', 'live_attendance', 'cameras', 'enable_attendance', 'checkin_checkout', 'hostel_allocation']
     },
     {
       value: 'daily_wages', label: 'Daily Wages', default_frontend_bundle_id: 'tapinx_ui', default_registration_config: [
@@ -274,31 +274,9 @@ const SuperAdminDashboard = () => {
         { field: 'email', label: 'Employee Email', type: 'email', required: true, options: [] },
         { field: 'phone', label: 'Contact Mobile', type: 'text', required: false, options: [] },
         { field: 'department', label: 'Department', type: 'text', required: false, options: [] }
-      ]
+      ], default_features: ['reports', 'report_detailed', 'report_payroll', 'payroll', 'shifts', 'payable_hours', 'mobile_app', 'live_attendance', 'cameras', 'enable_attendance', 'checkin_checkout']
     },
-    {
-      value: 'class_attendance', label: 'Class Attendance', default_frontend_bundle_id: 'class_attendance_ui', default_registration_config: [
-        { field: 'student_id', label: 'Student ID', type: 'text', required: true, options: [] },
-        { field: 'email', label: 'Student Email', type: 'email', required: true, options: [] },
-        { field: 'class_section', label: 'Class/Section', type: 'text', required: true, options: [] }
-      ]
-    },
-    {
-      value: 'checkin_checkout_tapinx', label: 'TapInX (Check-in/Check-out)', default_frontend_bundle_id: 'tapinx_ui', default_registration_config: [
-        { field: 'student_id', label: 'Student ID', type: 'text', required: true, options: [] },
-        { field: 'email', label: 'Email', type: 'email', required: true, options: [] },
-        { field: 'phone', label: 'Parent Mobile Number', type: 'text', required: true, options: [] },
-        { field: 'class_section', label: 'Class/Section', type: 'text', required: true, options: [] }
-      ]
-    },
-    {
-      value: 'factory', label: 'Industrial / Manufacturing', default_frontend_bundle_id: 'attendance_payroll_ui', default_registration_config: [
-        { field: 'email', label: 'Employee Email', type: 'email', required: true, options: [] },
-        { field: 'department', label: 'Department', type: 'text', required: false, options: [] },
-        { field: 'shift', label: 'Shift', type: 'text', required: false, options: [] }
-      ]
-    },
-    { value: 'enterprise', label: 'Enterprise (Custom)', default_frontend_bundle_id: 'default_attendance', default_registration_config: [] }
+    { value: 'enterprise', label: 'Enterprise (Custom)', default_frontend_bundle_id: 'enterprise_custom_ui', default_registration_config: [], default_features: [] }
   ]);
   const [registrationConfig, setRegistrationConfig] = useState([]);
 
@@ -697,7 +675,14 @@ const SuperAdminDashboard = () => {
           value: x.value,
           label: x.label || x.value,
           default_frontend_bundle_id: x.default_frontend_bundle_id,
-          default_registration_config: Array.isArray(x.default_registration_config) ? x.default_registration_config : []
+          default_registration_config: Array.isArray(x.default_registration_config) ? x.default_registration_config : [],
+          registration_template: x.registration_template || '',
+          registration_templates: Array.isArray(x.registration_templates) ? x.registration_templates : [],
+          default_features: Array.isArray(x.default_features) ? x.default_features : [],
+          allowed_features: Array.isArray(x.allowed_features) ? x.allowed_features : [],
+          allowed_frontend_bundle_ids: Array.isArray(x.allowed_frontend_bundle_ids)
+            ? x.allowed_frontend_bundle_ids
+            : []
         }));
       if (normalized.length) setBusinessTypes(normalized);
     } catch (e) { }
@@ -1694,6 +1679,8 @@ const SuperAdminDashboard = () => {
       xchat_tokens_billed: vendor.xchat_tokens_billed != null ? vendor.xchat_tokens_billed : 0,
       xchat_price_per_1k_tokens: String(vendor.xchat_price_per_1k_tokens != null ? vendor.xchat_price_per_1k_tokens : 0),
       xchat_reset_usage: false,
+      registration_template: businessTypes.find(item => item.value === vendor.vertical)?.registration_template
+        || (registrationTemplates[vendor.vertical] ? vendor.vertical : ''),
       admin_username: vendor.admin_username || '',
       admin_password: '',
       user_username: vendor.user_username || '',
@@ -2313,6 +2300,29 @@ const SuperAdminDashboard = () => {
       setLoading(false);
     }
   };
+
+  const selectedBusiness = businessTypes.find(item => item.value === newVendor.vertical);
+  const businessTemplateKeys = selectedBusiness
+    ? (selectedBusiness.registration_templates?.length
+        ? selectedBusiness.registration_templates
+        : (selectedBusiness.value !== 'enterprise' && registrationTemplates[selectedBusiness.value]
+            ? [selectedBusiness.value]
+            : []))
+    : [];
+  const businessAllowedFeatures = selectedBusiness
+    ? (Array.isArray(selectedBusiness.allowed_features)
+        ? selectedBusiness.allowed_features
+        : (bundleConfig[selectedBusiness.default_frontend_bundle_id] || []))
+    : [];
+  const visibleBusinessFeatures = availableFeatures.filter(feature => businessAllowedFeatures.includes(feature));
+  const businessDefaultFeatures = Array.isArray(selectedBusiness?.default_features)
+    ? selectedBusiness.default_features
+    : (bundleConfig[selectedBusiness?.default_frontend_bundle_id] || []);
+  const businessBundleIds = selectedBusiness
+    ? (selectedBusiness.allowed_frontend_bundle_ids?.length
+        ? selectedBusiness.allowed_frontend_bundle_ids
+        : [selectedBusiness.default_frontend_bundle_id].filter(Boolean))
+    : [];
 
   if (loading) return <PageLoader label="Loading vendor workspace" description="Preparing subscriptions, features and operational status…" />;
 
@@ -4366,18 +4376,23 @@ const SuperAdminDashboard = () => {
                       const v = e.target.value;
                       const bt = businessTypes.find(x => x.value === v);
                       let bundleId = bt?.default_frontend_bundle_id || newVendor.frontend_bundle_id || 'default_attendance';
-                      const presetFeatures = bundleConfig[bundleId] || [];
+                      const presetFeatures = Array.isArray(bt?.default_features)
+                        ? bt.default_features
+                        : (bundleConfig[bundleId] || []);
+                      const templateKey = bt?.registration_template
+                        || (registrationTemplates[v] ? v : '');
 
                       // Auto-populate registration fields if available for this vertical
-                      const presetReg = bt?.default_registration_config?.length
+                      const presetReg = Array.isArray(bt?.default_registration_config)
                         ? [...bt.default_registration_config]
-                        : registrationConfig;
+                        : [];
 
                       setRegistrationConfig(presetReg);
                       setNewVendor({
                         ...newVendor,
                         vertical: v,
                         frontend_bundle_id: bundleId,
+                        registration_template: templateKey,
                         features: presetFeatures
                       });
                     }}
@@ -4639,6 +4654,7 @@ const SuperAdminDashboard = () => {
                     <SearchableSelect
                       className="w-full p-2 border rounded focus:ring-2 focus:ring-blue-500 outline-none bg-white"
                       value={newVendor.registration_template || ''}
+                      disabled={!selectedBusiness || businessTemplateKeys.length <= 1}
                       onChange={e => {
                         const key = e.target.value;
                         setNewVendor({ ...newVendor, registration_template: key });
@@ -4649,11 +4665,16 @@ const SuperAdminDashboard = () => {
                         }
                       }}
                     >
-                      <option value="">None</option>
-                      {Object.keys(registrationTemplates).map(key => (
-                        <option key={key} value={key}>{key}</option>
+                      {businessTemplateKeys.length === 0 && <option value="">No registration template</option>}
+                      {businessTemplateKeys.map(key => (
+                        <option key={key} value={key}>{key.replace(/_/g, ' ')}</option>
                       ))}
                     </SearchableSelect>
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      {selectedBusiness
+                        ? 'Selected automatically from the business type.'
+                        : 'Select a business type first.'}
+                    </p>
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">Data Retention (Days)</label>
@@ -4682,6 +4703,7 @@ const SuperAdminDashboard = () => {
                     <SearchableSelect
                       className="w-full p-2 border rounded focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
                       value={newVendor.frontend_bundle_id}
+                      disabled={businessBundleIds.length <= 1}
                       onChange={e => {
                         const bundleId = e.target.value;
                         setNewVendor({
@@ -4691,7 +4713,7 @@ const SuperAdminDashboard = () => {
                         });
                       }}
                     >
-                      {Object.keys(FRONTEND_BUNDLES).map(bundleId => (
+                      {businessBundleIds.map(bundleId => (
                         <option key={bundleId} value={bundleId}>
                           {bundleId.split('_').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')}
                         </option>
@@ -4714,9 +4736,14 @@ const SuperAdminDashboard = () => {
 
                 {/* Features Selection */}
                 <div className="mt-4 border-t pt-4">
-                  <label className="block text-sm font-medium text-slate-700 mb-2">Enabled Features (Multi-Select)</label>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Business Features</label>
+                  <p className="text-xs text-slate-500 mb-2">
+                    {selectedBusiness
+                      ? `Only modules compatible with ${selectedBusiness.label} are shown. Core defaults are selected automatically.`
+                      : 'Select a business type to load its compatible modules.'}
+                  </p>
                   <div className="grid grid-cols-2 gap-2">
-                    {availableFeatures.map(feature => (
+                    {visibleBusinessFeatures.map(feature => (
                       <label key={feature} className="flex items-center gap-2 p-2 border rounded cursor-pointer hover:bg-slate-50 transition-all">
                         <input
                           type="checkbox"
@@ -4766,13 +4793,16 @@ const SuperAdminDashboard = () => {
                           {feature === 'employee_reports'
                             ? 'Report to Each Employee'
                             : feature === 'academic_management'
-                              ? 'Resident Academic Setup'
+                              ? 'Academic Structure & Administration'
                               : feature === 'email_notifications'
                                 ? 'Automated Email Notifications (SES)'
                                 : feature.replace(/_/g, ' ')}
                         </span>
                         {feature === 'employee_reports' && (
                           <span className="text-[10px] uppercase font-bold bg-violet-100 text-violet-700 px-1.5 py-0.5 rounded ml-auto">Add-on</span>
+                        )}
+                        {businessDefaultFeatures.includes(feature) && (
+                          <span className="text-[9px] uppercase font-bold bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded ml-auto">Default</span>
                         )}
                         {(feature === 'bulk_image_attendance' || feature.includes('bulk_image')) && newVendor.features?.includes('bulk_image_attendance') && (
                           <button

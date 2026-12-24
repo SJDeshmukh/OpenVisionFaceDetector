@@ -48,8 +48,33 @@ def _web_redirect_for_account(role, vertical, features, staff=None):
     normalized_role = str(role or "").strip().lower()
     normalized_vertical = str(vertical or "").strip().lower()
     enabled = {str(feature).strip().lower() for feature in (features or [])}
-    if staff or normalized_role == "staff":
-        return "/leave-management"
+    if staff:
+        allowed = set(staff.get("navbar_items") or [])
+        if "leave_management" in enabled and "leave_management" in allowed:
+            return "/leave-management"
+        for key, path in (
+            ("dashboard", "/dashboard"),
+            ("attendance", "/attendance"),
+            ("bulk_image_attendance", "/bulk-image-attendance"),
+            ("reports", "/reports"),
+            ("people", "/people"),
+            ("faces", "/faces"),
+            ("classes", "/classes"),
+            ("academic_management", "/resident-academic-setup"),
+            ("timetable", "/timetable"),
+            ("wages", "/wages"),
+            ("live_attendance", "/live-attendance"),
+            ("cameras", "/cameras"),
+            ("settings", "/settings"),
+            ("face_reset_requests", "/face-reset-requests"),
+            ("hostel_alerts", "/hostel-alerts"),
+            ("hostel_allocation", "/hostel-allocation"),
+        ):
+            if key in allowed:
+                return path
+        return "/dashboard"
+    if normalized_role == "staff":
+        return "/leave-management" if "leave_management" in enabled else "/attendance"
     if normalized_role == "faculty":
         return "/bulk-image-attendance" if "bulk_image_attendance" in enabled else "/faculty-dashboard"
     if normalized_role in {"student", "user"}:
@@ -297,6 +322,10 @@ def _staff_session(cursor, account, identity_email, features):
         raise ValueError("Multiple staff profiles use this email. Contact your administrator.")
     staff = _row_dict(rows[0], ["id", "name", "email", "role", "department", "navbar_items"])
     staff["navbar_items"] = load_staff_nav_items_for_features(staff.get("navbar_items"), features)
+    if not staff["navbar_items"]:
+        if account.get("role") == "staff":
+            raise ValueError("No enabled web modules are assigned to this staff account.")
+        return None
     staff["access_token"] = generate_token_with_claims(
         f"leave_staff_{staff['id']}",
         "leave_staff",

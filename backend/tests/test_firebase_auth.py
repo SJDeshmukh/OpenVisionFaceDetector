@@ -285,3 +285,8 @@ def test_tuition_faculty_redirects_to_bulk_attendance():
 def test_non_tuition_student_uses_leave_only_when_feature_is_enabled():
     assert _redirect_for("student", "school", ["parent_login"]) == "/attendance"
     assert _redirect_for("student", "school", ["leave_management"]) == "/leave-management"
+
+
+def test_staff_session_does_not_land_on_disabled_leave_management():
+    staff = {"navbar_items": ["dashboard"]}
+    assert _redirect_for("admin", "hostel", ["parent_login"], staff=staff) == "/dashboard"

@@ -536,6 +536,8 @@ def get_persons():
     from app import get_db_connection, socketio, is_testing
     vendor_id, error = authenticate_vendor_access()
     if error: return error
+    if str(getattr(g, "user_role", "") or "").lower() in {"user", "student"}:
+        return jsonify({"error": "Student accounts can access only their own attendance"}), 403
 
     # Cache based on vendor and request parameters
     cache_params = sorted(request.args.items())

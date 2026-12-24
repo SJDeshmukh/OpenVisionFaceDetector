@@ -18,6 +18,10 @@ from utils import (
     FEATURE_DEPENDENCIES, normalize_features, remove_feature_and_dependents
 )
 from db_factory import get_backup_db_connection, get_table_columns
+from business_policy import (
+    BUSINESS_POLICIES, allowed_features_for, business_policy, default_features_for,
+    normalize_features_for_business,
+)
 try:
     from celery_app import celery
 except Exception:
@@ -1220,6 +1224,15 @@ def get_available_features():
         "features": ALL_FEATURES,
         "bundles": {key: normalize_features(value) for key, value in BUNDLE_FEATURES.items()},
         "dependencies": FEATURE_DEPENDENCIES,
+        "business_policies": {
+            vertical: {
+                "default_features": default_features_for(vertical),
+                "allowed_features": allowed_features_for(vertical),
+                "frontend_bundle_id": policy["frontend_bundle_id"],
+                "registration_template": policy["registration_template"],
+            }
+            for vertical, policy in BUSINESS_POLICIES.items()
+        },
     })
 
 
@@ -1456,7 +1469,15 @@ def hybrid_report_pipeline_health():
 @super_admin_required
 def get_registration_templates():
     from app import socketio, is_testing
-    return jsonify({"templates": REGISTRATION_TEMPLATES})
+    vertical = str(request.args.get("vertical") or "").strip().lower()
+    policy = business_policy(vertical) if vertical else None
+    if policy:
+        template_key = policy["registration_template"]
+        templates = ({template_key: REGISTRATION_TEMPLATES[template_key]}
+                     if template_key in REGISTRATION_TEMPLATES else {})
+    else:
+        templates = REGISTRATION_TEMPLATES
+    return jsonify({"templates": templates})
 
 @admin_bp.route("/vendors/<int:vendor_id>/registration_config", methods=["PUT"])
 @super_admin_required
@@ -1702,10 +1723,16 @@ def create_vendor():
     c = conn.cursor()
     
     try:
-        frontend_bundle_id = data.get("frontend_bundle_id", "default_attendance")
+        vertical = str(data.get("vertical") or "").strip().lower()
+        preset = business_policy(vertical)
+        frontend_bundle_id = (
+            preset["frontend_bundle_id"] if preset
+            else data.get("frontend_bundle_id", "default_attendance")
+        )
         backend_service_id = data.get("backend_service_id", "default_api")
-        vertical = data.get("vertical")
         registration_config = data.get("registration_config")
+        if registration_config is None and preset:
+            registration_config = REGISTRATION_TEMPLATES.get(preset["registration_template"])
         
         # 1. Create Vendor
         c.execute("""INSERT INTO vendors (company_name, contact_person, phone, email, frontend_bundle_id, backend_service_id, attendance_type, retention_days, registration_config) 
@@ -1755,9 +1782,14 @@ def create_vendor():
         cost_per_user = data.get("cost_per_user") or 0
         cost_per_employee = data.get("cost_per_employee") or 0
         features = data.get("features")
-        if features is None:
-            features = BUNDLE_FEATURES.get(frontend_bundle_id, [])
-        features = normalize_features(features)
+        if preset:
+            features = normalize_features_for_business(
+                vertical, features, use_defaults=features is None,
+            )
+        else:
+            if features is None:
+                features = BUNDLE_FEATURES.get(frontend_bundle_id, [])
+            features = normalize_features(features)
         features_json = json.dumps(features)
         
         # Get columns to handle schema variations
@@ -2062,6 +2094,7 @@ def update_vendor_subscription(vendor_id):
     conn = get_db_connection()
     c = conn.cursor()
     try:
+        current_vertical = vendor_vertical(c, vendor_id)
         def to_int_min(value, default_val, min_val):
             try:
                 if value is None:
@@ -2103,7 +2136,11 @@ def update_vendor_subscription(vendor_id):
                 r = c.fetchone()
                 bundle = r[0] if r else "default_attendance"
                 features_val = BUNDLE_FEATURES.get(bundle, [])
-            features_val = json.dumps(normalize_features(features_val))
+            features_val = json.dumps(
+                normalize_features_for_business(current_vertical, features_val)
+                if business_policy(current_vertical)
+                else normalize_features(features_val)
+            )
             setup_fee = data.get("setup_fee") or 0
             plan_type = data.get("plan_type") or "custom"
             subs_cols = get_table_columns(conn, "subscriptions")
@@ -2137,7 +2174,11 @@ def update_vendor_subscription(vendor_id):
         # Handle aliases or logic
         if 'features' in data:
             query += "features = ?, "
-            normalized = normalize_features(data['features'])
+            normalized = (
+                normalize_features_for_business(current_vertical, data['features'])
+                if business_policy(current_vertical)
+                else normalize_features(data['features'])
+            )
             data['features'] = normalized
             features_val = json.dumps(normalized)
             params.append(features_val)
@@ -2433,6 +2474,11 @@ def update_vendor_details(vendor_id):
     from app import socketio, is_testing
     from services.auth_service import authenticate_vendor_access
     data = dict(request.json or {})
+    requested_vertical = str(data.get("vertical") or "").strip().lower()
+    requested_policy = business_policy(requested_vertical) if requested_vertical else None
+    if requested_policy:
+        data["vertical"] = requested_vertical
+        data["frontend_bundle_id"] = requested_policy["frontend_bundle_id"]
     if 'email' in data:
         data['email'] = normalize_login_email(data.get('email'))
         if not is_valid_login_email(data['email']):
@@ -2527,7 +2573,7 @@ def update_vendor_details(vendor_id):
                     getattr(g, "username", "super_admin"),
                 )
             try:
-                if 'vertical' in data and str(data.get('vertical') or '').strip().lower() in {'school', 'hostel'}:
+                if 'vertical' in data and requested_policy:
                     c.execute("SELECT registration_config FROM vendors WHERE id = ?", (vendor_id,))
                     r = c.fetchone()
                     needs_set = False
@@ -2540,18 +2586,9 @@ def update_vendor_details(vendor_id):
                         except Exception:
                             needs_set = True
                     if needs_set:
-                        hostel_flow = str(data.get('vertical') or '').strip().lower() == 'hostel'
-                        default_fields = [
-                            {"field": "student_id", "label": "Resident ID" if hostel_flow else "Student ID", "type": "text", "required": True, "options": []},
-                            {"field": "email", "label": "Resident Email" if hostel_flow else "Student Email", "type": "email", "required": True, "options": []},
-                            {"field": "phone", "label": "Resident Mobile Number" if hostel_flow else "Student Mobile Number", "type": "text", "required": True, "options": []},
-                            {"field": "class_id", "label": "Room/Block" if hostel_flow else "Class/Section", "type": "class_select", "required": True, "options": []}
-                        ]
-                        if hostel_flow:
-                            default_fields[3:3] = [
-                                {"field": "parent_name", "label": "Parent / Guardian Name", "type": "text", "required": False, "options": []},
-                                {"field": "parent_phone", "label": "Parent / Guardian WhatsApp Number", "type": "text", "required": False, "options": []},
-                            ]
+                        default_fields = REGISTRATION_TEMPLATES.get(
+                            requested_policy["registration_template"], []
+                        )
                         rc = json.dumps(default_fields)
                         c.execute("UPDATE vendors SET registration_config = ? WHERE id = ?", (rc, vendor_id))
             except Exception:

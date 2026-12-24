@@ -856,6 +856,8 @@ def list_classes():
     vendor_id, error = authenticate_vendor_access()
     if error:
         return error
+    if str(getattr(g, "user_role", "") or "").lower() in {"user", "student"}:
+        return jsonify({"error": "Student accounts can access only their own attendance"}), 403
     try:
         conn = get_db_connection()
         c = conn.cursor()

@@ -410,7 +410,7 @@ def build_notification_center(conn, principal, limit=40):
             items.extend(_super_admin_items(cursor, principal))
         else:
             features = principal.get("features", set())
-            if "leave_management" in features or "parent_login" in features:
+            if "leave_management" in features:
                 if role in {"student", "user", "parent"} and principal.get("person_id"):
                     items.extend(_personal_leave_items(cursor, principal))
                 else:

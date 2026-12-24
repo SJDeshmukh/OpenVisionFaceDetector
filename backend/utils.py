@@ -23,6 +23,7 @@ from feature_policy import (
     ALL_FEATURES, FEATURE_DEPENDENCIES, normalize_features,
     remove_feature_and_dependents,
 )
+from business_policy import BUNDLE_FEATURES, REGISTRATION_TEMPLATES
 
 # --- Logging Setup ---
 logging.basicConfig(level=logging.INFO)
@@ -33,78 +34,6 @@ _BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.path.dirname(_BACKEND_DIR)
 
 # --- Feature & Template Constants ---
-BUNDLE_FEATURES = {
-    'attendance_ui': ['reports', 'report_detailed', 'mobile_app', 'live_attendance', 'cameras', 'enable_attendance', 'geofencing'],
-    'attendance_payroll_ui': ['reports', 'report_detailed', 'report_payroll', 'mobile_app', 'payroll', 'shifts', 'live_attendance', 'cameras', 'add_shift', 'payable_hours', 'enable_attendance', 'night_shift_logic', 'geofencing', 'whatsapp_alerts'],
-    'enterprise_custom_ui': ['reports', 'report_detailed', 'report_payroll', 'mobile_app', 'payroll', 'shifts', 'live_attendance', 'cameras', 'add_shift', 'payable_hours', 'enable_attendance', 'night_shift_logic', 'geofencing', 'whatsapp_alerts', 'api_access', 'white_labeling', 'employee_reports'],
-    'default_attendance': ['reports', 'report_detailed', 'report_payroll', 'mobile_app', 'payroll', 'shifts', 'live_attendance', 'cameras', 'add_shift', 'payable_hours', 'enable_attendance', 'night_shift_logic', 'geofencing'],
-    'class_attendance_ui': ['reports', 'report_detailed', 'bulk_image_attendance', 'live_attendance', 'cameras', 'enable_attendance', 'classes'],
-    # Legacy AttendX bundle retained for vendors created before institution modes.
-    'attendx_bulk_ui': ['reports', 'report_detailed', 'bulk_image_attendance', 'live_attendance', 'cameras', 'enable_attendance', 'classes', 'payroll', 'parent_login', 'lecture_wise_reports'],
-    'attendx_academic_bulk_ui': ['reports', 'report_detailed', 'bulk_image_attendance', 'live_attendance', 'cameras', 'enable_attendance', 'classes', 'academic_management', 'parent_login', 'parent_alerts', 'lecture_wise_reports'],
-    'attendx_tuition_bulk_ui': ['reports', 'report_detailed', 'bulk_image_attendance', 'live_attendance', 'cameras', 'enable_attendance', 'classes', 'shifts', 'parent_login', 'parent_alerts', 'lecture_wise_reports'],
-    'tapinx_ui': ['reports', 'report_detailed', 'mobile_app', 'live_attendance', 'cameras', 'enable_attendance', 'geofencing', 'parent_alerts', 'checkin_checkout', 'parent_login', 'whatsapp_alerts']
-}
-
-REGISTRATION_TEMPLATES = {
-    "school": [
-        {"field": "student_id", "label": "Student ID", "enabled": True},
-        {"field": "email", "label": "Student Email", "enabled": True, "required": True, "type": "email"},
-        {"field": "phone", "label": "Student Mobile Number", "enabled": True},
-        {"field": "class_section", "label": "Class/Section", "enabled": False}
-    ],
-    "hostel": [
-        {"field": "student_id", "label": "Resident ID", "enabled": True},
-        {"field": "email", "label": "Resident Email", "enabled": True, "required": True, "type": "email"},
-        {"field": "phone", "label": "Resident Mobile Number", "enabled": True},
-        {"field": "parent_name", "label": "Parent / Guardian Name", "enabled": True},
-        {"field": "parent_phone", "label": "Parent / Guardian WhatsApp Number", "enabled": True},
-        {"field": "class_section", "label": "Room/Block", "enabled": False}
-    ],
-    "daily_wages": [
-        {"field": "employee_id", "label": "Employee ID", "enabled": True},
-        {"field": "email", "label": "Employee Email", "enabled": True, "required": True, "type": "email"},
-        {"field": "phone", "label": "Contact Mobile", "enabled": False},
-        {"field": "department", "label": "Department", "enabled": False}
-    ],
-    "class_attendance": [
-        {"field": "student_number", "label": "Student Number", "enabled": True},
-        {"field": "email", "label": "Student Email", "enabled": True, "required": True, "type": "email"},
-        {"field": "class_section", "label": "Class/Section", "enabled": True},
-        {"field": "phone", "label": "Parent Mobile Number", "enabled": False}
-    ],
-    "factory": [
-        {"field": "employee_id", "label": "Employee ID", "enabled": True},
-        {"field": "email", "label": "Employee Email", "enabled": True, "required": True, "type": "email"},
-        {"field": "department", "label": "Department", "enabled": True}
-    ],
-    "bulk_attendance_attendx": [
-        {"field": "student_number", "label": "Student/Employee Number", "enabled": True},
-        {"field": "email", "label": "Email", "enabled": True, "required": True, "type": "email"},
-        {"field": "class_section", "label": "Class/Department", "enabled": True},
-        {"field": "daily_wage", "label": "Daily Wage", "enabled": True},
-        {"field": "phone", "label": "Parent/Contact Mobile", "enabled": True}
-    ],
-    "school_college_bulk_attendance": [
-        {"field": "student_id", "label": "Admission Number", "enabled": True},
-        {"field": "email", "label": "Student Email", "enabled": True, "required": True, "type": "email"},
-        {"field": "phone", "label": "Student Mobile Number", "enabled": True},
-        {"field": "class_id", "label": "Class / Division", "enabled": True, "required": True, "type": "class_select"}
-    ],
-    "tuition_bulk_attendance": [
-        {"field": "student_id", "label": "Student ID", "enabled": True},
-        {"field": "email", "label": "Student Email", "enabled": True, "required": True, "type": "email"},
-        {"field": "phone", "label": "Parent / Student Mobile", "enabled": True},
-        {"field": "class_id", "label": "Batch", "enabled": True, "required": True, "type": "class_select"}
-    ],
-    "checkin_checkout_tapinx": [
-        {"field": "student_id", "label": "Student ID", "enabled": True},
-        {"field": "email", "label": "Email", "enabled": True, "required": True, "type": "email"},
-        {"field": "phone", "label": "Parent Mobile Number", "enabled": True},
-        {"field": "class_section", "label": "Class/Section", "enabled": True}
-    ]
-}
-
 # --- Configuration & Globals ---
 DATABASE_URL = os.environ.get("DATABASE_URL")
 LOW_RAM_MODE = str(os.environ.get("LOW_RAM_MODE", "0")).strip().lower() in ("1", "true", "yes", "y")

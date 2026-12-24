@@ -20,10 +20,17 @@ def test_legacy_staff_receives_safe_navigation_default():
     assert staff_can_access(None, "hostel_allocation") is False
 
 
-def test_navigation_is_canonical_and_leave_management_is_required():
+def test_navigation_is_canonical_and_leave_management_is_independent():
     result = normalize_staff_nav_items(["reports", "dashboard", "reports"])
-    assert result == ["dashboard", "reports", "leave_management"]
+    assert result == ["dashboard", "reports"]
     assert json.loads(serialize_staff_nav_items(result)) == result
+
+
+def test_staff_navigation_works_when_leave_management_is_disabled():
+    stored = serialize_staff_nav_items(["dashboard", "attendance", "leave_management"])
+    assert load_staff_nav_items_for_features(stored, ["enable_attendance"]) == [
+        "dashboard", "attendance",
+    ]
 
 
 def test_unknown_navigation_item_is_rejected():
@@ -56,8 +63,8 @@ def test_resident_academic_setup_requires_its_vendor_feature():
 def test_direct_assignment_rejects_disabled_vendor_feature():
     with pytest.raises(ValueError, match="not enabled.*hostel_allocation"):
         normalize_staff_nav_items_for_features(
-            ["dashboard", "leave_management", "hostel_allocation"],
-            ["leave_management"],
+            ["dashboard", "hostel_allocation"],
+            [],
         )
 
 

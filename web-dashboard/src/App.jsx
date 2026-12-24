@@ -126,9 +126,9 @@ const InstitutionManagementRoute = ({ children }) => {
 };
 
 const StaffNavigationRoute = ({ navKey, children }) => {
-  const { staffSession } = useAuth();
+  const { user, staffSession } = useAuth();
   if (!staffSession || staffCanAccessNav(staffSession, navKey)) return children;
-  return <Navigate to="/leave-management" replace />;
+  return <Navigate to={roleHomePath(user, { staffSession })} replace />;
 };
 
 const PeopleRoute = () => {
@@ -230,7 +230,7 @@ function App() {
               <Route element={<ProtectedRoute allowedRoles={['year_admin', 'branch_admin']} />}>
                 <Route path="/audit-logs" element={<AuditLogs />} />
               </Route>
-              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin', 'branch_admin', 'rector', 'hod', 'user', 'student', 'staff']} />}>
+              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin', 'branch_admin', 'rector', 'hod', 'staff']} />}>
                 <Route path="/classes" element={<InstitutionClassesRoute><StaffNavigationRoute navKey="classes"><FeatureRoute anyOf={['classes', 'bulk_image_attendance']}><Classes /></FeatureRoute></StaffNavigationRoute></InstitutionClassesRoute>} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin', 'branch_admin']} />}>
@@ -262,11 +262,11 @@ function App() {
                 <Route path="/academic-reports" element={<FeatureRoute anyOf={['bulk_image_attendance', 'classes', 'lecture_wise_reports']}><AcademicReports /></FeatureRoute>} />
                 <Route path="/exam-rooms" element={<InstitutionManagementRoute><FeatureRoute anyOf={['bulk_image_attendance', 'classes', 'academic_management']}><ExamRooms /></FeatureRoute></InstitutionManagementRoute>} />
               </Route>
-              {/* Admin/Rector/HOD/Faculty Routes */}
-              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'rector', 'hod', 'user', 'student', 'staff']} />}>
+              {/* Administrative and delegated-staff routes. Student accounts are
+                  intentionally excluded so direct URLs cannot expose tenant-wide data. */}
+              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'rector', 'hod', 'staff']} />}>
                 <Route path="/dashboard" element={<StaffNavigationRoute navKey="dashboard"><Dashboard /></StaffNavigationRoute>} />
                 <Route path="/people" element={<StaffNavigationRoute navKey="people"><PeopleRoute /></StaffNavigationRoute>} />
-                <Route path="/attendance" element={<StaffNavigationRoute navKey="attendance"><Attendance /></StaffNavigationRoute>} />
                 <Route path="/cameras" element={<StaffNavigationRoute navKey="cameras"><FeatureRoute anyOf={['cameras']}><Cameras /></FeatureRoute></StaffNavigationRoute>} />
                 <Route path="/reports" element={<StaffNavigationRoute navKey="reports"><FeatureRoute anyOf={['reports', 'report_detailed', 'report_payroll', 'lecture_wise_reports', 'parent_login']}><Reports /></FeatureRoute></StaffNavigationRoute>} />
                 <Route path="/settings" element={<StaffNavigationRoute navKey="settings"><Settings /></StaffNavigationRoute>} />
@@ -275,14 +275,19 @@ function App() {
                 <Route path="/live-attendance" element={<StaffNavigationRoute navKey="live_attendance"><FeatureRoute anyOf={['live_attendance']}><LiveAttendance /></FeatureRoute></StaffNavigationRoute>} />
                 <Route path="/resident-academic-setup" element={<StaffNavigationRoute navKey="academic_management"><FeatureRoute anyOf={['academic_management']}><AcademicManagement /></FeatureRoute></StaffNavigationRoute>} />
                 <Route path="/faces" element={<StaffNavigationRoute navKey="faces"><FeatureRoute anyOf={['bulk_image_attendance', 'classes']}><Faces /></FeatureRoute></StaffNavigationRoute>} />
-                <Route path="/leave-management" element={<StaffNavigationRoute navKey="leave_management"><FeatureRoute anyOf={['leave_management', 'parent_login']}><LeaveManagement /></FeatureRoute></StaffNavigationRoute>} />
                 <Route path="/face-reset-requests" element={<StaffNavigationRoute navKey="face_reset_requests"><FaceResetRoute /></StaffNavigationRoute>} />
                 <Route path="/hostel-alerts" element={<StaffNavigationRoute navKey="hostel_alerts"><HostelAlertsRoute /></StaffNavigationRoute>} />
                 <Route path="/hostel-allocation" element={<HostelAllocationRoute />} />
               </Route>
 
-              {/* Shared/User Routes */}
-              <Route element={<ProtectedRoute allowedRoles={['admin', 'user', 'student', 'vendor_admin', 'owner', 'staff']} />}>
+              {/* Personal attendance and the optional leave module are the only
+                  regular student/user web routes. */}
+              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'rector', 'hod', 'user', 'student', 'staff']} />}>
+                <Route path="/attendance" element={<StaffNavigationRoute navKey="attendance"><Attendance /></StaffNavigationRoute>} />
+                <Route path="/leave-management" element={<StaffNavigationRoute navKey="leave_management"><FeatureRoute anyOf={['leave_management']}><LeaveManagement /></FeatureRoute></StaffNavigationRoute>} />
+              </Route>
+
+              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'staff']} />}>
                 <Route path="/users" element={<StaffNavigationRoute navKey="people"><People /></StaffNavigationRoute>} />
               </Route>
             </Route>

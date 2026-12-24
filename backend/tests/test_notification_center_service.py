@@ -122,6 +122,24 @@ def test_student_leave_feed_is_person_scoped_and_read_receipts_are_isolated():
     assert build_notification_center(conn, other_principal)[0]["read"] is False
 
 
+def test_parent_login_feature_does_not_enable_leave_notifications():
+    conn = _connection()
+    conn.execute("INSERT INTO faces VALUES (1, 7, 'Asha', 'CSE', NULL)")
+    conn.execute(
+        "INSERT INTO leave_requests VALUES (20, 7, 1, 'medical', '2026-11-20', '2026-11-20', 'approved', NULL, '2026-11-18')"
+    )
+    principal = {
+        "vendor_id": 7,
+        "scope_vendor_id": 7,
+        "principal_key": "student:asha@example.com",
+        "role": "student",
+        "person_id": 1,
+        "features": {"parent_login"},
+    }
+
+    assert build_notification_center(conn, principal) == []
+
+
 def test_hod_only_receives_current_stage_for_matching_department():
     conn = _connection()
     conn.executemany(

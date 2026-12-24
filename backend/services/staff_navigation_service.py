@@ -28,7 +28,7 @@ STAFF_NAV_ITEMS = (
 # PIN staff accounts are created as leave approvers. Existing rows have no saved
 # navigation value, so keep their safe, useful landing pages during migration.
 DEFAULT_STAFF_NAV_ITEMS = ("dashboard", "leave_management")
-REQUIRED_STAFF_NAV_ITEMS = ("leave_management",)
+REQUIRED_STAFF_NAV_ITEMS = ()
 
 # Base pages exist for every vendor. Every other page requires at least one of
 # the listed subscription features before SuperAdmin may assign it to staff.
