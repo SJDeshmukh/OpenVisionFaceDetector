@@ -828,10 +828,13 @@ def _ensure_class_batch_tables(conn):
                     vendor_id INTEGER,
                     class_id INTEGER,
                     exam_session_id INTEGER,
+                    lecture_id INTEGER,
                     class_year TEXT,
                     division TEXT,
                     branch TEXT,
                     status TEXT DEFAULT 'active',
+                    submitted_by TEXT,
+                    submitted_at TIMESTAMP,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
@@ -854,10 +857,13 @@ def _ensure_class_batch_tables(conn):
                     vendor_id INTEGER,
                     class_id INTEGER,
                     exam_session_id INTEGER,
+                    lecture_id INTEGER,
                     class_year TEXT,
                     division TEXT,
                     branch TEXT,
                     status TEXT DEFAULT 'active',
+                    submitted_by TEXT,
+                    submitted_at DATETIME,
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
             """)
@@ -873,6 +879,18 @@ def _ensure_class_batch_tables(conn):
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+        for column in ("lecture_id INTEGER", "submitted_by TEXT", "submitted_at TIMESTAMP"):
+            try:
+                if is_pg:
+                    c.execute(f"ALTER TABLE class_batches ADD COLUMN IF NOT EXISTS {column}")
+                else:
+                    c.execute(f"ALTER TABLE class_batches ADD COLUMN {column}")
+            except Exception:
+                pass
+        try:
+            c.execute("CREATE INDEX IF NOT EXISTS idx_class_batches_lecture ON class_batches(vendor_id, lecture_id, status)")
+        except Exception:
+            pass
         conn.commit()
     except Exception:
         pass

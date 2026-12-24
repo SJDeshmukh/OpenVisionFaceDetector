@@ -11,6 +11,7 @@ from services.login_identity_service import (
     kiosk_vendor_id_for_username,
 )
 from services.login_policy_service import can_use_password_login, uses_passwordless_web_login
+from services.tenant_identity_service import tenant_email_exists, tenant_username
 from services.vendor_web_auth_policy_service import (
     allows_password_auth,
     allows_password_auth_for_role,
@@ -446,7 +447,7 @@ def get_current_user():
     conn.close()
     
     return jsonify({
-        "username": username,
+        "username": user_dict.get("login_email") or username,
         "role": user_dict['role'],
         "vendor_id": vendor_id,
         "company_id": company_id,
@@ -475,6 +476,7 @@ def login():
     challenge_id = str(data.get("email_challenge_id") or "").strip()
     verification_code = str(data.get("email_code") or "").strip()
     has_email_code = bool(challenge_id and verification_code)
+    requested_vendor_id = data.get("vendor_id")
     features = []
 
     if not username or (not password and not has_email_code):
@@ -492,8 +494,52 @@ def login():
         
     c = conn.cursor()
     try:
-        c.execute("SELECT * FROM system_users WHERE LOWER(username) = LOWER(?)", (login_identity,))
-        user = c.fetchone()
+        if is_valid_login_email(login_identity):
+            c.execute(
+                """SELECT su.*, v.company_name, v.vertical
+                     FROM system_users su LEFT JOIN vendors v ON v.id = su.vendor_id
+                    WHERE LOWER(COALESCE(NULLIF(su.login_email, ''), su.username)) = LOWER(?)
+                    ORDER BY v.company_name, su.vendor_id""",
+                (login_identity,),
+            )
+            candidates = c.fetchall() or []
+            candidate_dicts = [dict(row) if hasattr(row, "keys") else row for row in candidates]
+            if requested_vendor_id not in (None, ""):
+                try:
+                    selected_vendor_id = int(requested_vendor_id)
+                except (TypeError, ValueError):
+                    conn.close()
+                    return jsonify({"error": "Invalid organization selection"}), 400
+                candidate_dicts = [
+                    row for row in candidate_dicts
+                    if isinstance(row, dict) and int(row.get("vendor_id") or 0) == selected_vendor_id
+                ]
+            elif len(candidate_dicts) > 1:
+                # Never disclose tenant memberships merely because someone knows
+                # an email address.  Offer the organization chooser only after
+                # the supplied password has authenticated at least two accounts.
+                authenticated = [
+                    row for row in candidate_dicts
+                    if isinstance(row, dict) and password and verify_password(password, row.get("password"))
+                ]
+                if len(authenticated) > 1:
+                    accounts = [{
+                        "vendor_id": row.get("vendor_id"),
+                        "organization": row.get("company_name") or f"Organization {row.get('vendor_id')}",
+                        "vertical": row.get("vertical"),
+                        "role": row.get("role"),
+                    } for row in authenticated]
+                    conn.close()
+                    return jsonify({
+                        "error": "Select the organization you want to open",
+                        "code": "ACCOUNT_SELECTION_REQUIRED",
+                        "accounts": accounts,
+                    }), 409
+                candidate_dicts = authenticated
+            user = candidate_dicts[0] if candidate_dicts else None
+        else:
+            c.execute("SELECT * FROM system_users WHERE LOWER(username) = LOWER(?)", (login_identity,))
+            user = c.fetchone()
     except Exception as e:
         # Fallback for uninitialized DB or other errors
         logger.error(f"Initial login query failed: {e}")
@@ -1106,7 +1152,7 @@ def login():
                      return jsonify({
                         "status": "success",
                         "role": user["role"],
-                        "username": user["username"],
+                        "username": user.get("login_email") or user["username"],
                         "token": token,
                         "redirect_url": "/recharge",
                         "warning": "Subscription Expired",
@@ -1255,7 +1301,7 @@ def login():
         resp = make_response(jsonify({
             "status": "success",
             "role": user["role"],
-            "username": user["username"],
+            "username": user.get("login_email") or user["username"],
             "token": token,  # kept for mobile / backward compat
             "vendor_id": user_vendor_id,
             "person_id": user.get("person_id"),
@@ -1343,23 +1389,23 @@ def register_user():
             from services.academic_access_service import year_admin_has_active_scope
             if not year_admin_has_active_scope(conn, target_vendor_id, g.username):
                 return jsonify({"error": "An active academic year scope is required to create faculty"}), 403
-        c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (username,))
-        if c.fetchone():
-            return jsonify({"error": "Email address is already registered"}), 409
+        if tenant_email_exists(conn, target_vendor_id, username):
+            return jsonify({"error": "Email address is already registered for this institution"}), 409
+        account_key = tenant_username(conn, target_vendor_id, username)
         if role in STAFF_ROLES:
             assert_capacity(conn, target_vendor_id, "staff_users")
         if role == "faculty":
             c.execute(
                 """INSERT INTO system_users
-                       (username, password, password_plain, role, vendor_id,
+                       (username, login_email, password, password_plain, role, vendor_id,
                         has_set_password, force_password_change)
-                   VALUES (?, NULL, NULL, ?, ?, 0, 0)""",
-                (username, role, target_vendor_id),
+                   VALUES (?, ?, NULL, NULL, ?, ?, 0, 0)""",
+                (account_key, username, role, target_vendor_id),
             )
         else:
             c.execute(
-                "INSERT INTO system_users (username, password, password_plain, role, vendor_id) VALUES (?, ?, NULL, ?, ?)",
-                (username, hash_password(password), role, target_vendor_id),
+                "INSERT INTO system_users (username, login_email, password, password_plain, role, vendor_id) VALUES (?, ?, ?, NULL, ?, ?)",
+                (account_key, username, hash_password(password), role, target_vendor_id),
             )
         conn.commit()
         log_audit(

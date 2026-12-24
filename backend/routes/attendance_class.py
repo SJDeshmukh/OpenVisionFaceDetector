@@ -9,7 +9,7 @@ import logging
 from flask import Blueprint, request, jsonify
 from utils import (
     get_db_connection, _ensure_class_batch_tables,
-    _VENDOR_EMB_CACHE, invalidate_vendor_emb_cache, decode_image_to_bgr
+    _VENDOR_EMB_CACHE, invalidate_vendor_emb_cache, decode_image_to_bgr, log_audit
 )
 import cv2
 from services.face_service import (
@@ -28,6 +28,7 @@ from services.academic_access_service import (
     class_in_academic_actor_scope,
     faculty_can_access_class,
     faculty_can_access_student,
+    faculty_can_use_class_subject,
 )
 from utils import require_feature
 from services.person_scope_service import class_scope_matches, person_type_for, vendor_vertical
@@ -41,13 +42,64 @@ from services.exam_session_service import (
 from middleware.validation import validate_request
 from schemas import (
     ClassBatchStartSchema, ClassBatchAddSchema, 
-    ClassBatchCommitSchema, ClassBatchStatusSchema
+    ClassBatchCommitSchema, ClassBatchStatusSchema, ClassBatchFinalizeSchema
 )
 from flask import Blueprint, request, jsonify, g
 
 attendance_class_bp = Blueprint('attendance_class_bp', __name__)
 logger = logging.getLogger(__name__)
 MAX_CLASS_BATCH_IMAGE_BYTES = 20 * 1024 * 1024
+
+
+def _decode_stored_image(image_b64):
+    if not image_b64:
+        return None
+    encoded = image_b64.split(',', 1)[1] if ',' in image_b64 else image_b64
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        return None
+    if not raw or len(raw) > MAX_CLASS_BATCH_IMAGE_BYTES:
+        return None
+    return cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+
+
+def _render_final_assignment_evidence(image_b64, faces_json):
+    """Render immutable-looking proof from the final server-side assignments."""
+    image = _decode_stored_image(image_b64)
+    if image is None or image.size == 0:
+        return None
+    try:
+        faces = json.loads(faces_json or '[]')
+    except (TypeError, ValueError):
+        faces = []
+    height, width = image.shape[:2]
+    for face in faces:
+        box = face.get('box') or face.get('bbox') or []
+        if len(box) != 4:
+            continue
+        try:
+            x1, y1, x2, y2 = [int(round(float(value))) for value in box]
+        except (TypeError, ValueError):
+            continue
+        x1, y1 = max(0, min(width - 1, x1)), max(0, min(height - 1, y1))
+        x2, y2 = max(x1 + 1, min(width, x2)), max(y1 + 1, min(height, y2))
+        assigned_name = str(face.get('assigned_name') or '').strip()
+        label = assigned_name or 'Unknown'
+        # OpenCV's built-in font is ASCII-only. Preserve a readable fallback
+        # without allowing arbitrary text to affect file paths or markup.
+        safe_label = label.encode('ascii', 'ignore').decode('ascii').strip()[:48] or ('Student' if assigned_name else 'Unknown')
+        color = (46, 160, 67) if assigned_name else (100, 116, 139)
+        thickness = max(2, width // 700)
+        cv2.rectangle(image, (x1, y1), (x2, y2), color, thickness, cv2.LINE_AA)
+        font_scale = max(0.45, min(0.85, width / 1400.0))
+        (text_width, text_height), baseline = cv2.getTextSize(safe_label, cv2.FONT_HERSHEY_DUPLEX, font_scale, 1)
+        tag_top = max(0, y1 - text_height - baseline - 10)
+        tag_right = min(width, x1 + text_width + 12)
+        cv2.rectangle(image, (x1, tag_top), (tag_right, y1), (20, 25, 32), -1)
+        cv2.putText(image, safe_label, (x1 + 6, max(text_height + 2, y1 - baseline - 5)), cv2.FONT_HERSHEY_DUPLEX, font_scale, (255, 255, 255), 1, cv2.LINE_AA)
+    ok, encoded = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    return encoded.tobytes() if ok else None
 
 
 def _class_batch_scope_allowed(
@@ -775,6 +827,160 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
         "learning_outcomes": learning_outcomes,
     })
 
+
+@attendance_class_bp.route("/class-batch/finalize-evidence", methods=["POST"])
+@require_feature("bulk_image_attendance")
+@require_auth()
+@validate_request(ClassBatchFinalizeSchema)
+def class_batch_finalize_evidence(valid_data: ClassBatchFinalizeSchema):
+    """Bind retained classroom photos to attendance only after a successful mark."""
+    vendor_id = g.vendor_id
+    role = str(g.user_role or '').lower()
+    if role not in {'faculty', 'branch_admin', 'year_admin'}:
+        return jsonify({"error": "Only the assigned faculty member can submit attendance evidence"}), 403
+    conn = get_db_connection()
+    _ensure_class_batch_tables(conn)
+    c = conn.cursor()
+    c.execute(
+        """SELECT class_id, exam_session_id, class_year, division, branch, status
+           FROM class_batches WHERE id = ? AND vendor_id = ?""",
+        (valid_data.batch_id, vendor_id),
+    )
+    batch = c.fetchone()
+    if not batch or not _class_batch_scope_allowed(
+        conn, batch[2], batch[3], batch[4], class_id=batch[0],
+        exam_session_id=batch[1], write=True,
+    ):
+        conn.close()
+        return jsonify({"error": "Attendance image session not found"}), 404
+
+    if valid_data.lecture_id is not None:
+        if batch[1] not in (None, ''):
+            conn.close()
+            return jsonify({"error": "An examination batch cannot be attached to a lecture"}), 409
+        c.execute(
+            """SELECT class_id, class_year, division, branch, subject FROM lectures
+               WHERE id = ? AND vendor_id = ?""",
+            (int(valid_data.lecture_id), vendor_id),
+        )
+        lecture = c.fetchone()
+        if not lecture:
+            conn.close()
+            return jsonify({"error": "Lecture not found"}), 404
+        same_class = (
+            (batch[0] is not None and lecture[0] is not None and int(batch[0]) == int(lecture[0]))
+            or (
+                str(batch[2] or '').strip().lower() == str(lecture[1] or '').strip().lower()
+                and str(batch[3] or '').strip().lower() == str(lecture[2] or '').strip().lower()
+                and str(batch[4] or '').strip().lower() == str(lecture[3] or '').strip().lower()
+            )
+        )
+        assigned_to_subject = faculty_can_use_class_subject(
+            c, vendor_id, g.username, lecture[1], lecture[2], lecture[3], lecture[4],
+        )
+        c.execute(
+            "SELECT 1 FROM lecture_attendance WHERE vendor_id = ? AND lecture_id = ? LIMIT 1",
+            (vendor_id, int(valid_data.lecture_id)),
+        )
+        if not same_class or not assigned_to_subject or not c.fetchone():
+            conn.close()
+            return jsonify({"error": "Mark attendance before retaining classroom photos"}), 409
+        c.execute(
+            """UPDATE class_batches SET lecture_id = ?, status = 'submitted',
+                      submitted_by = ?, submitted_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND vendor_id = ?""",
+            (int(valid_data.lecture_id), str(g.username or ''), valid_data.batch_id, vendor_id),
+        )
+    else:
+        if batch[1] is None or int(batch[1]) != int(valid_data.exam_session_id):
+            conn.close()
+            return jsonify({"error": "The image batch does not belong to this examination room"}), 409
+        c.execute(
+            """SELECT 1 FROM academic_exam_attendance
+               WHERE vendor_id = ? AND exam_session_id = ? AND status = 'present' LIMIT 1""",
+            (vendor_id, int(valid_data.exam_session_id)),
+        )
+        if not c.fetchone():
+            conn.close()
+            return jsonify({"error": "Mark attendance before retaining classroom photos"}), 409
+        c.execute(
+            """UPDATE class_batches SET status = 'submitted', submitted_by = ?,
+                      submitted_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND vendor_id = ?""",
+            (str(g.username or ''), valid_data.batch_id, vendor_id),
+        )
+    conn.commit()
+    conn.close()
+    log_audit(
+        "bulk_attendance_evidence_submitted",
+        details={
+            "batch_id": valid_data.batch_id,
+            "lecture_id": valid_data.lecture_id,
+            "exam_session_id": valid_data.exam_session_id,
+        },
+        target_vendor_id=vendor_id,
+        module="bulk_attendance",
+        after={"status": "submitted", "submitted_by": str(g.username or '')},
+    )
+    return jsonify({"ok": True, "batch_id": valid_data.batch_id, "status": "submitted"})
+
+
+@attendance_class_bp.route("/class-batch/evidence", methods=["GET"])
+@require_feature("bulk_image_attendance")
+@require_auth()
+def class_batch_evidence():
+    """List submitted proof photos without returning large image payloads."""
+    lecture_id = request.args.get('lecture_id', type=int)
+    exam_session_id = request.args.get('exam_session_id', type=int)
+    if bool(lecture_id) == bool(exam_session_id):
+        return jsonify({"error": "Select exactly one lecture or examination room"}), 400
+    conn = get_db_connection()
+    _ensure_class_batch_tables(conn)
+    c = conn.cursor()
+    if lecture_id:
+        c.execute(
+            """SELECT id, class_id, exam_session_id, class_year, division, branch,
+                      submitted_by, submitted_at
+               FROM class_batches
+               WHERE vendor_id = ? AND lecture_id = ? AND status = 'submitted'
+               ORDER BY submitted_at DESC, created_at DESC""",
+            (g.vendor_id, lecture_id),
+        )
+    else:
+        c.execute(
+            """SELECT id, class_id, exam_session_id, class_year, division, branch,
+                      submitted_by, submitted_at
+               FROM class_batches
+               WHERE vendor_id = ? AND exam_session_id = ? AND status = 'submitted'
+               ORDER BY submitted_at DESC, created_at DESC""",
+            (g.vendor_id, exam_session_id),
+        )
+    batches = c.fetchall() or []
+    payload = []
+    for batch in batches:
+        if not _class_batch_scope_allowed(
+            conn, batch[3], batch[4], batch[5], class_id=batch[1], exam_session_id=batch[2],
+        ):
+            continue
+        c.execute(
+            "SELECT id, seq, faces_json, created_at FROM class_batch_items WHERE batch_id = ? ORDER BY seq",
+            (batch[0],),
+        )
+        for item in c.fetchall() or []:
+            try:
+                faces = json.loads(item[2] or '[]')
+            except (TypeError, ValueError):
+                faces = []
+            labels = [str(face.get('assigned_name')).strip() for face in faces if face.get('assigned_name')]
+            payload.append({
+                "item_id": item[0], "batch_id": batch[0], "sequence": item[1],
+                "student_names": labels, "recognized_count": len(labels),
+                "detected_count": len(faces), "captured_at": item[3],
+                "submitted_by": batch[6], "submitted_at": batch[7],
+            })
+    conn.close()
+    return jsonify({"items": payload, "count": len(payload)})
+
 @attendance_class_bp.route("/class-batch/status", methods=["GET"])
 @require_feature("bulk_image_attendance")
 @require_auth()
@@ -820,7 +1026,9 @@ def class_batch_item_image(item_id):
     # putting tokens in image URLs leaks them into browser/proxy logs.
     vendor_id = g.vendor_id
 
-    image_type = request.args.get('type', 'raw') # 'raw' or 'annotated'
+    image_type = request.args.get('type', 'raw') # raw, annotated, or final
+    if image_type not in {'raw', 'annotated', 'final'}:
+        return jsonify({"error": "Unsupported image type"}), 400
     
     conn = get_db_connection()
     _ensure_class_batch_tables(conn)
@@ -829,7 +1037,7 @@ def class_batch_item_image(item_id):
     # Verify that the item belongs to a batch owned by this vendor
     c.execute("""
         SELECT i.image_b64, i.annotated_b64, b.class_id, b.exam_session_id,
-               b.class_year, b.division, b.branch
+               b.class_year, b.division, b.branch, i.faces_json, b.status
         FROM class_batch_items i
         JOIN class_batches b ON i.batch_id = b.id
         WHERE i.id = ? AND b.vendor_id = ?
@@ -847,6 +1055,14 @@ def class_batch_item_image(item_id):
         
     # A completed scan may legitimately have no annotated image (for example
     # when no faces were found). In that case still show the uploaded image.
+    if image_type == 'final':
+        if str(row[8] or '').lower() != 'submitted':
+            return jsonify({"error": "Final attendance evidence is not available"}), 404
+        rendered = _render_final_assignment_evidence(row[0], row[7])
+        if not rendered:
+            return jsonify({"error": "image not available"}), 404
+        from flask import Response
+        return Response(rendered, mimetype="image/jpeg")
     img_b64 = (row[1] or row[0]) if image_type == 'annotated' else row[0]
     
     if not img_b64:
@@ -873,7 +1089,7 @@ def class_batch_clear():
     if not bid: return jsonify({"error": "batch_id required"}), 400
     conn = get_db_connection(); _ensure_class_batch_tables(conn); c = conn.cursor()
     c.execute(
-        "SELECT class_id, exam_session_id, class_year, division, branch FROM class_batches WHERE id = ? AND vendor_id = ?",
+        "SELECT class_id, exam_session_id, class_year, division, branch, status FROM class_batches WHERE id = ? AND vendor_id = ?",
         (bid, vendor_id),
     )
     batch = c.fetchone()
@@ -882,6 +1098,9 @@ def class_batch_clear():
         exam_session_id=batch[1], write=True,
     ):
         conn.close(); return jsonify({"error": "batch not found"}), 404
+    if str(batch[5] or '').lower() == 'submitted':
+        conn.close()
+        return jsonify({"error": "Submitted attendance evidence cannot be cleared from the draft action"}), 409
     c.execute("DELETE FROM class_batch_items WHERE batch_id = ?", (bid,))
     c.execute("DELETE FROM class_batches WHERE id = ? AND vendor_id = ?", (bid, vendor_id))
     conn.commit(); conn.close()

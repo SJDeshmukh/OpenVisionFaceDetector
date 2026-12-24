@@ -14,6 +14,7 @@ import cv2
 
 logger = logging.getLogger(__name__)
 from services.auth_service import authenticate_vendor_access, extract_token, verify_token, check_vendor_status, hash_password, login_email_from_profile
+from services.tenant_identity_service import tenant_email_exists, tenant_username
 import db_factory
 from db_factory import set_row_factory, get_table_columns
 from utils import get_db_connection, LOW_RAM_MODE, _VENDOR_EMB_CACHE, invalidate_vendor_emb_cache, ALL_FEATURES, cache_delete_vendor_prefix, cache_delete, require_feature, cache_get, cache_set, decode_image_to_bgr, decode_image_to_rgb, get_face_augmentations, vendor_has_feature, extract_student_number_from_custom_data, extract_parent_info_from_custom_data, log_audit
@@ -869,8 +870,11 @@ def upload_face():
             if email_cursor.fetchone():
                 return jsonify({"error": "This email address is already registered to another person"}), 409
             email_cursor.execute(
-                "SELECT username FROM system_users WHERE LOWER(username) = LOWER(?) AND (? IS NULL OR person_id IS NULL OR person_id <> ?)",
-                (profile_email, person_id, person_id),
+                """SELECT username FROM system_users
+                    WHERE vendor_id = ?
+                      AND LOWER(COALESCE(NULLIF(login_email, ''), username)) = LOWER(?)
+                      AND (? IS NULL OR person_id IS NULL OR person_id <> ?)""",
+                (vendor_id, profile_email, person_id, person_id),
             )
             if email_cursor.fetchone():
                 return jsonify({"error": "This email address is already used by another login"}), 409
@@ -1481,8 +1485,8 @@ def upload_face():
                     
                     if login_email and (is_student_vertical(vertical) or student_phone):
                         # Check if user already exists
-                        c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (login_email,))
-                        if not c.fetchone():
+                        if not tenant_email_exists(conn, vendor_id, login_email):
+                            account_key = tenant_username(conn, vendor_id, login_email)
                             # Academic students are passwordless; legacy
                             # non-student leave accounts retain mobile access.
                             login_role = 'student' if is_student_vertical(vertical) else 'user'
@@ -1492,15 +1496,15 @@ def upload_face():
                             if login_role == 'student':
                                 c.execute(
                                     f"""INSERT INTO system_users
-                                           (username, password, password_plain, role, vendor_id, person_id,
+                                           (username, login_email, password, password_plain, role, vendor_id, person_id,
                                             has_set_password, force_password_change{is_kiosk_field})
-                                       VALUES (?, NULL, NULL, ?, ?, ?, 0, 0{is_kiosk_val})""",
-                                    (login_email, login_role, vendor_id, new_id)
+                                       VALUES (?, ?, NULL, NULL, ?, ?, ?, 0, 0{is_kiosk_val})""",
+                                    (account_key, login_email, login_role, vendor_id, new_id)
                                 )
                             else:
                                 c.execute(
-                                    f"INSERT INTO system_users (username, password, password_plain, role, vendor_id, person_id{is_kiosk_field}) VALUES (?, ?, NULL, ?, ?, ?{is_kiosk_val})",
-                                    (login_email, hash_password(student_phone), login_role, vendor_id, new_id)
+                                    f"INSERT INTO system_users (username, login_email, password, password_plain, role, vendor_id, person_id{is_kiosk_field}) VALUES (?, ?, ?, NULL, ?, ?, ?{is_kiosk_val})",
+                                    (account_key, login_email, hash_password(student_phone), login_role, vendor_id, new_id)
                                 )
                             # We don't need to commit here if the outer transaction commits
             except Exception as e:

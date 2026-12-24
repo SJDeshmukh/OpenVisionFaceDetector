@@ -43,6 +43,12 @@ firebase_auth_bp = Blueprint("firebase_auth_bp", __name__)
 PROVIDER = "firebase_google"
 
 
+class AccountSelectionRequired(Exception):
+    def __init__(self, accounts):
+        super().__init__("Select the organization you want to open")
+        self.accounts = accounts
+
+
 def _web_redirect_for_account(role, vertical, features, staff=None):
     """Choose only a page the authenticated role and enabled bundle can open."""
     normalized_role = str(role or "").strip().lower()
@@ -160,22 +166,40 @@ def _find_staff_matches(cursor, email):
 
 
 def _find_system_user(cursor, username):
-    cursor.execute("SELECT * FROM system_users WHERE LOWER(username) = LOWER(?)", (username,))
+    cursor.execute(
+        """SELECT * FROM system_users
+             WHERE LOWER(COALESCE(NULLIF(login_email, ''), username)) = LOWER(?)""",
+        (username,),
+    )
     return _row_dict(cursor.fetchone())
 
 
-def _resolve_account(conn, identity):
+def _registered_accounts(cursor, email):
+    cursor.execute(
+        """SELECT su.*, v.company_name, v.vertical
+             FROM system_users su
+             LEFT JOIN vendors v ON v.id = su.vendor_id
+            WHERE LOWER(COALESCE(NULLIF(su.login_email, ''), su.username)) = LOWER(?)
+              AND LOWER(COALESCE(su.role, '')) <> 'super_admin'
+            ORDER BY v.company_name, su.vendor_id""",
+        (email,),
+    )
+    return [_row_dict(row) for row in (cursor.fetchall() or [])]
+
+
+def _resolve_account(conn, identity, requested_vendor_id=None):
     """Resolve a verified Google identity to one pre-registered TapInX account."""
     cursor = conn.cursor()
     cursor.execute(
         """SELECT su.*
              FROM external_auth_identities e
              JOIN system_users su ON LOWER(su.username) = LOWER(e.username)
-            WHERE e.provider = ? AND e.provider_subject = ?""",
-        (PROVIDER, identity["subject"]),
+            WHERE e.provider = ? AND e.provider_subject = ?
+              AND (? IS NULL OR su.vendor_id = ?)""",
+        (PROVIDER, identity["subject"], requested_vendor_id, requested_vendor_id),
     )
     linked = _row_dict(cursor.fetchone())
-    if linked:
+    if linked and requested_vendor_id is not None:
         cursor.execute(
             """UPDATE external_auth_identities
                   SET email = ?, last_login_at = ?
@@ -185,9 +209,31 @@ def _resolve_account(conn, identity):
         return linked
 
     email = identity["email"]
-    account = _find_system_user(cursor, email)
+    registered = _registered_accounts(cursor, email)
+    if requested_vendor_id is not None:
+        registered = [
+            row for row in registered
+            if row.get("vendor_id") is not None and int(row["vendor_id"]) == int(requested_vendor_id)
+        ]
+        if not registered:
+            raise LookupError("This Google email is not registered for the selected organization.")
+    elif len(registered) > 1:
+        raise AccountSelectionRequired([
+            {
+                "vendor_id": row.get("vendor_id"),
+                "organization": row.get("company_name") or f"Organization {row.get('vendor_id')}",
+                "vertical": row.get("vertical"),
+                "role": row.get("role"),
+            }
+            for row in registered
+        ])
+    account = registered[0] if registered else None
     staff_matches = _find_staff_matches(cursor, email)
     face_matches = _find_face_matches(cursor, conn, email)
+    selected_vendor_id = account.get("vendor_id") if account else requested_vendor_id
+    if selected_vendor_id is not None:
+        staff_matches = [row for row in staff_matches if int(row.get("vendor_id") or 0) == int(selected_vendor_id)]
+        face_matches = [row for row in face_matches if int(row.get("vendor_id") or 0) == int(selected_vendor_id)]
 
     staff_vendor_ids = {int(row["vendor_id"]) for row in staff_matches if row.get("vendor_id") is not None}
     face_vendor_ids = {int(row["vendor_id"]) for row in face_matches if row.get("vendor_id") is not None}
@@ -266,8 +312,8 @@ def _resolve_account(conn, identity):
 
     cursor.execute(
         """SELECT provider_subject FROM external_auth_identities
-            WHERE provider = ? AND LOWER(username) = LOWER(?)""",
-        (PROVIDER, account["username"]),
+            WHERE provider = ? AND LOWER(username) = LOWER(?) AND vendor_id = ?""",
+        (PROVIDER, account["username"], account.get("vendor_id")),
     )
     existing_link = cursor.fetchone()
     if existing_link:
@@ -275,6 +321,12 @@ def _resolve_account(conn, identity):
         if str(existing_subject) != identity["subject"]:
             raise ValueError("This TapInX account is linked to another Google account.")
     else:
+        cursor.execute(
+            "SELECT 1 FROM external_auth_identities WHERE provider = ? AND provider_subject = ?",
+            (PROVIDER, identity["subject"]),
+        )
+        subject_already_linked = bool(cursor.fetchone())
+    if not existing_link and not subject_already_linked:
         cursor.execute(
             """INSERT INTO external_auth_identities
                    (provider, provider_subject, username, vendor_id, email, last_login_at)
@@ -366,7 +418,22 @@ def google_login():
             pass
         cursor = conn.cursor()
         try:
-            account = _resolve_account(conn, identity)
+            requested_vendor_id = payload.get("vendor_id")
+            if requested_vendor_id not in (None, ""):
+                try:
+                    requested_vendor_id = int(requested_vendor_id)
+                except (TypeError, ValueError):
+                    return jsonify({"error": "Invalid organization selection"}), 400
+            else:
+                requested_vendor_id = None
+            account = _resolve_account(conn, identity, requested_vendor_id=requested_vendor_id)
+        except AccountSelectionRequired as exc:
+            conn.rollback()
+            return jsonify({
+                "error": str(exc),
+                "code": "ACCOUNT_SELECTION_REQUIRED",
+                "accounts": exc.accounts,
+            }), 409
         except LookupError as exc:
             conn.rollback()
             return jsonify({"error": str(exc), "code": "GOOGLE_ACCOUNT_NOT_REGISTERED"}), 403
@@ -452,7 +519,7 @@ def google_login():
 
         response = make_response(jsonify({
             "status": "success",
-            "username": account["username"],
+            "username": account.get("login_email") or account["username"],
             "role": account["role"],
             "vendor_id": vendor_id,
             "person_id": account.get("person_id"),

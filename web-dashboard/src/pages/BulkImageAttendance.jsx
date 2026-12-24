@@ -59,6 +59,7 @@ const BulkImageAttendance = () => {
     ? `class_batch_id_${principalKey}_${attendanceMode}_${attendanceMode === 'exam' ? selectedExamId || 'unselected' : selectedClass.id || 'unselected'}`
     : null;
   const [batchId, setBatchId] = useState('');
+  const [evidenceSubmitted, setEvidenceSubmitted] = useState(false);
   const [batchItems, setBatchItems] = useState([]);
   const [showWebcam, setShowWebcam] = useState(false);
   const webcamRef = useRef(null);
@@ -133,6 +134,7 @@ const BulkImageAttendance = () => {
     if (batchLsKey) {
       const stored = localStorage.getItem(batchLsKey);
       setBatchId(stored || '');
+      setEvidenceSubmitted(false);
     }
   }, [batchLsKey]);
 
@@ -519,10 +521,11 @@ const BulkImageAttendance = () => {
         const status = await axios.get(`${API_URL}/class-batch/status?batch_id=${batchId}`);
         const batchClassId = status.data?.batch?.class_id;
         const batchExamId = status.data?.batch?.exam_session_id;
+        const isSubmitted = String(status.data?.batch?.status || '').toLowerCase() === 'submitted';
         const matchesScope = attendanceMode === 'exam'
           ? String(batchExamId || '') === String(selectedExamId || '')
           : (!selectedClassRecord?.id || String(batchClassId || '') === String(selectedClassRecord.id));
-        if (matchesScope) {
+        if (matchesScope && !isSubmitted) {
           return batchId; // batch is valid for the selected exact class
         }
       } catch (e) {
@@ -530,6 +533,7 @@ const BulkImageAttendance = () => {
       }
       if (batchLsKey) localStorage.removeItem(batchLsKey);
       setBatchId('');
+      setEvidenceSubmitted(false);
     }
     const res = await axios.post(`${API_URL}/class-batch/start`, {
       ...(attendanceMode === 'exam' ? {
@@ -543,6 +547,7 @@ const BulkImageAttendance = () => {
     if (id) {
       if (batchLsKey) localStorage.setItem(batchLsKey, id);
       setBatchId(id);
+      setEvidenceSubmitted(false);
     }
     return id;
   };
@@ -889,6 +894,18 @@ const BulkImageAttendance = () => {
     }
   };
 
+  const finalizeClassroomEvidence = async () => {
+    const id = batchLsKey ? localStorage.getItem(batchLsKey) : batchId;
+    if (!id) return;
+    await axios.post(`${API_URL}/class-batch/finalize-evidence`, {
+      batch_id: id,
+      ...(attendanceMode === 'exam'
+        ? { exam_session_id: Number(selectedExamId) }
+        : { lecture_id: Number(selectedLectureId) }),
+    });
+    setEvidenceSubmitted(true);
+  };
+
   const endImageSession = async () => {
     const id = batchLsKey ? localStorage.getItem(batchLsKey) : batchId;
     if (!(await confirmDialog(
@@ -898,7 +915,7 @@ const BulkImageAttendance = () => {
 
     setIsEndingSession(true);
     try {
-      if (id) {
+      if (id && !evidenceSubmitted) {
         try {
           await axios.post(`${API_URL}/class-batch/clear`, { batch_id: id });
         } catch (error) {
@@ -917,6 +934,7 @@ const BulkImageAttendance = () => {
       if (batchLsKey) localStorage.removeItem(batchLsKey);
       overridesRef.current.clear();
       setBatchId('');
+      setEvidenceSubmitted(false);
       setBatchItems([]);
       setFaces([]);
       setAssign({});
@@ -956,6 +974,11 @@ const BulkImageAttendance = () => {
     }
     setMarking(prev => ({ ...prev, [f.globalIndex]: true }));
     try {
+      const committed = await commitBatchAssignments({ silent: true });
+      if (!committed.ok) {
+        alert('Save the confirmed face assignments before marking attendance.');
+        return;
+      }
       if (attendanceMode === 'exam' && selectedExamId) {
         const localNow = new Date().toLocaleString('sv-SE').replace(' ', 'T');
         await axios.post(`${API_URL}/academic/exam-sessions/${selectedExamId}/attendance`, {
@@ -984,6 +1007,7 @@ const BulkImageAttendance = () => {
           return [...prev, { person_id: personId, status: 'present', name }];
         });
       }
+      await finalizeClassroomEvidence();
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Mark failed');
     } finally {
@@ -1049,7 +1073,11 @@ const BulkImageAttendance = () => {
 
       if (entries.length > 0) {
         // Persist assignments and teach AdaFace embeddings alongside attendance marking.
-        await commitBatchAssignments({ silent: true });
+        const committed = await commitBatchAssignments({ silent: true });
+        if (!committed.ok) {
+          alert('Attendance was not marked because the confirmed face assignments could not be saved.');
+          return;
+        }
         if (attendanceMode === 'exam' && selectedExamId) {
           const localNow = new Date().toLocaleString('sv-SE').replace(' ', 'T');
           await axios.post(`${API_URL}/academic/exam-sessions/${selectedExamId}/attendance`, {
@@ -1084,6 +1112,7 @@ const BulkImageAttendance = () => {
             return next;
           });
         }
+        await finalizeClassroomEvidence();
       }
     } finally {
       setIsMarkingAll(false);

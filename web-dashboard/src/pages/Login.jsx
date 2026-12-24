@@ -89,6 +89,8 @@ const Login = () => {
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [accountChoices, setAccountChoices] = useState([]);
+  const [accountChoiceMode, setAccountChoiceMode] = useState('google');
   const [pinLoading, setPinLoading] = useState(false);
   const [showPasswordChange, setShowPasswordChange] = useState(false);
   const [newPassword, setNewPassword] = useState('');
@@ -186,6 +188,11 @@ const Login = () => {
     setLoading(true);
     try {
       const result = await login(username, password);
+      if (result.requiresAccountSelection) {
+        setAccountChoiceMode('password');
+        setAccountChoices(result.accounts || []);
+        return;
+      }
       if (result.requiresEmailOtp) {
         setEmailChallengeId(result.challengeId || '');
         setMaskedEmail(result.maskedEmail || username);
@@ -200,6 +207,25 @@ const Login = () => {
       } else {
         setError(result.error);
       }
+    } finally {
+      authActionInFlightRef.current = false;
+      setLoading(false);
+    }
+  };
+
+  const handlePasswordOrganization = async (vendorId) => {
+    if (authActionInFlightRef.current) return;
+    authActionInFlightRef.current = true;
+    setLoading(true);
+    setError('');
+    try {
+      const result = await login(username, password, null, vendorId);
+      if (!result.success) {
+        setError(result.error || 'Unable to sign in');
+        return;
+      }
+      setAccountChoices([]);
+      await completePasswordLogin(result);
     } finally {
       authActionInFlightRef.current = false;
       setLoading(false);
@@ -258,17 +284,23 @@ const Login = () => {
     }
   };
 
-  const handleGoogleLogin = async () => {
+  const handleGoogleLogin = async (vendorId = null) => {
     if (authActionInFlightRef.current) return;
     authActionInFlightRef.current = true;
     setError('');
     setGoogleLoading(true);
     try {
-      const result = await googleLogin();
+      const result = await googleLogin(vendorId);
+      if (result.requiresAccountSelection) {
+        setAccountChoiceMode('google');
+        setAccountChoices(result.accounts || []);
+        return;
+      }
       if (!result.success) {
         setError(result.error);
         return;
       }
+      setAccountChoices([]);
       let storedUser = {};
       try { storedUser = JSON.parse(localStorage.getItem('user') || '{}'); } catch { storedUser = {}; }
       const target = redirectTarget || internalRedirect(result.redirect_url) || roleHomePath({
@@ -482,6 +514,30 @@ const Login = () => {
                     </motion.div>
                   )}
                 </AnimatePresence>
+
+                {accountChoices.length > 0 && (
+                  <div className="space-y-2 rounded-xl p-3" style={{ background: 'rgba(124,58,255,0.1)', border: '1px solid rgba(182,154,255,0.28)' }}>
+                    <p className="text-sm font-semibold text-white">Choose an organization</p>
+                    <p className="text-xs" style={{ color: '#A7ABB2' }}>This Google account belongs to more than one organization.</p>
+                    {accountChoices.map((account) => (
+                      <button
+                        key={`${account.vendor_id}-${account.role}`}
+                        type="button"
+                        disabled={googleLoading}
+                        onClick={() => (
+                          accountChoiceMode === 'password'
+                            ? handlePasswordOrganization(account.vendor_id)
+                            : handleGoogleLogin(account.vendor_id)
+                        )}
+                        className="w-full rounded-lg px-3 py-2 text-left transition-colors"
+                        style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.1)' }}
+                      >
+                        <span className="block text-sm font-medium text-white">{account.organization}</span>
+                        <span className="block text-xs capitalize" style={{ color: '#A7ABB2' }}>{String(account.role || '').replaceAll('_', ' ')}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <Field label="Email" icon={User} type="text"
                   value={username} onChange={e => setUsername(e.target.value)}

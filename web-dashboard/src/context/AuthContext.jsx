@@ -70,6 +70,7 @@ export const AuthProvider = ({ children }) => {
   const transitionLockRef = useRef(false);
   const logoutTransitionActiveRef = useRef(false);
   const logoutRequestRef = useRef(null);
+  const pendingGoogleTokenRef = useRef(null);
 
   const clearSensitiveCaches = useCallback(() => {
     for (const key of Object.keys(localStorage)) {
@@ -358,7 +359,7 @@ export const AuthProvider = ({ children }) => {
     };
   }, [Boolean(user), staffSession?.access_token]);
 
-  const login = async (username, password, emailVerification = null) => {
+  const login = async (username, password, emailVerification = null, vendorId = null) => {
     try {
       let deviceId = localStorage.getItem('web_device_id');
       if (!deviceId) {
@@ -368,6 +369,7 @@ export const AuthProvider = ({ children }) => {
       const payload = {
         username, password, device_id: deviceId, platform: 'web',
       };
+      if (vendorId) payload.vendor_id = vendorId;
       if (emailVerification?.challengeId) {
         payload.email_challenge_id = emailVerification.challengeId;
         payload.email_code = String(emailVerification.code || '').trim();
@@ -416,6 +418,8 @@ export const AuthProvider = ({ children }) => {
       return {
         success: false,
         error: data.error || error.message || 'Login failed',
+        requiresAccountSelection: data.code === 'ACCOUNT_SELECTION_REQUIRED',
+        accounts: data.accounts || [],
         requiresEmailOtp: Boolean(data.requires_email_otp),
         challengeId: data.challenge_id,
         maskedEmail: data.masked_email,
@@ -465,7 +469,7 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const googleLogin = async () => {
+  const googleLogin = async (vendorId = null) => {
     try {
       let deviceId = localStorage.getItem('web_device_id');
       if (!deviceId) {
@@ -473,15 +477,20 @@ export const AuthProvider = ({ children }) => {
         localStorage.setItem('web_device_id', deviceId);
       }
 
-      const [{ signInWithPopup }, { firebaseAuth, googleAuthProvider }] = await Promise.all([
-        import('firebase/auth'),
-        import('../lib/firebaseAuth'),
-      ]);
-      const credential = await signInWithPopup(firebaseAuth, googleAuthProvider);
-      const idToken = await credential.user.getIdToken(true);
+      let idToken = pendingGoogleTokenRef.current;
+      if (!idToken) {
+        const [{ signInWithPopup }, { firebaseAuth, googleAuthProvider }] = await Promise.all([
+          import('firebase/auth'),
+          import('../lib/firebaseAuth'),
+        ]);
+        const credential = await signInWithPopup(firebaseAuth, googleAuthProvider);
+        idToken = await credential.user.getIdToken(true);
+        pendingGoogleTokenRef.current = idToken;
+      }
       const { data } = await axios.post(`${API_URL}/auth/google`, {
         id_token: idToken,
         device_id: deviceId,
+        ...(vendorId ? { vendor_id: vendorId } : {}),
       });
       if (data?.status !== 'success') {
         throw new Error(data?.error || 'Google sign-in failed');
@@ -496,6 +505,7 @@ export const AuthProvider = ({ children }) => {
 
       const current = await refreshUserData();
       if (!current) throw new Error('Unable to load your TapInX account');
+      pendingGoogleTokenRef.current = null;
       return {
         success: true,
         role: current.role,
@@ -504,6 +514,15 @@ export const AuthProvider = ({ children }) => {
         redirect_url: data.redirect_url,
       };
     } catch (error) {
+      if (error.response?.data?.code === 'ACCOUNT_SELECTION_REQUIRED') {
+        return {
+          success: false,
+          requiresAccountSelection: true,
+          accounts: error.response?.data?.accounts || [],
+          error: error.response?.data?.error || 'Select an organization',
+        };
+      }
+      pendingGoogleTokenRef.current = null;
       setEntryTransitionPending(false);
       applyStaffSession(null);
       setStaffSession(null);

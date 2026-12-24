@@ -697,7 +697,10 @@ def _init_pg_schema_on_conn(conn):
         "CREATE TABLE IF NOT EXISTS holiday_calendars (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), location_id INTEGER REFERENCES locations(id), name TEXT NOT NULL, timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata', is_active INTEGER NOT NULL DEFAULT 1)",
         "CREATE TABLE IF NOT EXISTS holidays (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), calendar_id INTEGER NOT NULL REFERENCES holiday_calendars(id), holiday_date DATE NOT NULL, name TEXT NOT NULL, is_paid INTEGER NOT NULL DEFAULT 1, UNIQUE(calendar_id, holiday_date))",
         "CREATE TABLE IF NOT EXISTS weekly_off_patterns (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), name TEXT NOT NULL, weekdays TEXT NOT NULL DEFAULT '[]', effective_from DATE NOT NULL, effective_to DATE, location_id INTEGER REFERENCES locations(id), organization_unit_id INTEGER REFERENCES organization_units(id))",
-        "CREATE TABLE IF NOT EXISTS system_users (username TEXT PRIMARY KEY, password TEXT, password_plain TEXT, role TEXT, vendor_id INTEGER REFERENCES vendors(id), person_id INTEGER REFERENCES faces(id), contact_phone TEXT, has_set_password INTEGER DEFAULT 0, force_password_change INTEGER DEFAULT 0, last_active_at TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS system_users (username TEXT PRIMARY KEY, login_email TEXT, password TEXT, password_plain TEXT, role TEXT, vendor_id INTEGER REFERENCES vendors(id), person_id INTEGER REFERENCES faces(id), contact_phone TEXT, has_set_password INTEGER DEFAULT 0, force_password_change INTEGER DEFAULT 0, last_active_at TIMESTAMP)",
+        "ALTER TABLE system_users ADD COLUMN IF NOT EXISTS login_email TEXT",
+        "UPDATE system_users SET login_email = LOWER(TRIM(username)) WHERE login_email IS NULL AND username LIKE '%@%'",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_system_users_vendor_login_email ON system_users(vendor_id, LOWER(login_email)) WHERE login_email IS NOT NULL",
         "CREATE TABLE IF NOT EXISTS external_auth_identities (id SERIAL PRIMARY KEY, provider TEXT NOT NULL, provider_subject TEXT NOT NULL, username TEXT NOT NULL REFERENCES system_users(username) ON DELETE CASCADE ON UPDATE CASCADE, vendor_id INTEGER REFERENCES vendors(id) ON DELETE CASCADE, email TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, last_login_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(provider, provider_subject), UNIQUE(provider, username))",
         "CREATE TABLE IF NOT EXISTS subscriptions (id SERIAL PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id) UNIQUE, plan_type TEXT, start_date TIMESTAMP, end_date TIMESTAMP, status TEXT DEFAULT 'active', max_users INTEGER, max_employees INTEGER, max_staff_users INTEGER, max_active_students INTEGER, max_face_profiles INTEGER, cost_per_user REAL, setup_fee REAL, setup_fee_paid INTEGER, features TEXT, max_mobile_devices INTEGER DEFAULT 1, cost_per_employee REAL DEFAULT 0, grace_period_days INTEGER DEFAULT 0, max_web_sessions INTEGER DEFAULT 1, xchat_billing_mode TEXT DEFAULT 'payg', xchat_token_limit BIGINT DEFAULT 0, xchat_tokens_used BIGINT DEFAULT 0, xchat_input_tokens BIGINT DEFAULT 0, xchat_output_tokens BIGINT DEFAULT 0, xchat_tokens_billed BIGINT DEFAULT 0, xchat_price_per_1k_tokens REAL DEFAULT 0)",
         "CREATE TABLE IF NOT EXISTS vendor_devices (id SERIAL PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), device_id TEXT, device_name TEXT, registered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, last_login_at TIMESTAMP, last_active_at TIMESTAMP, battery_level REAL, geofence_lat REAL, geofence_lng REAL, geofence_radius REAL DEFAULT 0, last_lat REAL, last_lng REAL, UNIQUE(vendor_id, device_id))",
@@ -740,7 +743,7 @@ def _init_pg_schema_on_conn(conn):
         "CREATE TABLE IF NOT EXISTS vendor_device_tokens (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), device_id TEXT, fcm_token TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, fcm_token))",
         "CREATE INDEX IF NOT EXISTS idx_vendor_device_tokens_vendor ON vendor_device_tokens(vendor_id)",
         "CREATE TABLE IF NOT EXISTS person_embeddings (id SERIAL PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), person_id INTEGER REFERENCES faces(id), class_year TEXT, division TEXT, branch TEXT, vec BYTEA, dim INTEGER, struct_vec BYTEA, landmarks_3d TEXT, model_version TEXT DEFAULT 'adaface-ir101-webface12m-v1', quality_score REAL, source TEXT DEFAULT 'registration', status TEXT DEFAULT 'trusted', confirmed_by TEXT, confirmed_at TIMESTAMP, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
-        "CREATE TABLE IF NOT EXISTS class_batches (id TEXT PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), class_id INTEGER, exam_session_id INTEGER, class_year TEXT, division TEXT, branch TEXT, status TEXT DEFAULT 'active', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS class_batches (id TEXT PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), class_id INTEGER, exam_session_id INTEGER, lecture_id INTEGER, class_year TEXT, division TEXT, branch TEXT, status TEXT DEFAULT 'active', submitted_by TEXT, submitted_at TIMESTAMP, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS class_batch_items (id TEXT PRIMARY KEY, batch_id TEXT REFERENCES class_batches(id), seq INTEGER, image_b64 TEXT, annotated_b64 TEXT, faces_json TEXT, status TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_staff (id SERIAL PRIMARY KEY, vendor_id INTEGER REFERENCES vendors(id), name TEXT, email TEXT, role TEXT, pin TEXT, department TEXT, navbar_items TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_workflows (id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), name TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, is_active INTEGER NOT NULL DEFAULT 1, created_by TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, version))",
@@ -1048,6 +1051,9 @@ def _init_pg_schema_on_conn(conn):
         ("lectures", "timetable_entry_id", "INTEGER"),
         ("class_batches", "class_id", "INTEGER"),
         ("class_batches", "exam_session_id", "INTEGER"),
+        ("class_batches", "lecture_id", "INTEGER"),
+        ("class_batches", "submitted_by", "TEXT"),
+        ("class_batches", "submitted_at", "TIMESTAMP"),
         ("person_embeddings", "struct_vec", "BYTEA"),
         ("person_embeddings", "landmarks_3d", "TEXT"),
         ("person_embeddings", "model_version", "TEXT DEFAULT 'faceplugin-onnx-v1'"),
@@ -1419,7 +1425,7 @@ def init_sqlite_schema(conn):
         "CREATE TABLE IF NOT EXISTS holiday_calendars (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, location_id INTEGER, name TEXT NOT NULL, timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata', is_active INTEGER NOT NULL DEFAULT 1)",
         "CREATE TABLE IF NOT EXISTS holidays (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, calendar_id INTEGER NOT NULL, holiday_date DATE NOT NULL, name TEXT NOT NULL, is_paid INTEGER NOT NULL DEFAULT 1, UNIQUE(calendar_id, holiday_date))",
         "CREATE TABLE IF NOT EXISTS weekly_off_patterns (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, name TEXT NOT NULL, weekdays TEXT NOT NULL DEFAULT '[]', effective_from DATE NOT NULL, effective_to DATE, location_id INTEGER, organization_unit_id INTEGER)",
-        "CREATE TABLE IF NOT EXISTS system_users (username TEXT PRIMARY KEY, password TEXT, password_plain TEXT, role TEXT, vendor_id INTEGER, person_id INTEGER, contact_phone TEXT, has_set_password INTEGER DEFAULT 0, force_password_change INTEGER DEFAULT 0)",
+        "CREATE TABLE IF NOT EXISTS system_users (username TEXT PRIMARY KEY, login_email TEXT, password TEXT, password_plain TEXT, role TEXT, vendor_id INTEGER, person_id INTEGER, contact_phone TEXT, has_set_password INTEGER DEFAULT 0, force_password_change INTEGER DEFAULT 0)",
         "CREATE TABLE IF NOT EXISTS external_auth_identities (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, provider_subject TEXT NOT NULL, username TEXT NOT NULL, vendor_id INTEGER, email TEXT NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, last_login_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(provider, provider_subject), UNIQUE(provider, username))",
         "CREATE TABLE IF NOT EXISTS subscriptions (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER UNIQUE, plan_type TEXT, start_date DATETIME, end_date DATETIME, status TEXT DEFAULT 'active', max_users INTEGER, max_employees INTEGER, max_staff_users INTEGER, max_active_students INTEGER, max_face_profiles INTEGER, cost_per_user REAL, setup_fee REAL, setup_fee_paid INTEGER, features TEXT, max_mobile_devices INTEGER DEFAULT 1, cost_per_employee REAL DEFAULT 0, grace_period_days INTEGER DEFAULT 0, max_web_sessions INTEGER DEFAULT 1, xchat_billing_mode TEXT DEFAULT 'payg', xchat_token_limit INTEGER DEFAULT 0, xchat_tokens_used INTEGER DEFAULT 0, xchat_input_tokens INTEGER DEFAULT 0, xchat_output_tokens INTEGER DEFAULT 0, xchat_tokens_billed INTEGER DEFAULT 0, xchat_price_per_1k_tokens REAL DEFAULT 0)",
         "CREATE TABLE IF NOT EXISTS vendor_devices (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, device_id TEXT, device_name TEXT, registered_at DATETIME DEFAULT CURRENT_TIMESTAMP, last_login_at DATETIME, last_active_at DATETIME, battery_level REAL, geofence_lat REAL, geofence_lng REAL, geofence_radius REAL DEFAULT 0, last_lat REAL, last_lng REAL, UNIQUE(vendor_id, device_id))",
@@ -1452,7 +1458,7 @@ def init_sqlite_schema(conn):
         "CREATE TABLE IF NOT EXISTS vendor_device_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, device_id TEXT, fcm_token TEXT NOT NULL, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, fcm_token))",
         "CREATE INDEX IF NOT EXISTS idx_vendor_device_tokens_vendor ON vendor_device_tokens(vendor_id)",
         "CREATE TABLE IF NOT EXISTS person_embeddings (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, person_id INTEGER, class_year TEXT, division TEXT, branch TEXT, vec BLOB, dim INTEGER, struct_vec BLOB, landmarks_3d TEXT, model_version TEXT DEFAULT 'adaface-ir101-webface12m-v1', quality_score REAL, source TEXT DEFAULT 'registration', status TEXT DEFAULT 'trusted', confirmed_by TEXT, confirmed_at DATETIME, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
-        "CREATE TABLE IF NOT EXISTS class_batches (id TEXT PRIMARY KEY, vendor_id INTEGER, class_id INTEGER, exam_session_id INTEGER, class_year TEXT, division TEXT, branch TEXT, status TEXT DEFAULT 'active', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE IF NOT EXISTS class_batches (id TEXT PRIMARY KEY, vendor_id INTEGER, class_id INTEGER, exam_session_id INTEGER, lecture_id INTEGER, class_year TEXT, division TEXT, branch TEXT, status TEXT DEFAULT 'active', submitted_by TEXT, submitted_at DATETIME, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS class_batch_items (id TEXT PRIMARY KEY, batch_id TEXT, seq INTEGER, image_b64 TEXT, annotated_b64 TEXT, faces_json TEXT, status TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_staff (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, name TEXT, email TEXT, role TEXT, pin TEXT, department TEXT, navbar_items TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE IF NOT EXISTS leave_workflows (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, is_active INTEGER NOT NULL DEFAULT 1, created_by TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, version))",
@@ -1640,6 +1646,15 @@ def init_sqlite_schema(conn):
     except Exception:
         pass
     try:
+        cur.execute("ALTER TABLE system_users ADD COLUMN login_email TEXT")
+    except Exception:
+        pass
+    try:
+        cur.execute("UPDATE system_users SET login_email = LOWER(TRIM(username)) WHERE login_email IS NULL AND username LIKE '%@%'")
+        cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_system_users_vendor_login_email ON system_users(vendor_id, LOWER(login_email)) WHERE login_email IS NOT NULL")
+    except Exception:
+        pass
+    try:
         cur.execute("ALTER TABLE system_users ADD COLUMN kiosk_pin TEXT DEFAULT '8888'")
     except Exception:
         pass
@@ -1775,6 +1790,11 @@ def init_sqlite_schema(conn):
         cur.execute("ALTER TABLE class_batches ADD COLUMN exam_session_id INTEGER")
     except Exception:
         pass
+    for col in ["lecture_id INTEGER", "submitted_by TEXT", "submitted_at DATETIME"]:
+        try:
+            cur.execute(f"ALTER TABLE class_batches ADD COLUMN {col}")
+        except Exception:
+            pass
     try:
         cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_class_batches_class "
@@ -1786,6 +1806,13 @@ def init_sqlite_schema(conn):
         cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_class_batches_exam "
             "ON class_batches(vendor_id, exam_session_id, status)"
+        )
+    except Exception:
+        pass
+    try:
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_class_batches_lecture "
+            "ON class_batches(vendor_id, lecture_id, status)"
         )
     except Exception:
         pass

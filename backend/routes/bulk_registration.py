@@ -14,6 +14,11 @@ from utils import (
 from db_factory import get_table_columns
 from services.display_id_service import compact_vendor_display_ids
 from services.auth_service import require_auth, hash_password, is_valid_login_email, normalize_login_email
+from services.tenant_identity_service import (
+    find_tenant_account_key,
+    tenant_email_exists,
+    tenant_username,
+)
 from services.person_scope_service import is_school_hostel, is_classroom, is_student_vertical, parse_custom_data
 from services.spreadsheet_mapping_service import map_spreadsheet_headers
 from services.spreadsheet_type_inference import inspect_spreadsheet_fields, clean_cell_value
@@ -565,8 +570,10 @@ def bulk_registration_upload():
                     continue
                 if login_email:
                     c.execute(
-                        "SELECT vendor_id, person_id FROM system_users WHERE LOWER(username) = LOWER(?)",
-                        (login_email,),
+                        """SELECT vendor_id, person_id FROM system_users
+                            WHERE vendor_id = ?
+                              AND LOWER(COALESCE(NULLIF(login_email, ''), username)) = LOWER(?)""",
+                        (vendor_id, login_email),
                     )
                     login_owner = c.fetchone()
                     if login_owner and (
@@ -587,9 +594,9 @@ def bulk_registration_upload():
                                    custom_data::jsonb->>'student_email',
                                    custom_data::jsonb->>'faculty_email',
                                    ''
-                               )) = LOWER(%s)
+                               )) = LOWER(%s) AND vendor_id = %s
                                LIMIT 1""",
-                            (login_email,),
+                            (login_email, vendor_id),
                         )
                     else:
                         c.execute(
@@ -601,9 +608,9 @@ def bulk_registration_upload():
                                    json_extract(custom_data, '$.student_email'),
                                    json_extract(custom_data, '$.faculty_email'),
                                    ''
-                               )) = LOWER(?)
+                               )) = LOWER(?) AND vendor_id = ?
                                LIMIT 1""",
-                            (login_email,),
+                            (login_email, vendor_id),
                         )
                     email_owner = c.fetchone()
                     if email_owner and (
@@ -779,8 +786,8 @@ def bulk_registration_upload():
 
                 # Optional: Automated Login Creation ("Inking")
                 if inking_enabled and is_valid_login_email(login_email) and (school_student_flow or phone):
-                    c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (login_email,))
-                    if not c.fetchone():
+                    if not tenant_email_exists(conn, vendor_id, login_email):
+                        account_key = tenant_username(conn, vendor_id, login_email)
                         login_role = 'student' if school_student_flow else 'user'
                         sys_cols = get_table_columns(conn, "system_users")
                         is_kiosk_field = ", is_kiosk" if "is_kiosk" in sys_cols else ""
@@ -788,15 +795,15 @@ def bulk_registration_upload():
                         if login_role == 'student':
                             c.execute(f"""
                                 INSERT INTO system_users
-                                    (username, password, password_plain, role, vendor_id,
+                                    (username, login_email, password, password_plain, role, vendor_id,
                                      person_id, has_set_password, force_password_change{is_kiosk_field})
-                                VALUES (?, NULL, NULL, ?, ?, ?, 0, 0{is_kiosk_val})
-                            """, (login_email, login_role, vendor_id, person_id))
+                                VALUES (?, ?, NULL, NULL, ?, ?, ?, 0, 0{is_kiosk_val})
+                            """, (account_key, login_email, login_role, vendor_id, person_id))
                         else:
                             c.execute(f"""
-                                INSERT INTO system_users (username, password, password_plain, role, vendor_id, person_id{is_kiosk_field})
-                                VALUES (?, ?, NULL, ?, ?, ?{is_kiosk_val})
-                            """, (login_email, hash_password(phone), login_role, vendor_id, person_id))
+                                INSERT INTO system_users (username, login_email, password, password_plain, role, vendor_id, person_id{is_kiosk_field})
+                                VALUES (?, ?, ?, NULL, ?, ?, ?{is_kiosk_val})
+                            """, (account_key, login_email, hash_password(phone), login_role, vendor_id, person_id))
 
                 if identifier_key:
                     student_by_identifier[identifier_key] = int(person_id)
@@ -1104,8 +1111,11 @@ def create_faculty_single():
     conn = get_db_connection()
     c = conn.cursor()
     try:
-        c.execute("SELECT username, vendor_id, role FROM system_users WHERE LOWER(username) = LOWER(?)", (email,))
-        existing_user = c.fetchone()
+        existing_key = find_tenant_account_key(conn, vendor_id, email)
+        existing_user = None
+        if existing_key:
+            c.execute("SELECT username, vendor_id, role FROM system_users WHERE username = ?", (existing_key,))
+            existing_user = c.fetchone()
         if existing_user:
             existing_vendor_id = existing_user["vendor_id"] if hasattr(existing_user, "keys") else existing_user[1]
             existing_role = (existing_user["role"] if hasattr(existing_user, "keys") else existing_user[2]) or ""
@@ -1123,12 +1133,13 @@ def create_faculty_single():
         )
         person_id = c.lastrowid
 
+        account_key = tenant_username(conn, vendor_id, email)
         c.execute("""
             INSERT INTO system_users
-                (username, password, password_plain, role, vendor_id,
+                (username, login_email, password, password_plain, role, vendor_id,
                  has_set_password, force_password_change, person_id)
-            VALUES (?, NULL, NULL, 'faculty', ?, 0, 0, ?)
-        """, (email, vendor_id, person_id))
+            VALUES (?, ?, NULL, NULL, 'faculty', ?, 0, 0, ?)
+        """, (account_key, email, vendor_id, person_id))
         conn.commit()
 
         log_audit('faculty_created_single', details={"email": email}, target_vendor_id=vendor_id)
@@ -1221,8 +1232,7 @@ def bulk_registration_upload_faculty():
 
         for item in emails_to_process:
             email = item['email']
-            c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (email,))
-            if c.fetchone():
+            if tenant_email_exists(conn, vendor_id, email):
                 skipped += 1
                 continue
             
@@ -1243,12 +1253,13 @@ def bulk_registration_upload_faculty():
             person_id = c.lastrowid
 
             # Create SystemUser
+            account_key = tenant_username(conn, vendor_id, email)
             c.execute("""
                 INSERT INTO system_users
-                    (username, password, password_plain, role, vendor_id,
+                    (username, login_email, password, password_plain, role, vendor_id,
                      has_set_password, force_password_change, person_id)
-                VALUES (?, NULL, NULL, 'faculty', ?, 0, 0, ?)
-            """, (email, vendor_id, person_id))
+                VALUES (?, ?, NULL, NULL, 'faculty', ?, 0, 0, ?)
+            """, (account_key, email, vendor_id, person_id))
             created_accounts.append({"email": email})
             created += 1
 
@@ -1282,7 +1293,8 @@ def list_faculty_logins():
     try:
         # Join with faces to get Name, Phone, Designation
         c.execute("""
-            SELECT u.username, u.last_active_at, u.has_set_password,
+            SELECT COALESCE(NULLIF(u.login_email, ''), u.username) AS username,
+                   u.last_active_at, u.has_set_password,
                    f.name, f.phone, f.designation, u.role
             FROM system_users u
             LEFT JOIN faces f ON u.person_id = f.id
@@ -1327,15 +1339,16 @@ def delete_faculty_login(username):
     c = conn.cursor()
     try:
         # Get person_id before deleting
-        c.execute("SELECT person_id FROM system_users WHERE username = ? AND vendor_id = ?", (username, vendor_id))
+        account_key = find_tenant_account_key(conn, vendor_id, username, "faculty")
+        c.execute("SELECT person_id FROM system_users WHERE username = ? AND vendor_id = ?", (account_key, vendor_id))
         row = c.fetchone()
         person_id = row[0] if row else None
 
         # 1. Clear sessions
-        c.execute("DELETE FROM active_sessions WHERE username = ? AND vendor_id = ?", (username, vendor_id))
+        c.execute("DELETE FROM active_sessions WHERE username = ? AND vendor_id = ?", (account_key, vendor_id))
         
         # 2. Delete the user
-        c.execute("DELETE FROM system_users WHERE username = ? AND vendor_id = ? AND role = 'faculty'", (username, vendor_id))
+        c.execute("DELETE FROM system_users WHERE username = ? AND vendor_id = ? AND role = 'faculty'", (account_key, vendor_id))
         
         # 3. Delete the linked face record if exists
         if person_id:
@@ -1375,7 +1388,8 @@ def update_faculty_login(username):
     c = conn.cursor()
     try:
         # Get person_id
-        c.execute("SELECT person_id FROM system_users WHERE username = ? AND vendor_id = ?", (username, vendor_id))
+        account_key = find_tenant_account_key(conn, vendor_id, username, "faculty")
+        c.execute("SELECT person_id FROM system_users WHERE username = ? AND vendor_id = ?", (account_key, vendor_id))
         row = c.fetchone()
         if not row:
             return jsonify({"error": "Faculty user not found"}), 404
@@ -1387,14 +1401,13 @@ def update_faculty_login(username):
                   SET password = NULL, password_plain = NULL,
                       has_set_password = 0, force_password_change = 0
                 WHERE username = ? AND vendor_id = ? AND LOWER(role) = 'faculty'""",
-            (username, vendor_id),
+            (account_key, vendor_id),
         )
-        if new_email and new_email != username:
-            # Check if new username is taken
-            c.execute("SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?)", (new_email,))
-            if c.fetchone():
+        if new_email and normalize_login_email(new_email) != normalize_login_email(username):
+            new_email = normalize_login_email(new_email)
+            if tenant_email_exists(conn, vendor_id, new_email, exclude_username=account_key):
                 return jsonify({"error": "Username already taken"}), 409
-            c.execute("UPDATE system_users SET username = ? WHERE username = ? AND vendor_id = ?", (new_email, username, vendor_id))
+            c.execute("UPDATE system_users SET login_email = ? WHERE username = ? AND vendor_id = ?", (new_email, account_key, vendor_id))
             username = new_email
 
         # 2. Update faces record
@@ -1421,7 +1434,7 @@ def update_faculty_login(username):
                 vendor_id, json.dumps({"person_type": "faculty"}),
             ))
             new_person_id = c.lastrowid
-            c.execute("UPDATE system_users SET person_id = ? WHERE username = ? AND vendor_id = ?", (new_person_id, username, vendor_id))
+            c.execute("UPDATE system_users SET person_id = ? WHERE username = ? AND vendor_id = ?", (new_person_id, account_key, vendor_id))
             
         conn.commit()
         log_audit('faculty_updated', details={"username": username}, target_vendor_id=vendor_id)

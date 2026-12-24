@@ -1,7 +1,7 @@
 import SearchableSelect from "../components/SearchableSelect";
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { BookOpen, CalendarDays, CheckCircle2, GraduationCap, Loader2, Search, Users, XCircle } from 'lucide-react';
+import { BookOpen, CalendarDays, CheckCircle2, GraduationCap, Images, Loader2, Search, Users, X, XCircle } from 'lucide-react';
 import { API_URL } from '../config';
 
 const today = () => {
@@ -31,6 +31,9 @@ const AcademicAttendance = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
+  const [evidence, setEvidence] = useState([]);
+  const [showEvidence, setShowEvidence] = useState(false);
+  const [loadingEvidence, setLoadingEvidence] = useState(false);
 
   useEffect(() => {
     axios.get(`${API_URL}/bulk-attendance/academic/scopes`).then(response => {
@@ -90,6 +93,19 @@ const AcademicAttendance = () => {
       setError(requestError.response?.data?.error || 'Could not load attendance.');
     } finally { setLoading(false); }
   };
+  const openEvidence = async () => {
+    if (!data?.selected_lecture?.id) return;
+    setLoadingEvidence(true); setError('');
+    try {
+      const response = await axios.get(`${API_URL}/class-batch/evidence`, {
+        params: { lecture_id: data.selected_lecture.id },
+      });
+      setEvidence(response.data?.items || []);
+      setShowEvidence(true);
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not load classroom photos.');
+    } finally { setLoadingEvidence(false); }
+  };
   useEffect(() => { loadAttendance(''); }, [classId, subject, date]);
 
   const visibleRecords = (data?.records || []).filter(item => `${item.name || ''} ${item.display_id || ''}`.toLowerCase().includes(search.trim().toLowerCase()));
@@ -124,10 +140,18 @@ const AcademicAttendance = () => {
     {loading ? <div className="py-16 flex justify-center text-slate-500"><Loader2 className="animate-spin mr-2" />Loading validated attendance…</div> : data && <>
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">{summaryCards.map(([key, label, Icon, color]) => <div key={key} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm flex items-center justify-between"><div><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-2xl font-bold text-slate-800">{data.summary?.[key] || 0}{key === 'percentage' ? '%' : ''}</p></div><div className={`rounded-xl p-3 ${color}`}><Icon size={21} /></div></div>)}</div>
       <section className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"><div><h2 className="font-semibold text-slate-800">{data.selected_lecture ? `${data.selected_lecture.subject} attendance` : 'No lecture recorded'}</h2><p className="text-xs text-slate-500 mt-1"><CalendarDays size={13} className="inline mr-1" />{date}{selectedClass?.label ? ` · ${selectedClass.label}` : ''}</p></div><label className="relative"><Search size={16} className="absolute left-3 top-2.5 text-slate-400" /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search student or ID" className="rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm" /></label></div>
+        <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"><div><h2 className="font-semibold text-slate-800">{data.selected_lecture ? `${data.selected_lecture.subject} attendance` : 'No lecture recorded'}</h2><p className="text-xs text-slate-500 mt-1"><CalendarDays size={13} className="inline mr-1" />{date}{selectedClass?.label ? ` · ${selectedClass.label}` : ''}</p></div><div className="flex flex-col gap-2 sm:flex-row"><label className="relative"><Search size={16} className="absolute left-3 top-2.5 text-slate-400" /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search student or ID" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm" /></label>{data.selected_lecture && <button type="button" onClick={openEvidence} disabled={loadingEvidence} className="inline-flex items-center justify-center gap-2 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-sm font-semibold text-violet-700 disabled:opacity-60">{loadingEvidence ? <Loader2 size={16} className="animate-spin" /> : <Images size={16} />}Classroom photos</button>}</div></div>
         {!data.selected_lecture ? <p className="p-10 text-center text-sm text-slate-500">No lecture attendance exists for this scope and date.</p> : <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="bg-slate-50 text-left text-slate-500"><tr><th className="px-4 py-3">Student</th><th className="px-4 py-3">Student ID</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Validated at</th></tr></thead><tbody>{visibleRecords.map(item => <tr key={item.person_id} className="border-t border-slate-100"><td className="px-4 py-3 font-medium text-slate-800">{item.name}</td><td className="px-4 py-3 text-slate-500">{item.display_id || item.person_id}</td><td className="px-4 py-3"><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${item.status === 'present' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>{item.status === 'present' ? 'Present' : 'Absent'}</span></td><td className="px-4 py-3 text-slate-500">{item.marked_at ? String(item.marked_at).replace('T', ' ').slice(0, 19) : '—'}</td></tr>)}</tbody></table></div>}
       </section>
     </>}
+    {showEvidence && <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 sm:items-center sm:p-5" role="dialog" aria-modal="true" aria-label="Classroom attendance photos">
+      <div className="max-h-[92vh] w-full overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-w-5xl sm:rounded-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200 p-4"><div><h2 className="font-semibold text-slate-900">Photos taken in classroom</h2><p className="mt-1 text-xs text-slate-500">Final confirmed student labels for this attendance session.</p></div><button type="button" onClick={() => setShowEvidence(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label="Close photos"><X size={20} /></button></div>
+        <div className="max-h-[calc(92vh-76px)] overflow-y-auto p-4">
+          {!evidence.length ? <p className="py-12 text-center text-sm text-slate-500">No classroom photos were retained for this lecture.</p> : <div className="grid grid-cols-1 gap-4 md:grid-cols-2">{evidence.map(item => <article key={item.item_id} className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50"><img src={`${API_URL}/class-batch/item-image/${item.item_id}?type=final`} alt={`Labelled classroom attendance photo ${item.sequence || ''}`} className="aspect-video w-full bg-slate-900 object-contain" loading="lazy" /><div className="space-y-1 p-3 text-xs text-slate-600"><p><span className="font-semibold text-slate-800">{item.recognized_count}</span> labelled · {item.detected_count} detected</p><p className="break-words">{item.student_names?.length ? item.student_names.join(', ') : 'No students confirmed in this photo'}</p><p>Submitted by {item.submitted_by || 'assigned faculty'} · {item.submitted_at ? String(item.submitted_at).replace('T', ' ').slice(0, 19) : 'time unavailable'}</p></div></article>)}</div>}
+        </div>
+      </div>
+    </div>}
   </div>;
 };
 

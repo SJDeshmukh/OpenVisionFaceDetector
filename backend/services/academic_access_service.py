@@ -7,6 +7,11 @@ import threading
 from datetime import date, time
 
 from services.academic_lifecycle_service import AcademicLifecycleError, ensure_academic_tables
+from services.tenant_identity_service import (
+    find_tenant_account_key,
+    supports_login_email,
+    tenant_email_exists,
+)
 
 
 INSTITUTION_ADMIN_ROLES = {"super_admin", "vendor_admin", "admin", "owner"}
@@ -1189,12 +1194,10 @@ def rename_academic_admin(conn, vendor_id, current_username, new_username, expec
     role = str(expected_role or "").strip().lower()
     if role not in {"year_admin", "branch_admin"}:
         raise AcademicLifecycleError("Unsupported academic administrator role")
-    current = str(current_username or "").strip().lower()
+    current = find_tenant_account_key(conn, vendor_id, current_username, role)
     replacement = str(new_username or "").strip().lower()
     if not current or not replacement:
         raise AcademicLifecycleError("Current and new login emails are required")
-    if current == replacement:
-        return replacement
 
     cursor = conn.cursor()
     cursor.execute(
@@ -1207,37 +1210,49 @@ def rename_academic_admin(conn, vendor_id, current_username, new_username, expec
     if not account:
         label = "Year Admin" if role == "year_admin" else "Branch Admin"
         raise AcademicLifecycleError(f"{label} account not found", "ADMIN_NOT_FOUND", 404)
-    cursor.execute("SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?)", (replacement,))
-    if cursor.fetchone():
+    if tenant_email_exists(conn, vendor_id, replacement, exclude_username=current):
         raise AcademicLifecycleError("Email address is already registered", "EMAIL_ALREADY_REGISTERED", 409)
 
-    # Older deployments do not have ON UPDATE CASCADE on academic scope keys.
-    # Create the replacement identity first, move its references, then remove the old identity.
+    if not supports_login_email(conn):
+        cursor.execute(
+            """INSERT INTO system_users
+               (username, password, password_plain, role, vendor_id, person_id,
+                has_set_password, force_password_change)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (replacement, account[0], account[1], role, vendor_id, account[2], account[3], account[4]),
+        )
+        scope_table = "academic_admin_scopes" if role == "year_admin" else "academic_branch_admin_scopes"
+        cursor.execute(
+            f"UPDATE {scope_table} SET username = ?, updated_at = CURRENT_TIMESTAMP "
+            "WHERE vendor_id = ? AND LOWER(username) = LOWER(?)",
+            (replacement, vendor_id, current),
+        )
+        cursor.execute(
+            "UPDATE external_auth_identities SET username = ?, email = ? "
+            "WHERE vendor_id = ? AND LOWER(username) = LOWER(?)",
+            (replacement, replacement, vendor_id, current),
+        )
+        cursor.execute("DELETE FROM active_sessions WHERE vendor_id = ? AND LOWER(username) = LOWER(?)", (vendor_id, current))
+        cursor.execute("DELETE FROM login_email_challenges WHERE vendor_id = ? AND LOWER(username) = LOWER(?)", (vendor_id, current))
+        cursor.execute(
+            "DELETE FROM system_users WHERE vendor_id = ? AND LOWER(username) = LOWER(?) AND LOWER(role) = ?",
+            (vendor_id, current, role),
+        )
+        return replacement
+
+    # Keep the opaque account key stable so all academic foreign keys remain valid.
     cursor.execute(
-        """INSERT INTO system_users
-           (username, password, password_plain, role, vendor_id, person_id,
-            has_set_password, force_password_change)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (replacement, account[0], account[1], role, vendor_id, account[2], account[3], account[4]),
-    )
-    scope_table = "academic_admin_scopes" if role == "year_admin" else "academic_branch_admin_scopes"
-    cursor.execute(
-        f"UPDATE {scope_table} SET username = ?, updated_at = CURRENT_TIMESTAMP "
-        "WHERE vendor_id = ? AND LOWER(username) = LOWER(?)",
+        "UPDATE system_users SET login_email = ? WHERE vendor_id = ? AND username = ?",
         (replacement, vendor_id, current),
     )
     cursor.execute(
         "UPDATE external_auth_identities SET username = ?, email = ? "
         "WHERE vendor_id = ? AND LOWER(username) = LOWER(?)",
-        (replacement, replacement, vendor_id, current),
+        (current, replacement, vendor_id, current),
     )
     cursor.execute("DELETE FROM active_sessions WHERE vendor_id = ? AND LOWER(username) = LOWER(?)", (vendor_id, current))
     cursor.execute("DELETE FROM login_email_challenges WHERE vendor_id = ? AND LOWER(username) = LOWER(?)", (vendor_id, current))
-    cursor.execute(
-        "DELETE FROM system_users WHERE vendor_id = ? AND LOWER(username) = LOWER(?) AND LOWER(role) = ?",
-        (vendor_id, current, role),
-    )
-    return replacement
+    return current
 
 
 def class_in_year_admin_scope(conn, vendor_id, username, class_id):
@@ -2271,25 +2286,68 @@ def list_academic_access(conn, vendor_id, username, role):
     )
     try:
         cursor.execute(
-            """SELECT username, contact_phone FROM system_users
+            """SELECT username, COALESCE(NULLIF(login_email, ''), username) AS login_email,
+                      contact_phone FROM system_users
                 WHERE vendor_id = ? AND LOWER(role) IN ('branch_admin', 'year_admin')""",
             (vendor_id,),
         )
+        admin_rows = cursor.fetchall() or []
         admin_contacts = {
-            str(row[0]).strip().lower(): (row[1] or "")
-            for row in (cursor.fetchall() or [])
+            str(row[1]).strip().lower(): (row[2] or "")
+            for row in admin_rows
         }
     except Exception:
         # Isolated legacy test databases may not yet include this optional field.
-        admin_contacts = {}
+        try:
+            cursor.execute(
+                """SELECT username, username, contact_phone FROM system_users
+                    WHERE vendor_id = ? AND LOWER(role) IN ('branch_admin', 'year_admin')""",
+                (vendor_id,),
+            )
+            admin_contacts = {
+                str(row[1]).strip().lower(): (row[2] or "")
+                for row in (cursor.fetchall() or [])
+            }
+        except Exception:
+            admin_contacts = {}
+    try:
+        cursor.execute(
+            """SELECT username, COALESCE(NULLIF(login_email, ''), username)
+                 FROM system_users WHERE vendor_id = ?""",
+            (vendor_id,),
+        )
+    except Exception:
+        cursor.execute("SELECT username, username FROM system_users WHERE vendor_id = ?", (vendor_id,))
+    public_emails = {
+        str(row[0]).strip().lower(): str(row[1]).strip().lower()
+        for row in (cursor.fetchall() or [])
+    }
+
+    def expose_login_emails(value):
+        if isinstance(value, list):
+            return [expose_login_emails(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        result = {}
+        for key, item in value.items():
+            if key in {"username", "faculty", "faculty_username", "invigilator_username"} and item:
+                result[key] = public_emails.get(str(item).strip().lower(), item)
+            else:
+                result[key] = expose_login_emails(item)
+        return result
+
     conn.commit()
     return {
-        "scopes": scopes, "branch_scopes": branch_scopes, "classes": classes,
-        "faculty": faculty, "assignments": assignments, "scope_assignments": scope_assignments,
-        "timetable": timetable, "timetable_settings": timetable_settings,
-        "event_types": event_types, "calendar_events": calendar_events,
+        "scopes": expose_login_emails(scopes),
+        "branch_scopes": expose_login_emails(branch_scopes),
+        "classes": expose_login_emails(classes),
+        "faculty": expose_login_emails(faculty),
+        "assignments": expose_login_emails(assignments),
+        "scope_assignments": expose_login_emails(scope_assignments),
+        "timetable": expose_login_emails(timetable), "timetable_settings": timetable_settings,
+        "event_types": event_types, "calendar_events": expose_login_emails(calendar_events),
         "subjects": subjects, "institution_holidays": institution_holidays,
-        "oversight": oversight, "admin_contacts": admin_contacts,
+        "oversight": expose_login_emails(oversight), "admin_contacts": admin_contacts,
     }
 
 
@@ -2301,13 +2359,17 @@ def assign_faculty(conn, vendor_id, actor, actor_role, payload):
     subject = " ".join(str(payload.get("subject_name") or "").strip().split())
     if not email or not subject or len(subject) > 150:
         raise AcademicLifecycleError("Faculty email and a subject up to 150 characters are required")
+    account_key = find_tenant_account_key(conn, vendor_id, email)
+    if not account_key:
+        raise AcademicLifecycleError("Registered faculty, Year Admin or Branch Admin account not found", "FACULTY_NOT_FOUND", 404)
     cursor = conn.cursor()
     cursor.execute(
         "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) IN ('faculty', 'branch_admin', 'year_admin')",
-        (email, vendor_id),
+        (account_key, vendor_id),
     )
     if not cursor.fetchone():
         raise AcademicLifecycleError("Registered faculty, Year Admin or Branch Admin account not found", "FACULTY_NOT_FOUND", 404)
+    email = account_key
     if payload.get("class_id") in (None, ""):
         try:
             session_id = int(payload.get("academic_session_id"))
@@ -2678,6 +2740,7 @@ def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
     room = str(payload.get("room") or "").strip()[:80] or None
     if not faculty or not subject:
         raise AcademicLifecycleError("Faculty and subject are required")
+    faculty = find_tenant_account_key(conn, vendor_id, faculty) or faculty
     if start_time >= end_time:
         raise AcademicLifecycleError("End time must be later than start time", "INVALID_TIMETABLE_TIME", 400)
     cursor = conn.cursor()
@@ -2857,6 +2920,7 @@ def save_academic_calendar_event(conn, vendor_id, actor, actor_role, payload):
     if attendance_mode != "DISABLED":
         if not subject or not faculty:
             raise AcademicLifecycleError("An assigned faculty member and subject are required when attendance is enabled")
+        faculty = find_tenant_account_key(conn, vendor_id, faculty) or faculty
         cursor.execute(
             """SELECT 1 FROM faculty_academic_assignments
                WHERE vendor_id = ? AND class_id = ? AND LOWER(faculty_username) = LOWER(?)

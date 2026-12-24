@@ -608,10 +608,14 @@ class ClassBatch(Base):
     id = Column(String(255), primary_key=True)
     vendor_id = Column(Integer)
     class_id = Column(Integer)
+    exam_session_id = Column(Integer)
+    lecture_id = Column(Integer)
     class_year = Column(String(50))
     division = Column(String(50))
     branch = Column(String(255))
     status = Column(String(50), default='active')
+    submitted_by = Column(String(255))
+    submitted_at = Column(DateTime)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class ClassBatchItem(Base):

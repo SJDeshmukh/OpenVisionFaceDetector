@@ -21,6 +21,11 @@ from services.academic_lifecycle_service import (
 from services.auth_service import require_auth
 from services.person_scope_service import vendor_vertical
 from services.login_identity_service import is_valid_login_email, normalize_login_email
+from services.tenant_identity_service import (
+    find_tenant_account_key,
+    tenant_email_exists,
+    tenant_username,
+)
 from services.academic_access_service import (
     ACADEMIC_ACCESS_ROLES,
     INSTITUTION_ADMIN_ROLES,
@@ -428,18 +433,17 @@ def academic_year_admin_create():
         acquire_vendor_mutation_locks(conn, [g.vendor_id])
         ensure_academic_access_tables(conn)
         cursor = conn.cursor()
-        cursor.execute("SELECT vendor_id, role FROM system_users WHERE LOWER(username) = LOWER(?)", (username,))
-        existing = cursor.fetchone()
-        if existing:
-            return jsonify({"error": "Email address is already registered"}), 409
+        if tenant_email_exists(conn, g.vendor_id, username):
+            return jsonify({"error": "Email address is already registered for this institution"}), 409
+        account_key = tenant_username(conn, g.vendor_id, username)
         assert_capacity(conn, g.vendor_id, "staff_users")
         cursor.execute(
             """INSERT INTO system_users
-               (username, password, password_plain, role, vendor_id, contact_phone, has_set_password, force_password_change)
-               VALUES (?, NULL, NULL, 'year_admin', ?, ?, 0, 0)""",
-            (username, g.vendor_id, contact_phone),
+               (username, login_email, password, password_plain, role, vendor_id, contact_phone, has_set_password, force_password_change)
+               VALUES (?, ?, NULL, NULL, 'year_admin', ?, ?, 0, 0)""",
+            (account_key, username, g.vendor_id, contact_phone),
         )
-        replace_year_admin_scopes(conn, g.vendor_id, username, data.get("scopes"), g.username, g.user_role)
+        replace_year_admin_scopes(conn, g.vendor_id, account_key, data.get("scopes"), g.username, g.user_role)
         conn.commit()
         log_audit("year_admin_created", {"username": username, "scope_count": len(data.get("scopes") or [])}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True, "username": username}), 201
@@ -466,9 +470,10 @@ def academic_year_admin_scope_update(username):
             return jsonify({"error": "A valid Year Admin email is required"}), 400
         contact_phone = normalize_optional_whatsapp(data.get("contact_phone"))
         ensure_academic_access_tables(conn)
-        if not branch_admin_can_manage_year_admin(conn, g.vendor_id, g.username, normalized):
+        account_key = find_tenant_account_key(conn, g.vendor_id, normalized, "year_admin")
+        if not account_key or not branch_admin_can_manage_year_admin(conn, g.vendor_id, g.username, account_key):
             return jsonify({"error": "Year Admin is outside your assigned branch", "code": "FORBIDDEN"}), 403
-        new_username = rename_academic_admin(conn, g.vendor_id, normalized, new_username, "year_admin")
+        new_username = rename_academic_admin(conn, g.vendor_id, account_key, new_username, "year_admin")
         cursor = conn.cursor()
         cursor.execute(
             """UPDATE system_users
@@ -481,7 +486,7 @@ def academic_year_admin_scope_update(username):
         replace_year_admin_scopes(conn, g.vendor_id, new_username, data.get("scopes"), g.username, g.user_role)
         conn.commit()
         log_audit("year_admin_updated", {"previous_username": normalized, "username": new_username}, target_vendor_id=g.vendor_id)
-        return jsonify({"success": True, "username": new_username})
+        return jsonify({"success": True, "username": normalize_login_email(data.get("username") or normalized)})
     except Exception as exc:
         conn.rollback()
         return _error(exc)
@@ -501,20 +506,21 @@ def academic_year_admin_delete(username):
         acquire_vendor_mutation_locks(conn, [g.vendor_id])
         ensure_academic_access_tables(conn)
         normalized = normalize_login_email(username)
-        if not branch_admin_can_manage_year_admin(conn, g.vendor_id, g.username, normalized):
+        account_key = find_tenant_account_key(conn, g.vendor_id, normalized, "year_admin")
+        if not account_key or not branch_admin_can_manage_year_admin(conn, g.vendor_id, g.username, account_key):
             return jsonify({"error": "Year Admin is outside your assigned branch", "code": "FORBIDDEN"}), 403
         cursor = conn.cursor()
         cursor.execute(
             "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) = 'year_admin'",
-            (normalized, g.vendor_id),
+            (account_key, g.vendor_id),
         )
         if not cursor.fetchone():
             return jsonify({"error": "Year Admin account not found"}), 404
-        cursor.execute("DELETE FROM active_sessions WHERE LOWER(username) = LOWER(?) AND vendor_id = ?", (normalized, g.vendor_id))
-        cursor.execute("DELETE FROM academic_admin_scopes WHERE LOWER(username) = LOWER(?) AND vendor_id = ?", (normalized, g.vendor_id))
+        cursor.execute("DELETE FROM active_sessions WHERE LOWER(username) = LOWER(?) AND vendor_id = ?", (account_key, g.vendor_id))
+        cursor.execute("DELETE FROM academic_admin_scopes WHERE LOWER(username) = LOWER(?) AND vendor_id = ?", (account_key, g.vendor_id))
         cursor.execute(
             "DELETE FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) = 'year_admin'",
-            (normalized, g.vendor_id),
+            (account_key, g.vendor_id),
         )
         conn.commit()
         log_audit("year_admin_deleted", {"username": normalized}, target_vendor_id=g.vendor_id)
@@ -546,17 +552,17 @@ def academic_branch_admin_create():
         acquire_vendor_mutation_locks(conn, [g.vendor_id])
         ensure_academic_access_tables(conn)
         cursor = conn.cursor()
-        cursor.execute("SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?)", (username,))
-        if cursor.fetchone():
-            return jsonify({"error": "Email address is already registered"}), 409
+        if tenant_email_exists(conn, g.vendor_id, username):
+            return jsonify({"error": "Email address is already registered for this institution"}), 409
+        account_key = tenant_username(conn, g.vendor_id, username)
         assert_capacity(conn, g.vendor_id, "staff_users")
         cursor.execute(
             """INSERT INTO system_users
-               (username, password, password_plain, role, vendor_id, contact_phone, has_set_password, force_password_change)
-               VALUES (?, NULL, NULL, 'branch_admin', ?, ?, 0, 0)""",
-            (username, g.vendor_id, contact_phone),
+               (username, login_email, password, password_plain, role, vendor_id, contact_phone, has_set_password, force_password_change)
+               VALUES (?, ?, NULL, NULL, 'branch_admin', ?, ?, 0, 0)""",
+            (account_key, username, g.vendor_id, contact_phone),
         )
-        replace_branch_admin_scopes(conn, g.vendor_id, username, data.get("scopes"), g.username)
+        replace_branch_admin_scopes(conn, g.vendor_id, account_key, data.get("scopes"), g.username)
         conn.commit()
         log_audit("branch_admin_created", {"username": username}, target_vendor_id=g.vendor_id)
         return jsonify({"success": True, "username": username}), 201
@@ -596,7 +602,7 @@ def academic_branch_admin_scope_update(username):
         replace_branch_admin_scopes(conn, g.vendor_id, new_username, data.get("scopes"), g.username)
         conn.commit()
         log_audit("branch_admin_updated", {"previous_username": normalized, "username": new_username}, target_vendor_id=g.vendor_id)
-        return jsonify({"success": True, "username": new_username})
+        return jsonify({"success": True, "username": normalize_login_email(data.get("username") or normalized)})
     except Exception as exc:
         conn.rollback()
         return _error(exc)
@@ -616,17 +622,20 @@ def academic_branch_admin_delete(username):
         normalized = normalize_login_email(username)
         ensure_academic_access_tables(conn)
         cursor = conn.cursor()
+        account_key = find_tenant_account_key(conn, g.vendor_id, normalized, "branch_admin")
+        if not account_key:
+            return jsonify({"error": "Branch Admin account not found"}), 404
         cursor.execute(
             "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) = 'branch_admin'",
-            (normalized, g.vendor_id),
+            (account_key, g.vendor_id),
         )
         if not cursor.fetchone():
             return jsonify({"error": "Branch Admin account not found"}), 404
-        cursor.execute("DELETE FROM active_sessions WHERE LOWER(username) = LOWER(?) AND vendor_id = ?", (normalized, g.vendor_id))
-        cursor.execute("DELETE FROM academic_branch_admin_scopes WHERE LOWER(username) = LOWER(?) AND vendor_id = ?", (normalized, g.vendor_id))
+        cursor.execute("DELETE FROM active_sessions WHERE LOWER(username) = LOWER(?) AND vendor_id = ?", (account_key, g.vendor_id))
+        cursor.execute("DELETE FROM academic_branch_admin_scopes WHERE LOWER(username) = LOWER(?) AND vendor_id = ?", (account_key, g.vendor_id))
         cursor.execute(
             "DELETE FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) = 'branch_admin'",
-            (normalized, g.vendor_id),
+            (account_key, g.vendor_id),
         )
         conn.commit()
         log_audit("branch_admin_deleted", {"username": normalized}, target_vendor_id=g.vendor_id)

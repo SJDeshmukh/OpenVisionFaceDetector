@@ -43,6 +43,7 @@ from services.vendor_delete_service import (
     purge_vendor_archive_database,
     purge_vendor_database,
 )
+from services.tenant_identity_service import tenant_email_exists, tenant_username
 from services.attendance_action_mode_service import record_action_mode_change
 from services.vendor_web_auth_policy_service import (
     allows_password_auth,
@@ -1072,7 +1073,7 @@ def get_vendors():
         SELECT v.*, 
                s.plan_type, s.start_date, s.end_date, s.max_users, s.max_employees, s.max_mobile_devices, {max_web_select}, {academic_limit_select}, s.cost_per_user, s.cost_per_employee, s.setup_fee, s.setup_fee_paid, s.features, {xchat_select},
                ws.status AS whatsapp_status, ws.phone_number AS whatsapp_phone,
-               (SELECT username FROM system_users WHERE vendor_id = v.id AND role = 'vendor_admin' LIMIT 1) as admin_username,
+               (SELECT COALESCE(NULLIF(login_email, ''), username) FROM system_users WHERE vendor_id = v.id AND role = 'vendor_admin' LIMIT 1) as admin_username,
                NULL as admin_password,
                {user_user_select},
                NULL as user_password,
@@ -1198,7 +1199,7 @@ def get_vendors():
     if vendors:
         vendor_ids = [v['id'] for v in vendors]
         placeholders = ", ".join(["?"] * len(vendor_ids))
-        c.execute(f"SELECT username, vendor_id FROM system_users WHERE role = 'owner' AND vendor_id IN ({placeholders})", vendor_ids)
+        c.execute(f"SELECT COALESCE(NULLIF(login_email, ''), username) AS username, vendor_id FROM system_users WHERE role = 'owner' AND vendor_id IN ({placeholders})", vendor_ids)
         owner_rows = c.fetchall()
         
         # Map owners to vendors
@@ -1835,15 +1836,14 @@ def create_vendor():
         if create_kiosk_login and admin_username == user_username:
             conn.rollback()
             return jsonify({"error": "Admin and User/Kiosk login emails must be different"}), 400
-        login_candidates = [admin_username] + ([user_username] if create_kiosk_login else [])
-        login_marks = ",".join("LOWER(?)" for _ in login_candidates)
-        c.execute(
-            f"SELECT username FROM system_users WHERE LOWER(username) IN ({login_marks}) LIMIT 1",
-            tuple(login_candidates),
-        )
-        if c.fetchone():
+        if tenant_email_exists(conn, vendor_id, admin_username):
             conn.rollback()
-            return jsonify({"error": "One of these login email addresses is already registered"}), 409
+            return jsonify({"error": "Admin email is already registered for this institution"}), 409
+        if create_kiosk_login:
+            c.execute("SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?)", (user_username,))
+        if create_kiosk_login and c.fetchone():
+            conn.rollback()
+            return jsonify({"error": "The kiosk login email is already registered"}), 409
         if allows_password_auth(web_auth_mode) and len(admin_password) < 8:
             conn.rollback()
             return jsonify({"error": "Admin password must contain at least 8 characters"}), 400
@@ -1862,13 +1862,14 @@ def create_vendor():
         admin_password_hash = (
             hash_password(admin_password) if allows_password_auth(web_auth_mode) else None
         )
-        c.execute("""INSERT INTO system_users (username, password, password_plain, role, vendor_id, kiosk_pin)
-                      VALUES (?, ?, NULL, 'vendor_admin', ?, ?)""",
-                   (admin_username, admin_password_hash, vendor_id, kiosk_pin))
+        admin_account_key = tenant_username(conn, vendor_id, admin_username)
+        c.execute("""INSERT INTO system_users (username, login_email, password, password_plain, role, vendor_id, kiosk_pin)
+                      VALUES (?, ?, ?, NULL, 'vendor_admin', ?, ?)""",
+                   (admin_account_key, admin_username, admin_password_hash, vendor_id, kiosk_pin))
         if create_kiosk_login:
-            c.execute(f"""INSERT INTO system_users (username, password, password_plain, role, vendor_id, kiosk_pin{is_kiosk_field})
-                          VALUES (?, ?, NULL, 'user', ?, ?{is_kiosk_val})""",
-                       (user_username, hash_password(user_password), vendor_id, kiosk_pin))
+            c.execute(f"""INSERT INTO system_users (username, login_email, password, password_plain, role, vendor_id, kiosk_pin{is_kiosk_field})
+                          VALUES (?, ?, ?, NULL, 'user', ?, ?{is_kiosk_val})""",
+                       (user_username, user_username, hash_password(user_password), vendor_id, kiosk_pin))
 
         vendor_cols = get_table_columns(conn, "vendors")
         threshold_val = float(data.get("threshold") or 0.60)
@@ -1903,16 +1904,16 @@ def create_vendor():
                 if allows_password_auth(web_auth_mode) and len(o_password) < 8:
                     conn.rollback()
                     return jsonify({"error": f"Owner password must contain at least 8 characters: {o_username}"}), 400
-                c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (o_username,))
-                if c.fetchone():
+                if tenant_email_exists(conn, vendor_id, o_username):
                     conn.rollback()
                     return jsonify({"error": f"This owner email is already registered: {o_username}"}), 409
+                owner_account_key = tenant_username(conn, vendor_id, o_username)
                 owner_password_hash = (
                     hash_password(o_password) if allows_password_auth(web_auth_mode) else None
                 )
-                c.execute("""INSERT INTO system_users (username, password, password_plain, role, vendor_id)
-                              VALUES (?, ?, NULL, 'owner', ?)""",
-                           (o_username, owner_password_hash, vendor_id))
+                c.execute("""INSERT INTO system_users (username, login_email, password, password_plain, role, vendor_id)
+                              VALUES (?, ?, ?, NULL, 'owner', ?)""",
+                           (owner_account_key, o_username, owner_password_hash, vendor_id))
         
         # 4. Create Default Company
         c.execute("INSERT INTO companies (name, shifts, draft_timetable, live_timetable, vendor_id) VALUES (?, ?, ?, ?, ?)", 
@@ -2625,26 +2626,19 @@ def update_vendor_details(vendor_id):
             return jsonify({"error": "Admin login must be a valid email address"}), 400
         if admin_username or admin_password:
             # Check if admin user exists for this vendor
-            c.execute("SELECT username FROM system_users WHERE vendor_id = ? AND role = 'vendor_admin' LIMIT 1", (vendor_id,))
+            c.execute("""SELECT username, COALESCE(NULLIF(login_email, ''), username) AS login_email
+                           FROM system_users WHERE vendor_id = ? AND role = 'vendor_admin' LIMIT 1""", (vendor_id,))
             admin_user = c.fetchone()
             
             if admin_user:
                 current_admin_username = admin_user[0] if not hasattr(admin_user, "keys") else admin_user["username"]
                 if admin_username:
-                    c.execute(
-                        "SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)",
-                        (admin_username,),
-                    )
-                    matching_users = [
-                        row[0] if not hasattr(row, "keys") else row["username"]
-                        for row in (c.fetchall() or [])
-                    ]
-                    if any(match != current_admin_username for match in matching_users):
+                    if tenant_email_exists(conn, vendor_id, admin_username, exclude_username=current_admin_username):
                         return jsonify({"error": "This admin email is already registered"}), 409
                 update_query = "UPDATE system_users SET "
                 update_params = []
                 if admin_username:
-                    update_query += "username = ?, "
+                    update_query += "login_email = ?, "
                     update_params.append(admin_username)
                 if admin_password:
                     update_query += "password = ?, password_plain = NULL, "
@@ -2653,7 +2647,7 @@ def update_vendor_details(vendor_id):
                 update_query = update_query.rstrip(", ") + " WHERE username = ?"
                 update_params.append(current_admin_username)
                 c.execute(update_query, update_params)
-                if admin_username and admin_username != current_admin_username:
+                if admin_username:
                     c.execute("DELETE FROM active_sessions WHERE username = ?", (current_admin_username,))
             else:
                 # Create if missing (Self-healing)
@@ -2661,8 +2655,9 @@ def update_vendor_details(vendor_id):
                     return jsonify({"error": "A valid admin email is required for a new admin"}), 400
                 if not admin_password or len(str(admin_password)) < 8:
                     return jsonify({"error": "A password of at least 8 characters is required for a new admin"}), 400
-                c.execute("INSERT INTO system_users (username, password, password_plain, role, vendor_id) VALUES (?, ?, NULL, 'vendor_admin', ?)",
-                          (admin_username, hash_password(admin_password), vendor_id))
+                account_key = tenant_username(conn, vendor_id, admin_username)
+                c.execute("INSERT INTO system_users (username, login_email, password, password_plain, role, vendor_id) VALUES (?, ?, ?, NULL, 'vendor_admin', ?)",
+                          (account_key, admin_username, hash_password(admin_password), vendor_id))
 
         # 3. Update User/Kiosk Credentials
         user_username = normalize_login_email(data.get('user_username')) if kiosk_login_enabled else ''
@@ -2800,9 +2795,10 @@ def update_vendor_details(vendor_id):
         owners = data.get('owners', [])
         if isinstance(owners, list):
             # Fetch current owners
-            c.execute("SELECT username FROM system_users WHERE vendor_id = ? AND role = 'owner'", (vendor_id,))
+            c.execute("""SELECT username, COALESCE(NULLIF(login_email, ''), username) AS login_email
+                           FROM system_users WHERE vendor_id = ? AND role = 'owner'""", (vendor_id,))
             current_owners = {
-                normalize_login_email(row[0] if not hasattr(row, "keys") else row["username"]):
+                normalize_login_email(row[1] if not hasattr(row, "keys") else row["login_email"]):
                 (row[0] if not hasattr(row, "keys") else row["username"])
                 for row in c.fetchall()
             }
@@ -2831,8 +2827,8 @@ def update_vendor_details(vendor_id):
                 if o_username in current_owners:
                     current_owner_username = current_owners[o_username]
                     # Update password if provided
-                    if o_password or current_owner_username != o_username:
-                        assignments = ["username = ?"]
+                    if o_password:
+                        assignments = ["login_email = ?"]
                         update_values = [o_username]
                         if o_password:
                             assignments.extend(["password = ?", "password_plain = NULL"])
@@ -2842,21 +2838,19 @@ def update_vendor_details(vendor_id):
                             f"UPDATE system_users SET {', '.join(assignments)} WHERE username = ? AND vendor_id = ?",
                             tuple(update_values),
                         )
-                        if current_owner_username != o_username:
-                            c.execute("DELETE FROM active_sessions WHERE username = ?", (current_owner_username,))
+                        c.execute("DELETE FROM active_sessions WHERE username = ?", (current_owner_username,))
                 else:
-                    # Create new owner (ensure unique username)
-                    c.execute("SELECT username FROM system_users WHERE LOWER(username) = LOWER(?)", (o_username,))
-                    if c.fetchone():
+                    if tenant_email_exists(conn, vendor_id, o_username):
                         return jsonify({"error": f"This owner email is already registered: {o_username}"}), 409
+                    owner_account_key = tenant_username(conn, vendor_id, o_username)
                     requires_owner_password = allows_password_auth(
                         data.get('web_auth_mode', previous_web_auth_mode)
                     )
                     if requires_owner_password and (not o_password or len(str(o_password)) < 8):
                         return jsonify({"error": f"A password of at least 8 characters is required for owner {o_username}"}), 400
                     owner_password_hash = hash_password(o_password) if o_password else None
-                    c.execute("INSERT INTO system_users (username, password, password_plain, role, vendor_id) VALUES (?, ?, NULL, 'owner', ?)",
-                               (o_username, owner_password_hash, vendor_id))
+                    c.execute("INSERT INTO system_users (username, login_email, password, password_plain, role, vendor_id) VALUES (?, ?, ?, NULL, 'owner', ?)",
+                               (owner_account_key, o_username, owner_password_hash, vendor_id))
             
             # Remove omitted owners
             to_remove = set(current_owners) - new_owner_usernames

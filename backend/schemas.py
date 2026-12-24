@@ -192,6 +192,18 @@ class ClassBatchCommitSchema(BaseModel):
 class ClassBatchStatusSchema(BaseModel):
     batch_id: str
 
+class ClassBatchFinalizeSchema(BaseModel):
+    batch_id: str
+    lecture_id: Optional[int] = None
+    exam_session_id: Optional[int] = None
+
+    @validator('exam_session_id', always=True)
+    def validate_single_attendance_target(cls, value, values):
+        lecture_id = values.get('lecture_id')
+        if bool(lecture_id) == bool(value):
+            raise ValueError('Select exactly one lecture or examination room')
+        return value
+
 class PayrollReportRequest(BaseModel):
     start_date: Optional[str] = None
     end_date: Optional[str] = None

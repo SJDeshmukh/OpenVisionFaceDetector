@@ -9,6 +9,7 @@ from services.academic_access_service import (
     class_in_academic_actor_scope,
 )
 from services.academic_lifecycle_service import AcademicLifecycleError
+from services.tenant_identity_service import find_tenant_account_key, supports_login_email
 
 
 EXAM_MANAGER_ROLES = set(INSTITUTION_ADMIN_ROLES) | {"branch_admin", "year_admin"}
@@ -285,6 +286,7 @@ def _validate_invigilator(conn, vendor_id, username):
     normalized = str(username or "").strip().lower()
     if not normalized:
         raise AcademicLifecycleError("Assign an invigilating faculty member")
+    normalized = find_tenant_account_key(conn, vendor_id, normalized) or normalized
     cursor = conn.cursor()
     cursor.execute(
         """SELECT 1 FROM system_users WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
@@ -540,8 +542,10 @@ def _session_detail(conn, exam, username, role):
     if role in {"branch_admin", "year_admin"}:
         candidates = [item for item in candidates if int(item.get("class_id") or 0) in visible_class_ids]
     detail = dict(exam)
+    invigilator_email = "COALESCE(NULLIF(u.login_email, ''), ai.faculty_username)" if supports_login_email(conn) else "ai.faculty_username"
     cursor.execute(
-        """SELECT ai.faculty_username AS username, ai.is_primary AS is_primary, f.name AS name
+        f"""SELECT {invigilator_email} AS username,
+                  ai.is_primary AS is_primary, f.name AS name
            FROM academic_exam_invigilators ai
            LEFT JOIN system_users u ON LOWER(u.username) = LOWER(ai.faculty_username)
              AND u.vendor_id = ai.vendor_id
