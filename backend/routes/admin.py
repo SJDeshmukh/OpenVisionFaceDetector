@@ -2829,8 +2829,13 @@ def update_vendor_details(vendor_id):
         )
         if web_auth_mode_changed:
             c.execute(
-                "DELETE FROM active_sessions WHERE vendor_id = ? AND platform = 'web'",
-                (vendor_id,),
+                """DELETE FROM active_sessions
+                   WHERE vendor_id = ? AND platform = 'web'
+                     AND LOWER(username) IN (
+                       SELECT LOWER(username) FROM system_users
+                       WHERE vendor_id = ? AND LOWER(role) IN ('vendor_admin', 'admin', 'owner')
+                     )""",
+                (vendor_id, vendor_id),
             )
 
         conn.commit()
@@ -2840,7 +2845,7 @@ def update_vendor_details(vendor_id):
                 {
                     'before': previous_web_auth_mode,
                     'after': selected_web_auth_mode,
-                    'web_sessions_revoked': True,
+                    'administrator_web_sessions_revoked': True,
                 },
                 target_vendor_id=vendor_id,
             )

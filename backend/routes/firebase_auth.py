@@ -33,7 +33,7 @@ from services.staff_navigation_service import load_staff_nav_items_for_features
 from services.display_id_service import acquire_vendor_mutation_locks
 from services.subscription_capacity_service import SubscriptionCapacityError, assert_capacity
 from services.vendor_web_auth_policy_service import (
-    allows_google_sso,
+    allows_google_sso_for_role,
     get_vendor_web_auth_mode,
 )
 
@@ -41,6 +41,24 @@ from services.vendor_web_auth_policy_service import (
 logger = logging.getLogger(__name__)
 firebase_auth_bp = Blueprint("firebase_auth_bp", __name__)
 PROVIDER = "firebase_google"
+
+
+def _web_redirect_for_account(role, vertical, features, staff=None):
+    """Choose only a page the authenticated role and enabled bundle can open."""
+    normalized_role = str(role or "").strip().lower()
+    normalized_vertical = str(vertical or "").strip().lower()
+    enabled = {str(feature).strip().lower() for feature in (features or [])}
+    if staff or normalized_role == "staff":
+        return "/leave-management"
+    if normalized_role == "faculty":
+        return "/bulk-image-attendance" if "bulk_image_attendance" in enabled else "/faculty-dashboard"
+    if normalized_role in {"student", "user"}:
+        if normalized_vertical == "tuition_bulk_attendance":
+            return "/attendance"
+        return "/leave-management" if "leave_management" in enabled else "/attendance"
+    if normalized_role in {"year_admin", "branch_admin"}:
+        return "/branch-classes"
+    return "/dashboard"
 
 
 def _row_dict(row, columns=None):
@@ -336,7 +354,7 @@ def google_login():
             return jsonify({"error": "This account has no institution assigned"}), 403
 
         web_auth_mode = get_vendor_web_auth_mode(conn, vendor_id)
-        if not allows_google_sso(web_auth_mode):
+        if not allows_google_sso_for_role(web_auth_mode, account.get("role")):
             conn.rollback()
             return jsonify({
                 "error": "Google SSO is disabled for this institution.",
@@ -410,7 +428,9 @@ def google_login():
             "vendor_id": vendor_id,
             "person_id": account.get("person_id"),
             "staff_session": staff,
-            "redirect_url": "/leave-management" if account.get("role") in {"student", "user", "staff"} or staff else "/dashboard",
+            "redirect_url": _web_redirect_for_account(
+                account.get("role"), vertical, features, staff=staff,
+            ),
         }))
         response.set_cookie(
             "token",

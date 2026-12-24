@@ -49,9 +49,9 @@ import AppDialogHost from './components/AppDialogHost';
 import {
   isCollegeAcademicVertical,
   normalizeBusinessVertical,
-  usesStudentRecords,
 } from './lib/businessTerminology';
 import { staffCanAccessNav } from './lib/staffNavigation';
+import { roleHomePath } from './lib/roleNavigation';
 
 // Root Redirection Handler (handles ?redirect=... query param from email links or latest login session)
 const RootRedirect = () => {
@@ -62,29 +62,7 @@ const RootRedirect = () => {
   if (redirectTarget) {
     return <Navigate to={redirectTarget} replace />;
   }
-  if (user?.role === 'super_admin') {
-    return <Navigate to="/admin/vendors" replace />;
-  }
-  if (user?.role === 'staff') {
-    return <Navigate to="/leave-management" replace />;
-  }
-  if (user?.role === 'year_admin') {
-    return <Navigate to="/branch-classes" replace />;
-  }
-  if (user?.role === 'branch_admin') {
-    return <Navigate to="/branch-classes" replace />;
-  }
-  if (user?.role === 'faculty') {
-    return <Navigate to="/faculty-dashboard" replace />;
-  }
-  if (user?.role === 'parent') {
-    return <Navigate to="/parent" replace />;
-  }
-  if (user?.role === 'user' || user?.role === 'student') {
-    const isStudent = usesStudentRecords(user?.vertical);
-    return <Navigate to={isStudent ? "/leave-management" : "/attendance"} replace />;
-  }
-  return <Navigate to="/dashboard" replace />;
+  return <Navigate to={roleHomePath(user)} replace />;
 };
 
 // Protected Route Component
@@ -112,17 +90,7 @@ const ProtectedRoute = ({ allowedRoles }) => {
 
   if (allowedRoles && !allowedRoles.includes(user.role)) {
     // If role not allowed, redirect to home or authorized page
-    if (user.role === 'super_admin') return <Navigate to="/admin/vendors" replace />;
-    if (user.role === 'year_admin') return <Navigate to="/branch-classes" replace />;
-    if (user.role === 'branch_admin') return <Navigate to="/branch-classes" replace />;
-    if (user.role === 'faculty') return <Navigate to="/faculty-dashboard" replace />;
-    if (user.role === 'staff') return <Navigate to="/leave-management" replace />;
-    if (user.role === 'parent') return <Navigate to="/parent" replace />;
-    if (user.role === 'user' || user.role === 'student') {
-      const isStudent = usesStudentRecords(user?.vertical);
-      return <Navigate to={isStudent ? "/leave-management" : "/attendance"} replace />;
-    }
-    return <Navigate to="/attendance" replace />;
+    return <Navigate to={roleHomePath(user)} replace />;
   }
 
   return <Outlet />;
@@ -134,7 +102,7 @@ const FeatureRoute = ({ anyOf, children }) => {
   const enabled = Array.isArray(user?.features) ? user.features : [];
   return anyOf.some(feature => enabled.includes(feature))
     ? children
-    : <Navigate to="/dashboard" replace />;
+    : <Navigate to={roleHomePath(user)} replace />;
 };
 
 const InstitutionClassesRoute = ({ children }) => {

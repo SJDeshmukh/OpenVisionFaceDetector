@@ -15,6 +15,7 @@ import ThemeSwitch from './ThemeSwitch';
 import {
   getBusinessTerminology,
   isCollegeAcademicVertical,
+  isTuitionVertical,
   normalizeBusinessVertical,
   usesStudentRecords,
 } from '../lib/businessTerminology';
@@ -70,6 +71,11 @@ const facultyNavItems = [
   { name: 'Academic Reports', path: '/academic-reports',      icon: FileText },
   { name: 'Examinations',    path: '/exam-rooms',            icon: DoorOpen },
   { name: 'Bulk Attendance',  path: '/bulk-image-attendance',icon: ClipboardList },
+];
+
+const tuitionFacultyNavItems = [
+  { name: 'Attendance',      path: '/academic-attendance',   icon: ClipboardList },
+  { name: 'Bulk Attendance', path: '/bulk-image-attendance', icon: ClipboardList },
 ];
 
 const branchAdminNavItems = [
@@ -209,7 +215,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
   if (user?.role === 'super_admin') {
     navItems = superAdminNavItems.filter(item => item.path !== '/admin/live-feed' || liveFeedUnlocked);
   } else if (user?.role === 'faculty') {
-    navItems = facultyNavItems;
+    navItems = isTuitionVertical(user?.vertical) ? tuitionFacultyNavItems : facultyNavItems;
   } else if (user?.role === 'year_admin') {
     navItems = yearAdminNavItems;
   } else if (user?.role === 'branch_admin') {
@@ -226,8 +232,10 @@ export const Sidebar = ({ isOpen, onClose }) => {
     const isStudent = usesStudentRecords(user?.vertical);
     navItems = isStudent
       ? [
-          { name: 'Leave Management', path: '/leave-management', icon: FileCheck },
           { name: 'Attendance',       path: '/attendance',       icon: ClipboardList },
+          ...(!isTuitionVertical(user?.vertical) && user?.features?.includes('leave_management')
+            ? [{ name: 'Leave Management', path: '/leave-management', icon: FileCheck }]
+            : []),
         ]
       : [
           { name: 'Attendance',       path: '/attendance',       icon: ClipboardList },

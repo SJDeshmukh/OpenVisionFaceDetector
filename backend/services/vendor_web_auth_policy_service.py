@@ -1,7 +1,5 @@
 """Vendor-scoped authentication policy for the web application."""
 
-from db_factory import get_table_columns
-
 
 WEB_AUTH_SSO_ONLY = "sso_only"
 WEB_AUTH_PASSWORD_ONLY = "password_only"
@@ -12,6 +10,12 @@ WEB_AUTH_MODES = frozenset({
     WEB_AUTH_PASSWORD_ONLY,
     WEB_AUTH_BOTH,
 })
+
+# This vendor setting configures the institution's administrative web portal.
+# Academic identities remain passwordless and always retain Google plus the
+# short-lived email-code recovery flow. Parent and mobile/kiosk authentication
+# are implemented by separate endpoints and policies.
+WEB_AUTH_POLICY_ROLES = frozenset({"vendor_admin", "admin", "owner"})
 
 
 def normalize_web_auth_mode(value, *, default=WEB_AUTH_BOTH):
@@ -32,8 +36,22 @@ def allows_password_auth(mode):
     return normalize_web_auth_mode(mode) in {WEB_AUTH_PASSWORD_ONLY, WEB_AUTH_BOTH}
 
 
+def web_auth_policy_applies_to_role(role):
+    return str(role or "").strip().lower() in WEB_AUTH_POLICY_ROLES
+
+
+def allows_google_sso_for_role(mode, role):
+    return not web_auth_policy_applies_to_role(role) or allows_google_sso(mode)
+
+
+def allows_password_auth_for_role(mode, role):
+    return not web_auth_policy_applies_to_role(role) or allows_password_auth(mode)
+
+
 def get_vendor_web_auth_mode(conn, vendor_id):
     """Read a vendor policy, preserving legacy behavior before the migration runs."""
+    from db_factory import get_table_columns
+
     if vendor_id is None:
         return WEB_AUTH_BOTH
     if "web_auth_mode" not in get_table_columns(conn, "vendors"):

@@ -269,6 +269,7 @@ export const getBusinessTerminology = (vertical) => ({
 
 export const usesStudentRecords = (vertical) => getBusinessTerminology(vertical).studentRecords;
 export const isHostelVertical = (vertical) => normalizeBusinessVertical(vertical) === 'hostel';
+export const isTuitionVertical = (vertical) => normalizeBusinessVertical(vertical) === 'tuition';
 export const isClassroomVertical = (vertical) => {
   const v = normalizeBusinessVertical(vertical);
   return v === 'school' || v === 'college' || v === 'tuition';

@@ -7,6 +7,13 @@ import pytest
 from services import firebase_auth_service
 
 
+def _redirect_for(role, vertical, features, staff=None):
+    pytest.importorskip("flask")
+    from routes.firebase_auth import _web_redirect_for_account
+
+    return _web_redirect_for_account(role, vertical, features, staff=staff)
+
+
 def _resolve_account(conn, identity):
     pytest.importorskip("flask")
     from routes.firebase_auth import _resolve_account as resolver
@@ -261,3 +268,20 @@ def test_unknown_google_email_is_not_auto_registered():
             conn,
             {"subject": "unknown-subject", "email": "unknown@example.com"},
         )
+
+
+def test_tuition_student_redirects_to_own_attendance_without_leave_management():
+    assert _redirect_for(
+        "student", "tuition_bulk_attendance", ["parent_login", "bulk_image_attendance"],
+    ) == "/attendance"
+
+
+def test_tuition_faculty_redirects_to_bulk_attendance():
+    assert _redirect_for(
+        "faculty", "tuition_bulk_attendance", ["bulk_image_attendance"],
+    ) == "/bulk-image-attendance"
+
+
+def test_non_tuition_student_uses_leave_only_when_feature_is_enabled():
+    assert _redirect_for("student", "school", ["parent_login"]) == "/attendance"
+    assert _redirect_for("student", "school", ["leave_management"]) == "/leave-management"

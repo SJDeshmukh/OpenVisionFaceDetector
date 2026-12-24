@@ -6,7 +6,7 @@ import { Lock, User, Eye, EyeOff, Zap, Mail } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_URL } from '../config';
 import BrandLogo from '../components/BrandLogo';
-import { usesStudentRecords } from '../lib/businessTerminology';
+import { roleHomePath } from '../lib/roleNavigation';
 
 const cardVariants = {
   hidden:  { opacity: 0, y: 28, scale: 0.96 },
@@ -134,23 +134,8 @@ const Login = () => {
 
     if (redirectTarget) {
       navigate(redirectTarget, { replace: true });
-    } else if (user.role === 'super_admin') {
-      navigate('/admin/vendors', { replace: true });
-    } else if (user.role === 'year_admin') {
-      navigate('/institution-access', { replace: true });
-    } else if (user.role === 'branch_admin') {
-      navigate('/branch-classes', { replace: true });
-    } else if (user.role === 'faculty') {
-      navigate('/bulk-image-attendance', { replace: true });
-    } else if (user.role === 'staff') {
-      navigate('/leave-management', { replace: true });
-    } else if (user.role === 'parent') {
-      navigate('/parent', { replace: true });
-    } else if (user.role === 'user' || user.role === 'student') {
-      const isStudent = usesStudentRecords(user?.vertical);
-      navigate(isStudent ? '/leave-management' : '/attendance', { replace: true });
     } else {
-      navigate('/dashboard', { replace: true });
+      navigate(roleHomePath(user, { staffSession }), { replace: true });
     }
   }, [user, staffSession, redirectTarget, navigate, step, entryTransitionPending, isAuthTransitioning]);
 
@@ -184,16 +169,11 @@ const Login = () => {
       setStep(1);
       return;
     }
-    let target = redirectTarget;
-    if (result.role === 'faculty') target = '/bulk-image-attendance';
-    if (result.role === 'year_admin') target = '/institution-access';
-    if (result.role === 'branch_admin') target = '/branch-classes';
-    if (result.role === 'user' || result.role === 'student') {
-      const vertical = storedUser?.vertical || result.vertical;
-      const isStudent = usesStudentRecords(vertical);
-      if (!target) target = isStudent ? '/leave-management' : '/attendance';
-    }
-    if (!target && result.role === 'owner') target = '/owner/advances';
+    let target = redirectTarget || roleHomePath({
+      ...storedUser,
+      role: result.role,
+      vertical: storedUser?.vertical || result.vertical,
+    });
     if (!target && result.redirect_url) target = internalRedirect(result.redirect_url);
     await openAuthenticatedView(target || '/dashboard');
   };
@@ -289,11 +269,13 @@ const Login = () => {
         setError(result.error);
         return;
       }
-      let target = redirectTarget || internalRedirect(result.redirect_url) ||
-        (result.role === 'staff' || result.staff ? '/leave-management' : '/dashboard');
-      if (result.role === 'faculty') target = '/bulk-image-attendance';
-      if (result.role === 'year_admin') target = '/institution-access';
-      if (result.role === 'branch_admin') target = '/branch-classes';
+      let storedUser = {};
+      try { storedUser = JSON.parse(localStorage.getItem('user') || '{}'); } catch { storedUser = {}; }
+      const target = redirectTarget || internalRedirect(result.redirect_url) || roleHomePath({
+        ...storedUser,
+        role: result.role,
+        vertical: result.vertical || storedUser?.vertical,
+      }, { staffSession: result.staff });
       await openAuthenticatedView(target);
     } finally {
       authActionInFlightRef.current = false;

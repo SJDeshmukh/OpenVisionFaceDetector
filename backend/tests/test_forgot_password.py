@@ -193,7 +193,7 @@ def test_student_forgot_password_sends_single_use_five_minute_code(tmp_path, mon
     assert challenge[1:] == ("web-browser-1", None)
 
 
-def test_sso_only_vendor_cannot_request_web_email_code(tmp_path, monkeypatch):
+def test_sso_only_admin_policy_does_not_disable_student_email_code(tmp_path, monkeypatch):
     db_path = tmp_path / "sso-only-password-reset.db"
     conn = sqlite3.connect(db_path)
     conn.executescript(
@@ -223,10 +223,13 @@ def test_sso_only_vendor_cannot_request_web_email_code(tmp_path, monkeypatch):
         "app",
         SimpleNamespace(get_db_connection=_connection_factory(db_path)),
     )
+    delivered = {}
     monkeypatch.setattr(
         email_service,
         "send_email",
-        lambda *args, **kwargs: pytest.fail("SSO-only mode must not send a code"),
+        lambda subject, body, recipient, **kwargs: delivered.update(
+            subject=subject, body=body, recipient=recipient,
+        ),
     )
     app = Flask(__name__)
     with app.test_request_context(
@@ -236,8 +239,9 @@ def test_sso_only_vendor_cannot_request_web_email_code(tmp_path, monkeypatch):
     ):
         response, status = _undecorated(auth.forgot_password)()
 
-    assert status == 403
-    assert response.get_json()["code"] == "WEB_PASSWORD_AUTH_DISABLED"
+    assert status == 202
+    assert response.get_json()["requires_email_otp"] is True
+    assert delivered["recipient"] == "student@example.com"
 
 
 def test_passwordless_student_cannot_set_a_web_password(tmp_path, monkeypatch):

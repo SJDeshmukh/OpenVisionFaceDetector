@@ -4856,26 +4856,26 @@ const SuperAdminDashboard = () => {
                 </h3>
 
                 <fieldset className="mb-5 rounded-xl border border-slate-200 bg-white p-4">
-                  <legend className="px-1 text-sm font-semibold text-slate-800">Web sign-in methods</legend>
+                  <legend className="px-1 text-sm font-semibold text-slate-800">Administrator web sign-in methods</legend>
                   <p className="mb-3 text-xs leading-5 text-slate-500">
-                    Choose which authentication methods this vendor can use on the web application. Mobile and attendance-kiosk credentials are not affected.
+                    Choose how Vendor Admin, Admin and Owner accounts sign in on the web. Faculty, students, Year Admins and Branch Admins always retain Google sign-in and the one-time email-code fallback. Parent, mobile and attendance-kiosk authentication are not affected.
                   </p>
                   <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
                     {[
                       {
                         value: 'sso_only',
                         title: 'Google SSO only',
-                        description: 'Web users must sign in with their registered Google account.',
+                        description: 'Administrators must sign in with their registered Google account.',
                       },
                       {
                         value: 'password_only',
                         title: 'Email and password only',
-                        description: 'Google sign-in is disabled; registered credentials or one-time codes are used.',
+                        description: 'Google is disabled for administrators; registered email credentials are used.',
                       },
                       {
                         value: 'both',
                         title: 'Google SSO and password',
-                        description: 'Allow either Google SSO or registered email credentials.',
+                        description: 'Administrators may use Google SSO or registered email credentials.',
                       },
                     ].map((option) => {
                       const selected = (newVendor.web_auth_mode || 'both') === option.value;
@@ -4907,7 +4907,7 @@ const SuperAdminDashboard = () => {
                   </div>
                   {editingVendor && (
                     <p className="mt-3 text-[11px] font-medium text-amber-700">
-                      Changing this policy signs out the vendor’s active web sessions so the new rule takes effect immediately.
+                      Changing this policy signs out active administrator web sessions only. Academic users remain signed in.
                     </p>
                   )}
                 </fieldset>

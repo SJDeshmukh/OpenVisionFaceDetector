@@ -71,11 +71,22 @@ def _year_admin_scope_allowed(cursor, vendor_id, username, session_id, program_i
 
 
 def _faculty_provisioning_scope_error():
-    """Reject faculty-account mutations from an unassigned Year Admin."""
+    """Apply the college hierarchy without imposing it on tuition vendors."""
     conn = get_db_connection()
     try:
-        if year_admin_has_active_scope(conn, g.vendor_id, g.username):
+        role = str(g.user_role or "").strip().lower()
+        if role == "year_admin" and year_admin_has_active_scope(conn, g.vendor_id, g.username):
             return None
+        cursor = conn.cursor()
+        cursor.execute("SELECT vertical FROM vendors WHERE id = ?", (g.vendor_id,))
+        row = cursor.fetchone()
+        vertical = str((row[0] if row else "") or "").strip().lower()
+        if vertical == "tuition_bulk_attendance" and role in {
+            "super_admin", "vendor_admin", "admin", "owner",
+        }:
+            return None
+        if role != "year_admin":
+            return jsonify({"error": "Tuition Admin access is required to manage faculty"}), 403
         return jsonify({"error": "An active academic year scope is required to manage faculty"}), 403
     finally:
         conn.close()
@@ -1074,7 +1085,7 @@ def bulk_registration_upload():
 EMAIL_RE = re.compile(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}')
 
 @bulk_registration_bp.route("/bulk-registration/faculty", methods=["POST"])
-@require_auth(roles=['year_admin'])
+@require_auth(roles=['super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin'])
 def create_faculty_single():
     """Create a single faculty login account."""
     scope_error = _faculty_provisioning_scope_error()
@@ -1129,7 +1140,7 @@ def create_faculty_single():
 
 
 @bulk_registration_bp.route("/bulk-registration/upload-faculty", methods=["POST"])
-@require_auth(roles=['year_admin'])
+@require_auth(roles=['super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin'])
 def bulk_registration_upload_faculty():
     """Extract faculty logins and metadata (Name, Phone, Designation) from Excel/CSV."""
     scope_error = _faculty_provisioning_scope_error()
@@ -1305,7 +1316,7 @@ def list_faculty_logins():
 
 
 @bulk_registration_bp.route("/bulk-registration/faculty/<username>", methods=["DELETE"])
-@require_auth(roles=['year_admin'])
+@require_auth(roles=['super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin'])
 def delete_faculty_login(username):
     """Delete a specific faculty login and its linked face record."""
     scope_error = _faculty_provisioning_scope_error()
@@ -1346,7 +1357,7 @@ def delete_faculty_login(username):
 
 
 @bulk_registration_bp.route("/bulk-registration/faculty/<username>", methods=["PUT"])
-@require_auth(roles=['year_admin'])
+@require_auth(roles=['super_admin', 'vendor_admin', 'admin', 'owner', 'year_admin'])
 def update_faculty_login(username):
     """Update metadata for a specific passwordless faculty login."""
     scope_error = _faculty_provisioning_scope_error()

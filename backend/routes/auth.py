@@ -13,6 +13,7 @@ from services.login_identity_service import (
 from services.login_policy_service import can_use_password_login, uses_passwordless_web_login
 from services.vendor_web_auth_policy_service import (
     allows_password_auth,
+    allows_password_auth_for_role,
     get_vendor_web_auth_mode,
 )
 from services.login_email_otp_service import (
@@ -134,12 +135,6 @@ def forgot_password():
                 }), 400
             username = passwordless_account["username"] if hasattr(passwordless_account, "keys") else passwordless_account[0]
             vendor_id = passwordless_account["vendor_id"] if hasattr(passwordless_account, "keys") else passwordless_account[2]
-            web_auth_mode = get_vendor_web_auth_mode(conn, vendor_id)
-            if not allows_password_auth(web_auth_mode):
-                return jsonify({
-                    "error": "This institution requires Google SSO for web sign-in.",
-                    "code": "WEB_PASSWORD_AUTH_DISABLED",
-                }), 403
             try:
                 challenge_id, verification_code = create_email_otp(
                     conn, username, vendor_id, device_id
@@ -696,7 +691,7 @@ def login():
             web_auth_mode = get_vendor_web_auth_mode(policy_conn, user.get("vendor_id"))
         finally:
             policy_conn.close()
-        if not allows_password_auth(web_auth_mode):
+        if not allows_password_auth_for_role(web_auth_mode, user.get("role")):
             return jsonify({
                 "error": "This institution requires Google SSO for web sign-in.",
                 "code": "WEB_PASSWORD_AUTH_DISABLED",
@@ -1318,8 +1313,6 @@ def register_user():
         return jsonify({"error": "Invalid account role"}), 400
     if g.user_role == "year_admin" and role != "faculty":
         return jsonify({"error": "Year Admins can only register faculty accounts"}), 403
-    if role == "faculty" and g.user_role != "year_admin":
-        return jsonify({"error": "Faculty accounts must be created by an assigned Year Admin"}), 403
     if not is_valid_login_email(username):
         return jsonify({"error": "A valid email address is required for login"}), 400
     if role != "faculty" and len(password) < 8:
@@ -1338,6 +1331,14 @@ def register_user():
     c = conn.cursor()
     try:
         acquire_vendor_mutation_locks(conn, [target_vendor_id])
+        if role == "faculty" and g.user_role != "year_admin":
+            c.execute("SELECT vertical FROM vendors WHERE id = ?", (target_vendor_id,))
+            vendor_row = c.fetchone()
+            vertical = str((vendor_row[0] if vendor_row else "") or "").strip().lower()
+            if vertical != "tuition_bulk_attendance" or g.user_role not in {
+                "super_admin", "vendor_admin", "admin", "owner",
+            }:
+                return jsonify({"error": "Faculty accounts must be created by an assigned Year Admin"}), 403
         if g.user_role == "year_admin":
             from services.academic_access_service import year_admin_has_active_scope
             if not year_admin_has_active_scope(conn, target_vendor_id, g.username):
