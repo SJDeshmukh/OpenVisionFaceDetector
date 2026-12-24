@@ -10,6 +10,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from services.academic_lifecycle_service import AcademicLifecycleError  # noqa: E402
+import services.exam_session_service as exam_service  # noqa: E402
 from services.exam_session_service import (  # noqa: E402
     can_access_exam_session,
     can_take_exam_attendance,
@@ -139,6 +140,11 @@ def exam_db():
     conn.close()
 
 
+@pytest.fixture()
+def open_exam_window(monkeypatch):
+    monkeypatch.setattr(exam_service, "_exam_is_current", lambda _exam, now=None: True)
+
+
 def _payload(**overrides):
     value = {
         "scope_type": "COLLEGE",
@@ -199,7 +205,7 @@ def test_branch_admin_cannot_create_cross_branch_room(exam_db):
     assert forbidden.value.code == "FORBIDDEN"
 
 
-def test_assigned_faculty_marks_only_snapshotted_candidates(exam_db):
+def test_assigned_faculty_marks_only_snapshotted_candidates(exam_db, open_exam_window):
     exam_id = save_exam_session(exam_db, 8, "college@example.edu", "vendor_admin", _payload())
     assert can_access_exam_session(
         exam_db, 8, "faculty@example.edu", "faculty", exam_id, write=True
@@ -229,7 +235,7 @@ def test_assigned_faculty_marks_only_snapshotted_candidates(exam_db):
     assert invalid.value.code == "INVALID_CANDIDATE"
 
 
-def test_assigned_branch_admin_can_act_as_exam_faculty(exam_db):
+def test_assigned_branch_admin_can_act_as_exam_faculty(exam_db, open_exam_window):
     exam_id = save_exam_session(
         exam_db, 8, "college@example.edu", "vendor_admin",
         _payload(
@@ -247,7 +253,7 @@ def test_assigned_branch_admin_can_act_as_exam_faculty(exam_db):
     ) == 1
 
 
-def test_assigned_year_admin_can_act_as_exam_faculty(exam_db):
+def test_assigned_year_admin_can_act_as_exam_faculty(exam_db, open_exam_window):
     exam_id = save_exam_session(
         exam_db, 8, "college@example.edu", "vendor_admin",
         _payload(
@@ -265,7 +271,7 @@ def test_assigned_year_admin_can_act_as_exam_faculty(exam_db):
     ) == 1
 
 
-def test_every_assigned_invigilator_can_upload_and_mark_attendance(exam_db):
+def test_every_assigned_invigilator_can_upload_and_mark_attendance(exam_db, open_exam_window):
     exam_id = save_exam_session(
         exam_db, 8, "college@example.edu", "vendor_admin",
         _payload(invigilator_usernames=[
@@ -296,6 +302,19 @@ def test_every_assigned_invigilator_can_upload_and_mark_attendance(exam_db):
             [{"person_id": 202, "status": "present"}],
         )
     assert forbidden.value.code == "FORBIDDEN"
+
+
+def test_assigned_invigilator_cannot_mark_outside_exam_window(exam_db, monkeypatch):
+    exam_id = save_exam_session(exam_db, 8, "college@example.edu", "vendor_admin", _payload())
+    monkeypatch.setattr(exam_service, "_exam_is_current", lambda _exam, now=None: False)
+
+    with pytest.raises(AcademicLifecycleError) as outside_window:
+        save_exam_attendance(
+            exam_db, 8, "faculty@example.edu", "faculty", exam_id,
+            [{"person_id": 101, "status": "present"}],
+        )
+
+    assert outside_window.value.code == "EXAM_OUTSIDE_TIME_WINDOW"
 
 
 def test_secondary_invigilator_conflicts_are_rejected(exam_db):

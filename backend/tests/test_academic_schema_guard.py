@@ -123,7 +123,6 @@ def test_access_schema_check_is_cached_and_read_only(monkeypatch):
         "idx_academic_event_types_program", "idx_practical_class", "idx_practical_groups",
         "idx_practical_members", "idx_academic_calendar_class_date", "uq_academic_calendar_period",
         "idx_academic_institution_holiday", "idx_academic_subject_scope",
-            "idx_lectures_practical",
         "idx_promotion_batches_vendor_status", "idx_promotion_items_batch",
         "uq_open_promotion_enrollment",
     }
@@ -135,7 +134,6 @@ def test_access_schema_check_is_cached_and_read_only(monkeypatch):
             return [
                 ("lectures", "academic_calendar_event_id"),
                 ("lectures", "timetable_entry_id"),
-                ("lectures", "practical_id"),
                 ("academic_subjects", "semester"),
                 ("academic_timetable_entries", "practical_id"),
             ]

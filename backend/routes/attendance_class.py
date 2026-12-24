@@ -37,6 +37,7 @@ from services.subscription_capacity_service import SubscriptionCapacityError, as
 from services.display_id_service import acquire_vendor_mutation_locks
 from services.exam_session_service import (
     can_take_exam_attendance,
+    exam_attendance_window_open,
     exam_candidate_allowed,
     exam_candidate_ids,
 )
@@ -123,8 +124,11 @@ def _class_batch_scope_allowed(
             normalized_exam_id = int(exam_session_id)
         except (TypeError, ValueError):
             return False
-        return can_take_exam_attendance(
-            conn, g.vendor_id, g.username, role, normalized_exam_id,
+        return (
+            can_take_exam_attendance(
+                conn, g.vendor_id, g.username, role, normalized_exam_id,
+            )
+            and exam_attendance_window_open(conn, g.vendor_id, normalized_exam_id)
         )
     cursor = conn.cursor()
     resolved_class_id = None

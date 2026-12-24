@@ -313,7 +313,9 @@ const BulkImageAttendance = () => {
   useEffect(() => {
     axios.get(`${API_URL}/academic/exam-sessions`)
       .then(response => {
-        const rows = (response.data?.exam_sessions || []).filter(item => item.can_take_attendance);
+        const rows = (response.data?.exam_sessions || []).filter(item => (
+          item.is_assigned_invigilator || item.can_take_attendance
+        ));
         setExamSessions(rows);
         if (requestedExamId && rows.some(item => String(item.id) === String(requestedExamId))) {
           setAttendanceMode('exam');
@@ -450,8 +452,14 @@ const BulkImageAttendance = () => {
     // Load classes for filtering/scope
     (async () => {
       try {
-        const r = await axios.get(`${API_URL}/classes`);
-        const rows = r.data?.classes || [];
+        let rows = [];
+        try {
+          const scoped = await axios.get(`${API_URL}/bulk-attendance/academic/scopes`);
+          rows = scoped.data?.classes || [];
+        } catch (_) {
+          const fallback = await axios.get(`${API_URL}/classes`);
+          rows = fallback.data?.classes || [];
+        }
         setClasses(rows);
         let automaticClass = null;
         if (canActAsFaculty && !timedClassAutoSelectedRef.current) {
@@ -494,7 +502,10 @@ const BulkImageAttendance = () => {
             return onlyClass;
           });
         }
-      } catch (_) { }
+      } catch (error) {
+        setClasses([]);
+        setSessionError(error.response?.data?.error || 'Could not load your assigned academic classes.');
+      }
     })();
     // Load threshold for selected class if any
   }, [attendanceMode, user, canActAsFaculty, selectedClass.id, selectedClass.class_year, selectedClass.division, selectedClass.branch, selectedClassRecord?.id]);

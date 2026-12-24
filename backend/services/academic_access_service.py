@@ -70,7 +70,9 @@ def _pg_academic_access_schema_complete(cursor):
     columns = {}
     for row in cursor.fetchall() or []:
         columns.setdefault(str(row[0]), set()).add(str(row[1]))
-    if not {"academic_calendar_event_id", "timetable_entry_id", "practical_id"}.issubset(columns.get("lectures", set())):
+    # New feature-specific lecture columns are checked by their owning routes.
+    # Do not make every academic selector unavailable during a rolling deploy.
+    if not {"academic_calendar_event_id", "timetable_entry_id"}.issubset(columns.get("lectures", set())):
         return False
     if "semester" not in columns.get("academic_subjects", set()):
         return False
@@ -87,7 +89,6 @@ def _pg_academic_access_schema_complete(cursor):
         "idx_practical_class", "idx_practical_groups", "idx_practical_members",
         "idx_academic_calendar_class_date", "uq_academic_calendar_period",
         "idx_academic_institution_holiday", "idx_academic_subject_scope",
-        "idx_lectures_practical",
         "idx_promotion_batches_vendor_status", "idx_promotion_items_batch",
         "uq_open_promotion_enrollment",
     }.issubset(indexes)

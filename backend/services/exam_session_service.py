@@ -174,20 +174,25 @@ def can_access_exam_session(conn, vendor_id, username, role, exam_session_id, *,
 
 
 def can_take_exam_attendance(conn, vendor_id, username, role, exam_session_id):
-    """Only assigned faculty may upload evidence or mark an examination roster."""
+    """Return whether this actor is an assigned examination invigilator."""
     if str(role or "").lower() not in {"faculty", "branch_admin", "year_admin"}:
         return False
     exam = _exam_row(conn, vendor_id, exam_session_id)
     if (
         not exam
         or str(exam.get("status") or "").upper() not in {"READY", "ACTIVE"}
-        or not _exam_is_current(exam)
     ):
         return False
     return _faculty_is_exam_invigilator(
         conn, vendor_id, exam_session_id, username,
         exam.get("invigilator_username"),
     )
+
+
+def exam_attendance_window_open(conn, vendor_id, exam_session_id):
+    """Return whether the configured examination time window is open now."""
+    exam = _exam_row(conn, vendor_id, exam_session_id)
+    return bool(exam and _exam_is_current(exam))
 
 
 def exam_candidate_ids(conn, vendor_id, exam_session_id):
@@ -598,11 +603,18 @@ def _session_detail(conn, exam, username, role):
     detail["candidates"] = candidates
     detail["candidate_count"] = len(candidates)
     detail["present_count"] = sum(1 for item in candidates if str(item.get("status")).lower() == "present")
+    detail["is_assigned_invigilator"] = _faculty_is_exam_invigilator(
+        conn, vendor_id, int(exam["id"]), username,
+        exam.get("invigilator_username"),
+    )
+    detail["attendance_window_open"] = _exam_is_current(exam)
     detail["can_manage"] = role in EXAM_MANAGER_ROLES and can_access_exam_session(
         conn, vendor_id, username, role, exam_id, write=True,
     )
-    detail["can_take_attendance"] = can_take_exam_attendance(
-        conn, vendor_id, username, role, exam_id,
+    detail["can_take_attendance"] = bool(
+        detail["is_assigned_invigilator"]
+        and str(exam.get("status") or "").upper() in {"READY", "ACTIVE"}
+        and detail["attendance_window_open"]
     )
     return detail
 
@@ -738,6 +750,11 @@ def save_exam_attendance(conn, vendor_id, username, role, exam_session_id, entri
     exam = _exam_row(conn, vendor_id, exam_session_id)
     if str(exam.get("status") or "").upper() not in {"READY", "ACTIVE"}:
         raise AcademicLifecycleError("This examination room is not open for attendance", "EXAM_NOT_OPEN", 409)
+    if not _exam_is_current(exam):
+        raise AcademicLifecycleError(
+            "Attendance can be marked only during the configured examination time",
+            "EXAM_OUTSIDE_TIME_WINDOW", 409,
+        )
     cursor = conn.cursor()
     marked = 0
     for entry in entries or []:
