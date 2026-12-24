@@ -1,4 +1,5 @@
 import SearchableSelect from "../components/SearchableSelect";
+import InternationalPhoneInput, { isValidInternationalPhone, toInternationalPhone } from '../components/InternationalPhoneInput';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import axios from 'axios';
@@ -83,6 +84,10 @@ const normalizedFieldIdentity = (field) => normalizedFieldKey(field)
   .replace(/^_+|_+$/g, '');
 const isNameField = (field) => field?.is_name || ['name', 'full_name', 'student_name', 'employee_name'].includes(normalizedFieldIdentity(field));
 const isPhoneField = (field) => field?.is_phone || ['phone', 'mobile', 'mobile_number', 'phone_number', 'contact_number'].includes(normalizedFieldIdentity(field));
+const isContactPhoneField = field => {
+  const identity = normalizedFieldIdentity(field);
+  return isPhoneField(field) || /(^|_)(phone|mobile|whatsapp|contact_number)$/.test(identity);
+};
 const isClassField = (field) => ['class', 'class_id', 'class_section'].includes(normalizedFieldIdentity(field));
 const isBranchField = (field) => ['branch', 'stream', 'course'].includes(normalizedFieldIdentity(field));
 const editableSpreadsheetFieldTypes = [
@@ -1097,6 +1102,15 @@ const People = () => {
       alert(`Please allocate the ${personLabel.toLowerCase()} to a ${groupLabel.toLowerCase()}.`);
       return;
     }
+    const invalidPhoneField = (registrationColumns || []).find(field => {
+      if (!isContactPhoneField(field)) return false;
+      const key = isPhoneField(field) ? 'phone' : (field.key || field.field);
+      return formData[key] && !isValidInternationalPhone(formData[key]);
+    });
+    if (invalidPhoneField) {
+      alert(`Enter a valid country code and mobile number for ${invalidPhoneField.label || 'the contact'}.`);
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -1118,6 +1132,10 @@ const People = () => {
         display_id: formData.display_id,
         ...(schoolFlow ? { person_type: 'student' } : {}),
       };
+      (registrationColumns || []).filter(isContactPhoneField).forEach(field => {
+        const key = isPhoneField(field) ? 'phone' : (field.key || field.field);
+        if (payload[key]) payload[key] = toInternationalPhone(payload[key]);
+      });
 
       // Cleanup
       delete payload.photoPreview;
@@ -2722,12 +2740,9 @@ const People = () => {
                   {phoneField.label || 'Phone'}
                   {phoneField.required && <span className="text-red-500 ml-1">*</span>}
                 </label>
-                <input
-                  type="text"
+                <InternationalPhoneInput
                   value={formData.phone || ''}
-                  onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                  placeholder={`Enter ${phoneField.label || 'Phone'}`}
-                  className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  onChange={(phone) => setFormData({ ...formData, phone })}
                   required={phoneField.required}
                 />
               </div>}
@@ -2777,6 +2792,12 @@ const People = () => {
                           <option value="">-- Select {col.label} --</option>
                           {options.map(option => <option key={String(option)} value={option}>{option}</option>)}
                         </SearchableSelect>
+                      ) : isContactPhoneField(col) ? (
+                        <InternationalPhoneInput
+                          value={formData[fieldKey] || ''}
+                          onChange={(phone) => setFormData({ ...formData, [fieldKey]: phone })}
+                          required={col.required}
+                        />
                       ) : (
                         <input
                           type={inputType}
