@@ -323,7 +323,7 @@ def bulk_registration_upload():
                 }
 
         # Persist the uploaded identity under the business-appropriate key.
-        # AttendX retains its shared student/employee number for compatibility.
+        # The legacy unsplit AttendX vertical retains its shared number key.
         if vendor_vertical == 'bulk_attendance_attendx':
             person_id_custom_key = 'student_number'
         elif school_student_flow:

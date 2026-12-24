@@ -39,7 +39,10 @@ BUNDLE_FEATURES = {
     'enterprise_custom_ui': ['reports', 'report_detailed', 'report_payroll', 'mobile_app', 'payroll', 'shifts', 'live_attendance', 'cameras', 'add_shift', 'payable_hours', 'enable_attendance', 'night_shift_logic', 'geofencing', 'whatsapp_alerts', 'api_access', 'white_labeling', 'employee_reports'],
     'default_attendance': ['reports', 'report_detailed', 'report_payroll', 'mobile_app', 'payroll', 'shifts', 'live_attendance', 'cameras', 'add_shift', 'payable_hours', 'enable_attendance', 'night_shift_logic', 'geofencing'],
     'class_attendance_ui': ['reports', 'report_detailed', 'bulk_image_attendance', 'live_attendance', 'cameras', 'enable_attendance', 'classes'],
+    # Legacy AttendX bundle retained for vendors created before institution modes.
     'attendx_bulk_ui': ['reports', 'report_detailed', 'bulk_image_attendance', 'live_attendance', 'cameras', 'enable_attendance', 'classes', 'payroll', 'parent_login', 'lecture_wise_reports'],
+    'attendx_academic_bulk_ui': ['reports', 'report_detailed', 'bulk_image_attendance', 'live_attendance', 'cameras', 'enable_attendance', 'classes', 'academic_management', 'parent_login', 'parent_alerts', 'lecture_wise_reports'],
+    'attendx_tuition_bulk_ui': ['reports', 'report_detailed', 'bulk_image_attendance', 'live_attendance', 'cameras', 'enable_attendance', 'classes', 'shifts', 'parent_login', 'parent_alerts', 'lecture_wise_reports'],
     'tapinx_ui': ['reports', 'report_detailed', 'mobile_app', 'live_attendance', 'cameras', 'enable_attendance', 'geofencing', 'parent_alerts', 'checkin_checkout', 'parent_login', 'whatsapp_alerts']
 }
 
@@ -81,6 +84,18 @@ REGISTRATION_TEMPLATES = {
         {"field": "class_section", "label": "Class/Department", "enabled": True},
         {"field": "daily_wage", "label": "Daily Wage", "enabled": True},
         {"field": "phone", "label": "Parent/Contact Mobile", "enabled": True}
+    ],
+    "school_college_bulk_attendance": [
+        {"field": "student_id", "label": "Admission Number", "enabled": True},
+        {"field": "email", "label": "Student Email", "enabled": True, "required": True, "type": "email"},
+        {"field": "phone", "label": "Student Mobile Number", "enabled": True},
+        {"field": "class_id", "label": "Class / Division", "enabled": True, "required": True, "type": "class_select"}
+    ],
+    "tuition_bulk_attendance": [
+        {"field": "student_id", "label": "Student ID", "enabled": True},
+        {"field": "email", "label": "Student Email", "enabled": True, "required": True, "type": "email"},
+        {"field": "phone", "label": "Parent / Student Mobile", "enabled": True},
+        {"field": "class_id", "label": "Batch", "enabled": True, "required": True, "type": "class_select"}
     ],
     "checkin_checkout_tapinx": [
         {"field": "student_id", "label": "Student ID", "enabled": True},

@@ -989,7 +989,10 @@ def login():
             # (TapInX app must not access AttendX vendors and vice versa)
             app_brand = (request.headers.get('X-App-Brand') or '').strip().lower()
             if app_brand and vendor_vertical:
-                attendx_verticals = {'bulk_attendance_attendx', 'attendx'}
+                attendx_verticals = {
+                    'bulk_attendance_attendx', 'school_college_bulk_attendance',
+                    'tuition_bulk_attendance', 'attendx',
+                }
                 tapinx_verticals  = {'school', 'hostel', 'daily_wages', 'tapinx', 'wages', 'factory', 'enterprise'}
                 v_lower = vendor_vertical.lower()
                 # Faculty using the AttendX mobile app are exempt from the brand check —
@@ -1929,7 +1932,9 @@ def parent_login():
                 raw = srow['features'] if hasattr(srow, 'keys') else srow[0]
                 feats = json.loads(raw) if isinstance(raw, str) else (list(raw) if raw else [])
                 has_bulk_attendance = 'bulk_image_attendance' in feats
-            if frontend_bundle_id == 'attendx_bulk_ui':
+            if frontend_bundle_id in {
+                'attendx_bulk_ui', 'attendx_academic_bulk_ui', 'attendx_tuition_bulk_ui',
+            }:
                 app_mode = 'attendx'
             elif frontend_bundle_id == 'tapinx_ui':
                 app_mode = 'tapinx'

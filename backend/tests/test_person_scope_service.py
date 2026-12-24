@@ -8,9 +8,12 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 from services.person_scope_service import (  # noqa: E402
+    ATTENDX_VERTICALS,
     apply_class_mapping,
     class_scope_matches,
     has_class_allocation,
+    is_classroom,
+    is_student_vertical,
     person_type_for,
     requested_person_type,
 )
@@ -33,6 +36,22 @@ def test_college_and_tuition_legacy_records_default_to_students():
     assert person_type_for({}, vertical="tuition") == "student"
     assert requested_person_type(None, "college") == "student"
     assert requested_person_type(None, "factory") is None
+
+
+def test_attendx_institution_modes_are_student_classroom_verticals():
+    for vertical in (
+        "school_college_bulk_attendance",
+        "tuition_bulk_attendance",
+    ):
+        assert vertical in ATTENDX_VERTICALS
+        assert is_student_vertical(vertical)
+        assert is_classroom(vertical)
+        assert person_type_for({}, vertical=vertical) == "student"
+
+    # Existing unsplit vendors remain valid without being silently migrated to
+    # either new academic model.
+    assert "bulk_attendance_attendx" in ATTENDX_VERTICALS
+    assert not is_classroom("bulk_attendance_attendx")
 
 
 def test_class_mapping_uses_class_id_and_exact_legacy_scope():

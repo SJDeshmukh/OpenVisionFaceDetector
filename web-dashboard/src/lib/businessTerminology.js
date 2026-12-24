@@ -1,4 +1,12 @@
-const normalizeVertical = (vertical) => String(vertical || '').trim().toLowerCase();
+const VERTICAL_ALIASES = {
+  school_college_bulk_attendance: 'college',
+  tuition_bulk_attendance: 'tuition',
+};
+
+export const normalizeBusinessVertical = (vertical) => {
+  const normalized = String(vertical || '').trim().toLowerCase();
+  return VERTICAL_ALIASES[normalized] || normalized;
+};
 
 const PROFILES = {
   school: {
@@ -255,15 +263,20 @@ const DEFAULT_PROFILE = {
 
 export const getBusinessTerminology = (vertical) => ({
   ...DEFAULT_PROFILE,
-  ...(PROFILES[normalizeVertical(vertical)] || {}),
-  vertical: normalizeVertical(vertical),
+  ...(PROFILES[normalizeBusinessVertical(vertical)] || {}),
+  vertical: normalizeBusinessVertical(vertical),
 });
 
 export const usesStudentRecords = (vertical) => getBusinessTerminology(vertical).studentRecords;
-export const isHostelVertical = (vertical) => normalizeVertical(vertical) === 'hostel';
+export const isHostelVertical = (vertical) => normalizeBusinessVertical(vertical) === 'hostel';
 export const isClassroomVertical = (vertical) => {
-  const v = normalizeVertical(vertical);
+  const v = normalizeBusinessVertical(vertical);
   return v === 'school' || v === 'college' || v === 'tuition';
+};
+
+export const isCollegeAcademicVertical = (vertical) => {
+  const v = normalizeBusinessVertical(vertical);
+  return v === 'school' || v === 'college';
 };
 
 const preserveCase = (source, replacement) => {

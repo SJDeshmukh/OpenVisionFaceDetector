@@ -46,7 +46,11 @@ import WeatherThemeManager from './components/WeatherThemeManager';
 import SessionTransitionLayer from './components/SessionTransitionLayer';
 import AppDialogHost from './components/AppDialogHost';
 
-import { usesStudentRecords } from './lib/businessTerminology';
+import {
+  isCollegeAcademicVertical,
+  normalizeBusinessVertical,
+  usesStudentRecords,
+} from './lib/businessTerminology';
 import { staffCanAccessNav } from './lib/staffNavigation';
 
 // Root Redirection Handler (handles ?redirect=... query param from email links or latest login session)
@@ -137,12 +141,20 @@ const InstitutionClassesRoute = ({ children }) => {
   const { user } = useAuth();
   if (user?.role === 'branch_admin') return <Navigate to="/branch-classes" replace />;
   if (user?.role === 'year_admin') return <Navigate to="/branch-classes" replace />;
-  const vertical = String(user?.vertical || '').trim().toLowerCase();
-  if (!['school', 'college'].includes(vertical)) return children;
+  if (!isCollegeAcademicVertical(user?.vertical)) return children;
   if (['admin', 'vendor_admin', 'owner'].includes(user?.role)) {
     return <Navigate to="/institution-structure" replace />;
   }
   return <Navigate to="/dashboard" replace />;
+};
+
+const InstitutionManagementRoute = ({ children }) => {
+  const { user } = useAuth();
+  if (user?.role === 'super_admin') return children;
+  const enabled = Array.isArray(user?.features) ? user.features : [];
+  return isCollegeAcademicVertical(user?.vertical) || enabled.includes('academic_management')
+    ? children
+    : <Navigate to="/dashboard" replace />;
 };
 
 const StaffNavigationRoute = ({ navKey, children }) => {
@@ -153,14 +165,13 @@ const StaffNavigationRoute = ({ navKey, children }) => {
 
 const PeopleRoute = () => {
   const { user } = useAuth();
-  const vertical = String(user?.vertical || '').trim().toLowerCase();
   const isInstitutionAdmin = ['admin', 'vendor_admin', 'owner'].includes(user?.role);
   const hasAcademicAccess = ['classes', 'academic_management', 'bulk_image_attendance']
     .some(feature => user?.features?.includes(feature));
 
   // College and school tenants use the enrollment-aware Students workspace.
   // Keep /people intact for workforce, hostel and other business verticals.
-  if (['school', 'college'].includes(vertical) && isInstitutionAdmin && hasAcademicAccess) {
+  if (isCollegeAcademicVertical(user?.vertical) && isInstitutionAdmin && hasAcademicAccess) {
     return <Navigate to="/students" replace />;
   }
   return <People />;
@@ -168,7 +179,7 @@ const PeopleRoute = () => {
 
 const FaceResetRoute = () => {
   const { user } = useAuth();
-  const vertical = String(user?.vertical || '').trim().toLowerCase();
+  const vertical = normalizeBusinessVertical(user?.vertical);
   const supported = !['daily_wages', 'wages', 'factory', 'enterprise'].includes(vertical) &&
     user?.features?.includes('parent_login');
   return supported ? <FaceResetRequests /> : <Navigate to="/dashboard" replace />;
@@ -237,16 +248,16 @@ function App() {
               </Route>
 
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner']} />}>
-                <Route path="/institution-access" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="overview" /></FeatureRoute>} />
+                <Route path="/institution-access" element={<InstitutionManagementRoute><FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="overview" /></FeatureRoute></InstitutionManagementRoute>} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner']} />}>
-                <Route path="/institution-overview" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="overview" /></FeatureRoute>} />
-                <Route path="/institution-structure" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="structure" /></FeatureRoute>} />
-                <Route path="/institution-admins" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="admins" /></FeatureRoute>} />
-                <Route path="/institution-holidays" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="holidays" /></FeatureRoute>} />
-                <Route path="/parent-whatsapp-notifications" element={<FeatureRoute anyOf={['bulk_image_attendance']}><LectureParentNotifications /></FeatureRoute>} />
+                <Route path="/institution-overview" element={<InstitutionManagementRoute><FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="overview" /></FeatureRoute></InstitutionManagementRoute>} />
+                <Route path="/institution-structure" element={<InstitutionManagementRoute><FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="structure" /></FeatureRoute></InstitutionManagementRoute>} />
+                <Route path="/institution-admins" element={<InstitutionManagementRoute><FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="admins" /></FeatureRoute></InstitutionManagementRoute>} />
+                <Route path="/institution-holidays" element={<InstitutionManagementRoute><FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="holidays" /></FeatureRoute></InstitutionManagementRoute>} />
+                <Route path="/parent-whatsapp-notifications" element={<FeatureRoute anyOf={['parent_alerts']}><LectureParentNotifications /></FeatureRoute>} />
                 <Route path="/audit-logs" element={<AuditLogs />} />
-                <Route path="/students" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchStudents /></FeatureRoute>} />
+                <Route path="/students" element={<InstitutionManagementRoute><FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchStudents /></FeatureRoute></InstitutionManagementRoute>} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['year_admin', 'branch_admin']} />}>
                 <Route path="/audit-logs" element={<AuditLogs />} />
@@ -255,7 +266,7 @@ function App() {
                 <Route path="/classes" element={<InstitutionClassesRoute><StaffNavigationRoute navKey="classes"><FeatureRoute anyOf={['classes', 'bulk_image_attendance']}><Classes /></FeatureRoute></StaffNavigationRoute></InstitutionClassesRoute>} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin', 'branch_admin']} />}>
-                <Route path="/promotion-queue" element={<FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><PromotionQueue /></FeatureRoute>} />
+                <Route path="/promotion-queue" element={<InstitutionManagementRoute><FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><PromotionQueue /></FeatureRoute></InstitutionManagementRoute>} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['branch_admin']} />}>
                 <Route path="/branch-workspace" element={<Navigate to="/branch-classes" replace />} />
@@ -281,7 +292,7 @@ function App() {
               <Route element={<ProtectedRoute allowedRoles={['super_admin', 'admin', 'vendor_admin', 'owner', 'faculty', 'branch_admin', 'year_admin']} />}>
                 <Route path="/academic-attendance" element={<FeatureRoute anyOf={['bulk_image_attendance', 'classes', 'lecture_wise_reports']}><AcademicAttendance /></FeatureRoute>} />
                 <Route path="/academic-reports" element={<FeatureRoute anyOf={['bulk_image_attendance', 'classes', 'lecture_wise_reports']}><AcademicReports /></FeatureRoute>} />
-                <Route path="/exam-rooms" element={<FeatureRoute anyOf={['bulk_image_attendance', 'classes', 'academic_management']}><ExamRooms /></FeatureRoute>} />
+                <Route path="/exam-rooms" element={<InstitutionManagementRoute><FeatureRoute anyOf={['bulk_image_attendance', 'classes', 'academic_management']}><ExamRooms /></FeatureRoute></InstitutionManagementRoute>} />
               </Route>
               {/* Admin/Rector/HOD/Faculty Routes */}
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'rector', 'hod', 'user', 'student', 'staff']} />}>

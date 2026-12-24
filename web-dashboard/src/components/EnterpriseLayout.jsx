@@ -12,7 +12,12 @@ import { Image as ImageIcon } from 'lucide-react';
 import BrandLogo from './BrandLogo';
 import NotificationCenter from './NotificationCenter';
 import ThemeSwitch from './ThemeSwitch';
-import { getBusinessTerminology, usesStudentRecords } from '../lib/businessTerminology';
+import {
+  getBusinessTerminology,
+  isCollegeAcademicVertical,
+  normalizeBusinessVertical,
+  usesStudentRecords,
+} from '../lib/businessTerminology';
 import { staffCanAccessNav, staffCanAccessPath } from '../lib/staffNavigation';
 
 const adminNavItems = [
@@ -105,7 +110,7 @@ const roleDisplayName = (user) => {
   const role = String(user?.role || '').toLowerCase();
   const labels = {
     super_admin: 'Super Administrator',
-    vendor_admin: ['school', 'college'].includes(String(user?.vertical || '').toLowerCase()) ? 'College Administrator' : 'Administrator',
+    vendor_admin: isCollegeAcademicVertical(user?.vertical) ? 'College Administrator' : 'Administrator',
     admin: 'Administrator',
     owner: 'Owner',
     year_admin: 'Year Administrator',
@@ -174,7 +179,7 @@ const ProductMark = ({ attendX = false, className = 'h-9 w-9' }) => {
 export const Sidebar = ({ isOpen, onClose }) => {
   const { user, staffSession, logoutWithTransition, isAuthTransitioning } = useAuth();
   const terminology = getBusinessTerminology(user?.vertical);
-  const vertical = String(user?.vertical || '').trim().toLowerCase();
+  const vertical = normalizeBusinessVertical(user?.vertical);
   const navigate = useNavigate();
   const [liveFeedUnlocked, setLiveFeedUnlocked] = useState(false);
   const [seqIndex, setSeqIndex] = useState(0);
@@ -268,7 +273,9 @@ export const Sidebar = ({ isOpen, onClose }) => {
     if (!hostelAllocationSupported) navItems = navItems.filter(item => item.name !== 'Hostel Allocation');
     if (!residentAcademicSupported) navItems = navItems.filter(item => item.name !== 'Resident Academic Setup');
     if (staffSession) navItems = navItems.filter(item => staffCanAccessPath(staffSession, item.path));
-    const institutionAccessSupported = ['vendor_admin', 'admin', 'owner'].includes(user?.role) &&
+    const institutionAccessSupported =
+      (isCollegeAcademicVertical(user?.vertical) || user?.features?.includes('academic_management')) &&
+      ['vendor_admin', 'admin', 'owner'].includes(user?.role) &&
       ['classes', 'academic_management', 'bulk_image_attendance'].some(feature => user?.features?.includes(feature));
     if (institutionAccessSupported && !navItems.some(item => item.path === '/institution-access')) {
       navItems = [...navItems, { name: 'Institution Access', path: '/institution-access', icon: UserCog }];
@@ -278,7 +285,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
     }
   }
 
-  if (['school', 'college'].includes(vertical)) {
+  if (isCollegeAcademicVertical(user?.vertical) || user?.features?.includes('academic_management')) {
     navItems = navItems.filter(item => item.path !== '/classes');
     const isCollegeAdmin = ['vendor_admin', 'admin', 'owner'].includes(user?.role);
     const hasAcademicAccess = ['classes', 'academic_management', 'bulk_image_attendance']
@@ -304,6 +311,12 @@ export const Sidebar = ({ isOpen, onClose }) => {
       const insertAt = dashboardIndex >= 0 ? dashboardIndex + 1 : 0;
       navItems = [...navItems.slice(0, insertAt), ...sectionItems, ...navItems.slice(insertAt)];
     }
+  }
+
+  const parentNotificationsSupported = ['vendor_admin', 'admin', 'owner'].includes(user?.role) &&
+    user?.features?.includes('parent_alerts');
+  if (parentNotificationsSupported && !navItems.some(item => item.path === '/parent-whatsapp-notifications')) {
+    navItems = [...navItems, { name: 'Parent Notifications', path: '/parent-whatsapp-notifications', icon: MessageCircle }];
   }
 
   const navLabel = (item) => {

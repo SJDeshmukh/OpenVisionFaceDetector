@@ -65,17 +65,29 @@ def public_business_types():
     final_list = [
         # ── AttendX ──────────────────────────────────────────────────────────
         {
-            "value": "bulk_attendance_attendx",
-            "label": "Bulk Attendance",
+            "value": "school_college_bulk_attendance",
+            "label": "School / College Bulk Attendance",
             "app_type": "attendx",
             "allow_parent_login": True,
-            "default_frontend_bundle_id": "attendx_bulk_ui",
+            "default_frontend_bundle_id": "attendx_academic_bulk_ui",
             "default_registration_config": [
-                {"field": "student_number", "label": "Student/Employee Number", "type": "text", "required": True},
-                {"field": "email", "label": "Email", "type": "email", "required": True},
-                {"field": "class_section", "label": "Class/Department", "type": "text", "required": True},
-                {"field": "daily_wage", "label": "Daily Wage", "type": "text", "required": False},
-                {"field": "phone", "label": "Parent/Contact Mobile", "type": "text", "required": True}
+                {"field": "student_id", "label": "Admission Number", "type": "text", "required": True},
+                {"field": "email", "label": "Student Email", "type": "email", "required": True},
+                {"field": "phone", "label": "Student Mobile Number", "type": "text", "required": True},
+                {"field": "class_id", "label": "Class / Division", "type": "class_select", "required": True}
+            ]
+        },
+        {
+            "value": "tuition_bulk_attendance",
+            "label": "Tuition / Coaching Bulk Attendance",
+            "app_type": "attendx",
+            "allow_parent_login": True,
+            "default_frontend_bundle_id": "attendx_tuition_bulk_ui",
+            "default_registration_config": [
+                {"field": "student_id", "label": "Student ID", "type": "text", "required": True},
+                {"field": "email", "label": "Student Email", "type": "email", "required": True},
+                {"field": "phone", "label": "Parent / Student Mobile", "type": "text", "required": True},
+                {"field": "class_id", "label": "Batch", "type": "class_select", "required": True}
             ]
         },
         # ── TapInX — Hostel ──────────────────────────────────────────────────

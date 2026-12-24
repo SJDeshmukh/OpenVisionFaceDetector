@@ -13,7 +13,13 @@ This module gives those records a stable contract without breaking legacy rows:
 import json
 
 
-SCHOOL_HOSTEL_VERTICALS = frozenset({"school", "hostel"})
+SCHOOL_COLLEGE_BULK_VERTICALS = frozenset({
+    "school_college_bulk_attendance",
+})
+TUITION_BULK_VERTICALS = frozenset({"tuition_bulk_attendance"})
+LEGACY_ATTENDX_VERTICALS = frozenset({"bulk_attendance_attendx", "attendx"})
+ATTENDX_VERTICALS = SCHOOL_COLLEGE_BULK_VERTICALS | TUITION_BULK_VERTICALS | LEGACY_ATTENDX_VERTICALS
+SCHOOL_HOSTEL_VERTICALS = frozenset({"school", "hostel"}) | SCHOOL_COLLEGE_BULK_VERTICALS
 PERSON_TYPES = frozenset({"student", "faculty", "employee"})
 _PERSON_TYPE_ALIASES = {
     "pupil": "student",
@@ -23,7 +29,11 @@ _PERSON_TYPE_ALIASES = {
 }
 
 
-CLASSROOM_VERTICALS = frozenset({"school", "college", "tuition"})
+CLASSROOM_VERTICALS = (
+    frozenset({"school", "college", "tuition"})
+    | SCHOOL_COLLEGE_BULK_VERTICALS
+    | TUITION_BULK_VERTICALS
+)
 STUDENT_VERTICALS = SCHOOL_HOSTEL_VERTICALS | CLASSROOM_VERTICALS
 
 

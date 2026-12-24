@@ -236,12 +236,19 @@ const SuperAdminDashboard = () => {
   });
   const [businessTypes, setBusinessTypes] = useState([
     {
-      value: 'bulk_attendance_attendx', label: 'Bulk Attendance', default_frontend_bundle_id: 'attendx_bulk_ui', default_registration_config: [
-        { field: 'student_number', label: 'Student/Employee Number', type: 'text', required: true, options: [] },
-        { field: 'email', label: 'Email', type: 'email', required: true, options: [] },
-        { field: 'class_section', label: 'Class/Department', type: 'text', required: true, options: [] },
-        { field: 'daily_wage', label: 'Daily Wage', type: 'text', required: false, options: [] },
-        { field: 'phone', label: 'Parent/Contact Mobile', type: 'text', required: true, options: [] }
+      value: 'school_college_bulk_attendance', label: 'School / College Bulk Attendance', default_frontend_bundle_id: 'attendx_academic_bulk_ui', default_registration_config: [
+        { field: 'student_id', label: 'Admission Number', type: 'text', required: true, options: [] },
+        { field: 'email', label: 'Student Email', type: 'email', required: true, options: [] },
+        { field: 'phone', label: 'Student Mobile Number', type: 'text', required: true, options: [] },
+        { field: 'class_id', label: 'Class / Division', type: 'class_select', required: true, options: [] }
+      ]
+    },
+    {
+      value: 'tuition_bulk_attendance', label: 'Tuition / Coaching Bulk Attendance', default_frontend_bundle_id: 'attendx_tuition_bulk_ui', default_registration_config: [
+        { field: 'student_id', label: 'Student ID', type: 'text', required: true, options: [] },
+        { field: 'email', label: 'Student Email', type: 'email', required: true, options: [] },
+        { field: 'phone', label: 'Parent / Student Mobile', type: 'text', required: true, options: [] },
+        { field: 'class_id', label: 'Batch', type: 'class_select', required: true, options: [] }
       ]
     },
     {
@@ -404,6 +411,8 @@ const SuperAdminDashboard = () => {
     'default_attendance': ['reports', 'report_detailed', 'report_payroll', 'mobile_app', 'payroll', 'shifts', 'live_attendance', 'cameras', 'add_shift', 'payable_hours', 'enable_attendance', 'night_shift_logic', 'geofencing'],
     'class_attendance_ui': ['reports', 'report_detailed', 'bulk_image_attendance', 'live_attendance', 'cameras', 'enable_attendance', 'classes'],
     'attendx_bulk_ui': ['reports', 'report_detailed', 'report_payroll', 'bulk_image_attendance', 'live_attendance', 'cameras', 'enable_attendance', 'classes', 'payroll', 'parent_login', 'lecture_wise_reports'],
+    'attendx_academic_bulk_ui': ['reports', 'report_detailed', 'bulk_image_attendance', 'live_attendance', 'cameras', 'enable_attendance', 'classes', 'academic_management', 'parent_login', 'parent_alerts', 'lecture_wise_reports'],
+    'attendx_tuition_bulk_ui': ['reports', 'report_detailed', 'bulk_image_attendance', 'live_attendance', 'cameras', 'enable_attendance', 'classes', 'shifts', 'parent_login', 'parent_alerts', 'lecture_wise_reports'],
     'tapinx_ui': ['reports', 'report_detailed', 'mobile_app', 'live_attendance', 'cameras', 'enable_attendance', 'geofencing', 'parent_alerts', 'checkin_checkout', 'parent_login']
   });
   const [featureDependencies, setFeatureDependencies] = useState({
@@ -447,6 +456,16 @@ const SuperAdminDashboard = () => {
          {"field": "class_section", "label": "Class/Department", "enabled": true},
          {"field": "daily_wage", "label": "Daily Wage", "enabled": true},
          {"field": "phone", "label": "Parent/Contact Mobile", "enabled": true}
+     ],
+     "school_college_bulk_attendance": [
+         {"field": "student_id", "label": "Admission Number", "enabled": true},
+         {"field": "phone", "label": "Student Mobile Number", "enabled": true},
+         {"field": "class_id", "label": "Class / Division", "enabled": true}
+     ],
+     "tuition_bulk_attendance": [
+         {"field": "student_id", "label": "Student ID", "enabled": true},
+         {"field": "phone", "label": "Parent / Student Mobile", "enabled": true},
+         {"field": "class_id", "label": "Batch", "enabled": true}
      ],
      "checkin_checkout_tapinx": [
          {"field": "student_id", "label": "Student ID", "enabled": true},
@@ -2130,7 +2149,7 @@ const SuperAdminDashboard = () => {
 
   const resolveBusinessView = (vendor) => {
     const features = Array.isArray(vendor?.features) ? vendor.features : [];
-    if (vendor?.vertical === 'school') return 'school';
+    if (['school', 'college', 'school_college_bulk_attendance', 'tuition_bulk_attendance', 'tuition'].includes(vendor?.vertical)) return 'school';
     if (features.includes('report_payroll') || features.includes('payroll')) return 'payroll';
     return 'attendance';
   };
@@ -3503,7 +3522,7 @@ const SuperAdminDashboard = () => {
 
                   {employeeReport ? (
                     <div className="grid grid-cols-2 gap-4">
-                      {selectedVendorForDetail?.vertical === 'school' ? (
+                      {['school', 'college', 'school_college_bulk_attendance', 'tuition_bulk_attendance', 'tuition'].includes(selectedVendorForDetail?.vertical) ? (
                         <>
                           <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
                             <div className="text-slate-500 text-sm mb-1">Days Present</div>

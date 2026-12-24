@@ -22,6 +22,8 @@ export const FRONTEND_BUNDLES = {
   'attendance_payroll_ui': ['Dashboard', 'Attendance', 'Live Attendance', 'Wages', 'Settings', 'Reports', 'People', 'Cameras', 'Audit Logs', 'Timetable'],
   'class_attendance_ui': ['Dashboard', 'Attendance', 'Bulk Image Attendance', 'Live Attendance', 'Settings', 'Reports', 'People', 'Faces', 'Cameras', 'Audit Logs', 'Classes'],
   'attendx_bulk_ui': ['Dashboard', 'Attendance', 'Bulk Image Attendance', 'Live Attendance', 'Wages', 'Settings', 'Reports', 'People', 'Faces', 'Cameras', 'Audit Logs', 'Classes'],
+  'attendx_academic_bulk_ui': ['Dashboard', 'Attendance', 'Bulk Image Attendance', 'Live Attendance', 'Settings', 'Reports', 'People', 'Faces', 'Cameras', 'Audit Logs', 'Classes', 'Timetable'],
+  'attendx_tuition_bulk_ui': ['Dashboard', 'Attendance', 'Bulk Image Attendance', 'Live Attendance', 'Settings', 'Reports', 'People', 'Faces', 'Cameras', 'Audit Logs', 'Classes', 'Timetable'],
   'tapinx_ui': ['Dashboard', 'Attendance', 'Live Attendance', 'Settings', 'Reports', 'People', 'Cameras', 'Audit Logs'],
   'enterprise_custom_ui': 'ALL',
   'default_attendance': 'ALL'
