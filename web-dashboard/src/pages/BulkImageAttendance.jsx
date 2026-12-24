@@ -59,7 +59,6 @@ const BulkImageAttendance = () => {
     ? `class_batch_id_${principalKey}_${attendanceMode}_${attendanceMode === 'exam' ? selectedExamId || 'unselected' : selectedClass.id || 'unselected'}`
     : null;
   const [batchId, setBatchId] = useState('');
-  const [evidenceSubmitted, setEvidenceSubmitted] = useState(false);
   const [batchItems, setBatchItems] = useState([]);
   const [showWebcam, setShowWebcam] = useState(false);
   const webcamRef = useRef(null);
@@ -134,7 +133,6 @@ const BulkImageAttendance = () => {
     if (batchLsKey) {
       const stored = localStorage.getItem(batchLsKey);
       setBatchId(stored || '');
-      setEvidenceSubmitted(false);
     }
   }, [batchLsKey]);
 
@@ -533,7 +531,6 @@ const BulkImageAttendance = () => {
       }
       if (batchLsKey) localStorage.removeItem(batchLsKey);
       setBatchId('');
-      setEvidenceSubmitted(false);
     }
     const res = await axios.post(`${API_URL}/class-batch/start`, {
       ...(attendanceMode === 'exam' ? {
@@ -547,7 +544,6 @@ const BulkImageAttendance = () => {
     if (id) {
       if (batchLsKey) localStorage.setItem(batchLsKey, id);
       setBatchId(id);
-      setEvidenceSubmitted(false);
     }
     return id;
   };
@@ -903,19 +899,18 @@ const BulkImageAttendance = () => {
         ? { exam_session_id: Number(selectedExamId) }
         : { lecture_id: Number(selectedLectureId) }),
     });
-    setEvidenceSubmitted(true);
   };
 
   const endImageSession = async () => {
     const id = batchLsKey ? localStorage.getItem(batchLsKey) : batchId;
     if (!(await confirmDialog(
-      'This clears the current uploaded images and detection results. Your selected class, subject and lecture will remain ready for the next upload.',
+      'This ends the current image session. Draft uploads are cleared, while submitted attendance photos remain safely retained as evidence. Your selected class, subject and lecture will remain ready for the next upload.',
       { title: 'End image session?', confirmLabel: 'End session', tone: 'danger' },
     ))) return;
 
     setIsEndingSession(true);
     try {
-      if (id && !evidenceSubmitted) {
+      if (id) {
         try {
           await axios.post(`${API_URL}/class-batch/clear`, { batch_id: id });
         } catch (error) {
@@ -934,7 +929,6 @@ const BulkImageAttendance = () => {
       if (batchLsKey) localStorage.removeItem(batchLsKey);
       overridesRef.current.clear();
       setBatchId('');
-      setEvidenceSubmitted(false);
       setBatchItems([]);
       setFaces([]);
       setAssign({});

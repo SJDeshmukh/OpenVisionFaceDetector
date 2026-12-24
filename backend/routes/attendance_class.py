@@ -1100,11 +1100,14 @@ def class_batch_clear():
         conn.close(); return jsonify({"error": "batch not found"}), 404
     if str(batch[5] or '').lower() == 'submitted':
         conn.close()
-        return jsonify({"error": "Submitted attendance evidence cannot be cleared from the draft action"}), 409
+        # Ending the browser's working session must be safe and idempotent.
+        # Submitted photos are immutable evidence, so retain them and report a
+        # successful no-op instead of forcing the client to guess batch state.
+        return jsonify({"ok": True, "retained": True, "status": "submitted"})
     c.execute("DELETE FROM class_batch_items WHERE batch_id = ?", (bid,))
     c.execute("DELETE FROM class_batches WHERE id = ? AND vendor_id = ?", (bid, vendor_id))
     conn.commit(); conn.close()
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "retained": False, "status": "cleared"})
 
 @attendance_class_bp.route("/class-batch/refresh", methods=["POST"])
 @require_feature("bulk_image_attendance")
