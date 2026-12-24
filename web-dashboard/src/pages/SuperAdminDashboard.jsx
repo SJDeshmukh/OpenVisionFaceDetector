@@ -236,7 +236,7 @@ const SuperAdminDashboard = () => {
   });
   const [businessTypes, setBusinessTypes] = useState([
     {
-      value: 'bulk_attendance_attendx', label: 'AttendX', default_frontend_bundle_id: 'attendx_bulk_ui', default_registration_config: [
+      value: 'bulk_attendance_attendx', label: 'Bulk Attendance', default_frontend_bundle_id: 'attendx_bulk_ui', default_registration_config: [
         { field: 'student_number', label: 'Student/Employee Number', type: 'text', required: true, options: [] },
         { field: 'email', label: 'Email', type: 'email', required: true, options: [] },
         { field: 'class_section', label: 'Class/Department', type: 'text', required: true, options: [] },

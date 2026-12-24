@@ -66,7 +66,7 @@ def public_business_types():
         # ── AttendX ──────────────────────────────────────────────────────────
         {
             "value": "bulk_attendance_attendx",
-            "label": "AttendX",
+            "label": "Bulk Attendance",
             "app_type": "attendx",
             "allow_parent_login": True,
             "default_frontend_bundle_id": "attendx_bulk_ui",
