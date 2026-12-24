@@ -32,6 +32,16 @@ const toggleListValue = (items, value) => items.includes(value)
   ? items.filter(item => item !== value)
   : [...items, value];
 
+const WEB_ONLY_BULK_VERTICALS = new Set([
+  'school_college_bulk_attendance',
+  'tuition_bulk_attendance',
+]);
+
+const vendorNeedsKioskLogin = vendor => (
+  !vendor?.features?.includes('bulk_image_attendance')
+  && !WEB_ONLY_BULK_VERTICALS.has(String(vendor?.vertical || '').trim().toLowerCase())
+);
+
 const StaffNavigationPicker = ({ value, onChange, features }) => (
   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
     {staffNavItemsForFeatures(features).map(item => {
@@ -234,6 +244,7 @@ const SuperAdminDashboard = () => {
     kiosk_pin: '8888',
     owners: []
   });
+  const needsKioskLogin = vendorNeedsKioskLogin(newVendor);
   const [businessTypes, setBusinessTypes] = useState([
     {
       value: 'school_college_bulk_attendance', label: 'School / College Bulk Attendance', default_frontend_bundle_id: 'attendx_academic_bulk_ui', default_registration_config: [
@@ -1431,9 +1442,6 @@ const SuperAdminDashboard = () => {
 
     // Validation
     const validEmail = (value) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(value || '').trim());
-    const needsKioskLogin = !newVendor.features?.includes('bulk_image_attendance')
-      && !['school_college_bulk_attendance', 'tuition_bulk_attendance']
-        .includes(String(newVendor.vertical || '').trim().toLowerCase());
     if (!validEmail(newVendor.email)) {
       alert("Enter a valid company email address");
       return;
@@ -1470,8 +1478,11 @@ const SuperAdminDashboard = () => {
           email: newVendor.email,
           admin_username: newVendor.admin_username,
           admin_password: newVendor.admin_password,
-          user_username: newVendor.user_username,
-          user_password: newVendor.user_password,
+          ...(needsKioskLogin ? {
+            user_username: newVendor.user_username,
+            user_password: newVendor.user_password,
+            kiosk_pin: newVendor.kiosk_pin || '8888',
+          } : {}),
           frontend_bundle_id: newVendor.frontend_bundle_id,
           backend_service_id: newVendor.backend_service_id,
           vertical: newVendor.vertical,
@@ -1482,7 +1493,6 @@ const SuperAdminDashboard = () => {
           max_faces_per_frame: Math.max(1, Math.min(10, parseInt(newVendor.max_faces_per_frame, 10) || 5)),
           attendance_action_mode: newVendor.attendance_action_mode === 'manual' ? 'manual' : 'automatic',
           web_auth_mode: newVendor.web_auth_mode || 'both',
-          kiosk_pin: newVendor.kiosk_pin || '8888',
           owners: newVendor.owners || []
         }, {
           headers: { Authorization: `Bearer ${user?.token}` }
@@ -1570,8 +1580,14 @@ const SuperAdminDashboard = () => {
         const liveMaxEmployees = maxEmployeesRef.current ? maxEmployeesRef.current.value : newVendor.max_employees;
         const liveMaxWeb = maxWebSessionsRef.current ? maxWebSessionsRef.current.value : newVendor.max_web_sessions;
         // Create Mode
+        const vendorPayload = { ...newVendor };
+        if (!needsKioskLogin) {
+          delete vendorPayload.user_username;
+          delete vendorPayload.user_password;
+          delete vendorPayload.kiosk_pin;
+        }
         const response = await axios.post(`${API_URL}/admin/vendors`, {
-          ...newVendor,
+          ...vendorPayload,
           max_users: normalizePositiveInt(liveMaxUsers, 5),
           max_mobile_devices: normalizePositiveInt(liveMaxUsers, 5),
           max_employees: normalizePositiveInt(liveMaxEmployees, 50),
@@ -4948,7 +4964,7 @@ const SuperAdminDashboard = () => {
                 </fieldset>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {!newVendor.features?.includes('bulk_image_attendance') && !['school_college_bulk_attendance', 'tuition_bulk_attendance'].includes(newVendor.vertical) && <div className="border p-3 rounded-lg bg-slate-50">
+                  <div className="border p-3 rounded-lg bg-slate-50">
                     <div className="text-xs font-bold text-slate-500 mb-2 uppercase">Admin Login</div>
                     <div className="space-y-2">
                       <input
@@ -4972,8 +4988,8 @@ const SuperAdminDashboard = () => {
                         </p>
                       )}
                     </div>
-                  </div>}
-                  <div className="border p-3 rounded-lg bg-slate-50">
+                  </div>
+                  {needsKioskLogin && <div className="border p-3 rounded-lg bg-slate-50">
                     <div className="text-xs font-bold text-slate-500 mb-2 uppercase">Attendance Kiosk App Login</div>
                     <div className="space-y-2">
                       <input
@@ -5008,7 +5024,7 @@ const SuperAdminDashboard = () => {
                         These credentials work only in the TapInX attendance kiosk app. Use Admin Login for the web dashboard.
                       </p>
                     </div>
-                  </div>
+                  </div>}
                 </div>
               </div>
 
