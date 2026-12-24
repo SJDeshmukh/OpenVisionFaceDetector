@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -48,6 +49,10 @@ def promotion_db():
         CREATE TABLE active_sessions (
             token TEXT PRIMARY KEY, username TEXT, vendor_id INTEGER, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE person_embeddings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, person_id INTEGER,
+            class_year TEXT, division TEXT, branch TEXT
+        );
         CREATE TABLE classes (
             id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, class_year TEXT,
             division TEXT, branch TEXT, label TEXT, mapped_subjects TEXT DEFAULT '[]',
@@ -86,6 +91,10 @@ def promotion_db():
     source_class = conn.execute(
         "SELECT class_id FROM student_enrollments WHERE person_id = 1 AND status = 'ACTIVE'"
     ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO person_embeddings (vendor_id, person_id, class_year, division, branch) "
+        "VALUES (8, 1, '1', 'A', 'BE-CSE')"
+    )
     target_session = create_academic_session(conn, 8, {
         "code": "2027-28", "name": "2027-28", "start_date": "2027-06-01",
         "end_date": "2028-05-31", "status": "ACTIVE",
@@ -150,6 +159,38 @@ def test_queue_defaults_all_students_and_only_applies_selected(promotion_db):
         "SELECT status FROM student_enrollments WHERE person_id = 3 AND academic_session_id = ?",
         (target_session,),
     ).fetchone()[0] == "ACTIVE"
+
+    promoted = conn.execute(
+        """SELECT e.class_id, e.year_of_study, e.semester, e.status, c.label
+           FROM student_enrollments e
+           JOIN classes c ON c.id = e.class_id AND c.vendor_id = e.vendor_id
+           WHERE e.vendor_id = 8 AND e.person_id = 1 AND e.status = 'ACTIVE'"""
+    ).fetchone()
+    assert promoted["year_of_study"] == 2
+    assert promoted["semester"] == 3
+    assert "Year 2" in promoted["label"]
+
+    source = conn.execute(
+        "SELECT status FROM student_enrollments WHERE vendor_id = 8 AND person_id = 1 "
+        "AND academic_session_id = ?",
+        (source_session,),
+    ).fetchone()
+    assert source["status"] == "PROMOTED"
+
+    custom = json.loads(conn.execute(
+        "SELECT custom_data FROM faces WHERE vendor_id = 8 AND id = 1"
+    ).fetchone()[0])
+    assert custom["class_id"] == str(promoted["class_id"])
+    assert custom["class_year"] == "2"
+    assert custom["semester"] == 3
+
+    embedding_scope = conn.execute(
+        "SELECT class_year, division, branch FROM person_embeddings "
+        "WHERE vendor_id = 8 AND person_id = 1"
+    ).fetchone()
+    assert dict(embedding_scope) == {
+        "class_year": "2", "division": "A", "branch": "BE-CSE",
+    }
 
 
 def test_student_cannot_be_added_to_two_open_queues(promotion_db):

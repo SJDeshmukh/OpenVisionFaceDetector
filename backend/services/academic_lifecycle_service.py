@@ -929,6 +929,23 @@ def _sync_face_scope(conn, cursor, vendor_id, person_id, enrollment):
         "UPDATE faces SET custom_data = ?, department = ? WHERE id = ? AND vendor_id = ?",
         (json.dumps(custom, separators=(",", ":")), custom["department"], person_id, vendor_id),
     )
+    # Embedding rows carry a denormalized academic scope so the recognition
+    # gallery can be narrowed to the selected class. Keep it aligned with the
+    # canonical active enrollment whenever a student is promoted, transferred,
+    # repeated or manually corrected. The class ID remains canonical for UI
+    # labels; these values are only the recognition-scope snapshot.
+    if _table_exists(conn, "person_embeddings"):
+        cursor.execute(
+            "UPDATE person_embeddings SET class_year = ?, division = ?, branch = ? "
+            "WHERE vendor_id = ? AND person_id = ?",
+            (
+                str(enrollment["year_of_study"]),
+                enrollment["division"],
+                enrollment["program_code"],
+                vendor_id,
+                person_id,
+            ),
+        )
     face_columns = set(table_columns(conn, "faces"))
     if {"student_status", "login_enabled"}.issubset(face_columns):
         assignments = ["student_status = 'active'", "login_enabled = 1"]
