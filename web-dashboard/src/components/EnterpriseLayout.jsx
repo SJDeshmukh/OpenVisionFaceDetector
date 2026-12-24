@@ -90,6 +90,7 @@ const branchAdminNavItems = [
   { name: 'Year Calendars', path: '/branch-calendar', icon: CalendarClock },
   { name: 'Exam Rooms', path: '/exam-rooms', icon: DoorOpen },
   { name: 'Attendance', path: '/academic-attendance', icon: ClipboardList },
+  { name: 'Bulk Attendance', path: '/bulk-image-attendance', icon: ClipboardList },
   { name: 'Academic Reports', path: '/academic-reports', icon: FileText },
   { name: 'Promotion Queue', path: '/promotion-queue', icon: GraduationCap },
   { name: 'Activity Log', path: '/audit-logs', icon: Shield },

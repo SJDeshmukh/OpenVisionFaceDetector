@@ -48,6 +48,7 @@ from services.academic_access_service import (
 
 logger = logging.getLogger(__name__)
 bulk_attendance_bp = Blueprint('bulk_attendance', __name__)
+FACULTY_ATTENDANCE_ROLES = {"faculty", "branch_admin", "year_admin"}
 
 # ── Async scan job store ───────────────────────────────────────────────────────
 _SCAN_JOBS: dict = {}
@@ -727,7 +728,7 @@ def list_lectures():
 def create_lecture():
     vendor_id = g.vendor_id
     role = str(g.user_role or "").lower()
-    if role not in INSTITUTION_ADMIN_ROLES | {"year_admin", "faculty"}:
+    if role not in INSTITUTION_ADMIN_ROLES | {"year_admin", "faculty", "branch_admin"}:
         return jsonify({"error": "Attendance marking permission required"}), 403
     data    = request.json or {}
     subject = (data.get('subject') or '').strip()
@@ -816,7 +817,7 @@ def create_lecture():
         if blocked_event:
             conn.close()
             return jsonify({"error": f"Attendance is disabled today: {blocked_event[0]}"}), 409
-    if g.user_role == "faculty" and not schedule_source and class_id is not None:
+    if role == "faculty" and not schedule_source and class_id is not None:
         c.execute(
             """SELECT 1 FROM academic_calendar_events e
                JOIN academic_event_types t ON t.id = e.event_type_id AND t.vendor_id = e.vendor_id
@@ -872,10 +873,10 @@ def create_lecture():
             data["teacher"] = scheduled[3] or data.get("teacher", "")
             data["start_time"] = scheduled[4] or data.get("start_time", "")
             timetable_entry_id = schedule_id
-        if g.user_role == "faculty" and str(data.get("teacher") or "").strip().lower() != str(g.username or "").strip().lower():
+        if role == "faculty" and str(data.get("teacher") or "").strip().lower() != str(g.username or "").strip().lower():
             conn.close()
             return jsonify({"error": "This scheduled period is assigned to another faculty member"}), 403
-    if g.user_role == "faculty" and not _faculty_can_use_scope(
+    if role == "faculty" and not _faculty_can_use_scope(
         c, vendor_id, g.username, class_year, division, branch, subject,
     ):
         conn.close()
@@ -1042,7 +1043,7 @@ def get_lecture(lecture_id):
 def delete_lecture(lecture_id):
     vendor_id = g.vendor_id
     role = str(g.user_role or "").lower()
-    if role not in INSTITUTION_ADMIN_ROLES | {"year_admin", "faculty"}:
+    if role not in INSTITUTION_ADMIN_ROLES | {"year_admin", "faculty", "branch_admin"}:
         return jsonify({"error": "Attendance management permission required"}), 403
     conn = get_db_connection()
     ensure_academic_access_tables(conn)
@@ -1061,7 +1062,7 @@ def delete_lecture(lecture_id):
     if not _academic_lecture_allowed(conn, vendor_id, g.username, role, lecture_data):
         conn.close()
         return jsonify({"error": "Lecture not found"}), 404
-    if g.user_role == "faculty":
+    if role == "faculty":
         if not _faculty_can_use_scope(
             c, vendor_id, g.username, lecture_data["class_year"],
             lecture_data["division"], lecture_data["branch"], lecture_data["subject"],
@@ -1087,7 +1088,7 @@ def mark_lecture_attendance(lecture_id):
     # Administrators may prepare a batch, review detections and save corrected
     # face assignments, but the final attendance record must always be created
     # by the faculty member assigned to this exact class and subject.
-    if role != "faculty":
+    if role not in FACULTY_ATTENDANCE_ROLES:
         return jsonify({"error": "Only the assigned faculty member can mark attendance"}), 403
     data = request.json or {}
     client_now = data.get('timestamp')
@@ -1205,7 +1206,7 @@ def mark_lecture_attendance(lecture_id):
                     (pid, l_id, vendor_id)
                 )
                 if not c.fetchone():
-                    device_id = 'Faculty_App' if g.user_role == 'faculty' else 'Bulk_Image_API'
+                    device_id = 'Faculty_App'
                     AttendanceEventIngestionService.ingest(
                         c,
                         LegacyAttendanceEvent(
@@ -1223,7 +1224,7 @@ def mark_lecture_attendance(lecture_id):
                             branch=l_branch,
                             subject=l_subj,
                             lecture_id=l_id,
-                            source=(AttendanceEventSource.FACULTY_APP.value if g.user_role == 'faculty' else AttendanceEventSource.BULK_IMAGE_API.value),
+                            source=AttendanceEventSource.FACULTY_APP.value,
                             source_event_id=f"lecture:{l_id}:person:{pid}",
                             verification_method="FACE",
                         ),
@@ -1699,7 +1700,7 @@ def faculty_assigned_classes():
     For faculty returns classes resolved from normalized class or academic-scope assignments.
     Response: {classes: [{id, class_year, division, branch, label, subjects: [str]}]}
     """
-    if g.user_role not in ("faculty", "vendor_admin", "admin", "owner", "super_admin"):
+    if g.user_role not in ("faculty", "branch_admin", "year_admin", "vendor_admin", "admin", "owner", "super_admin"):
         return jsonify({"error": "Forbidden"}), 403
 
     vendor_id = g.vendor_id
@@ -1718,6 +1719,19 @@ def faculty_assigned_classes():
             "label": item.get("label") or f"{item.get('class_year') or ''}-{item.get('division') or ''}",
             "subjects": [mapping["subject"] for mapping in item["mapped_subjects"]],
         } for item in assigned]})
+
+    if g.user_role in {"branch_admin", "year_admin"}:
+        scoped = _academic_attendance_classes(conn, vendor_id, username, g.user_role)
+        conn.close()
+        return jsonify({"classes": [{
+            "id": item["id"],
+            "class_year": item.get("class_year") or "",
+            "division": item.get("division") or "",
+            "branch": item.get("branch") or "",
+            "label": item.get("label") or f"{item.get('class_year') or ''}-{item.get('division') or ''}",
+            "subjects": item.get("attendance_subjects") or [],
+            "mapped_subjects": item.get("mapped_subjects") or [],
+        } for item in scoped]})
 
     c.execute(
         "SELECT id, class_year, division, branch, label, mapped_subjects "

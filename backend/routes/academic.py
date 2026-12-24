@@ -14,10 +14,12 @@ from services.academic_lifecycle_service import (
     list_enrollment_history,
     list_enrollments,
     promotion_preview,
+    execute_promotions,
     update_academic_program,
     update_academic_session,
 )
 from services.auth_service import require_auth
+from services.person_scope_service import vendor_vertical
 from services.login_identity_service import is_valid_login_email, normalize_login_email
 from services.academic_access_service import (
     ACADEMIC_ACCESS_ROLES,
@@ -61,6 +63,13 @@ from services.promotion_queue_service import (
     promotion_options,
     submit_promotion_batch,
     update_promotion_selection,
+)
+from services.promotion_notification_service import (
+    dispatch_promotion_notification,
+    get_promotion_notification_settings,
+    normalize_optional_whatsapp,
+    retry_promotion_notification_delivery,
+    update_promotion_notification_settings,
 )
 from services.practical_group_service import (
     delete_practical,
@@ -410,6 +419,10 @@ def academic_year_admin_create():
     username = normalize_login_email(data.get("username"))
     if not is_valid_login_email(username):
         return jsonify({"error": "A valid Year Admin email is required"}), 400
+    try:
+        contact_phone = normalize_optional_whatsapp(data.get("contact_phone"))
+    except Exception as exc:
+        return _error(exc)
     conn = get_db_connection()
     try:
         acquire_vendor_mutation_locks(conn, [g.vendor_id])
@@ -422,9 +435,9 @@ def academic_year_admin_create():
         assert_capacity(conn, g.vendor_id, "staff_users")
         cursor.execute(
             """INSERT INTO system_users
-               (username, password, password_plain, role, vendor_id, has_set_password, force_password_change)
-               VALUES (?, NULL, NULL, 'year_admin', ?, 0, 0)""",
-            (username, g.vendor_id),
+               (username, password, password_plain, role, vendor_id, contact_phone, has_set_password, force_password_change)
+               VALUES (?, NULL, NULL, 'year_admin', ?, ?, 0, 0)""",
+            (username, g.vendor_id, contact_phone),
         )
         replace_year_admin_scopes(conn, g.vendor_id, username, data.get("scopes"), g.username, g.user_role)
         conn.commit()
@@ -451,6 +464,7 @@ def academic_year_admin_scope_update(username):
         new_username = normalize_login_email(data.get("username") or normalized)
         if not is_valid_login_email(new_username):
             return jsonify({"error": "A valid Year Admin email is required"}), 400
+        contact_phone = normalize_optional_whatsapp(data.get("contact_phone"))
         ensure_academic_access_tables(conn)
         if not branch_admin_can_manage_year_admin(conn, g.vendor_id, g.username, normalized):
             return jsonify({"error": "Year Admin is outside your assigned branch", "code": "FORBIDDEN"}), 403
@@ -458,11 +472,11 @@ def academic_year_admin_scope_update(username):
         cursor = conn.cursor()
         cursor.execute(
             """UPDATE system_users
-                  SET password = NULL, password_plain = NULL,
+                  SET password = NULL, password_plain = NULL, contact_phone = ?,
                       has_set_password = 0, force_password_change = 0
                 WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
                   AND LOWER(role) = 'year_admin'""",
-            (g.vendor_id, new_username),
+            (contact_phone, g.vendor_id, new_username),
         )
         replace_year_admin_scopes(conn, g.vendor_id, new_username, data.get("scopes"), g.username, g.user_role)
         conn.commit()
@@ -523,6 +537,10 @@ def academic_branch_admin_create():
     username = normalize_login_email(data.get("username"))
     if not is_valid_login_email(username):
         return jsonify({"error": "A valid Branch Admin email is required"}), 400
+    try:
+        contact_phone = normalize_optional_whatsapp(data.get("contact_phone"))
+    except Exception as exc:
+        return _error(exc)
     conn = get_db_connection()
     try:
         acquire_vendor_mutation_locks(conn, [g.vendor_id])
@@ -534,9 +552,9 @@ def academic_branch_admin_create():
         assert_capacity(conn, g.vendor_id, "staff_users")
         cursor.execute(
             """INSERT INTO system_users
-               (username, password, password_plain, role, vendor_id, has_set_password, force_password_change)
-               VALUES (?, NULL, NULL, 'branch_admin', ?, 0, 0)""",
-            (username, g.vendor_id),
+               (username, password, password_plain, role, vendor_id, contact_phone, has_set_password, force_password_change)
+               VALUES (?, NULL, NULL, 'branch_admin', ?, ?, 0, 0)""",
+            (username, g.vendor_id, contact_phone),
         )
         replace_branch_admin_scopes(conn, g.vendor_id, username, data.get("scopes"), g.username)
         conn.commit()
@@ -563,16 +581,17 @@ def academic_branch_admin_scope_update(username):
         new_username = normalize_login_email(data.get("username") or normalized)
         if not is_valid_login_email(new_username):
             return jsonify({"error": "A valid Branch Admin email is required"}), 400
+        contact_phone = normalize_optional_whatsapp(data.get("contact_phone"))
         ensure_academic_access_tables(conn)
         new_username = rename_academic_admin(conn, g.vendor_id, normalized, new_username, "branch_admin")
         cursor = conn.cursor()
         cursor.execute(
             """UPDATE system_users
-                  SET password = NULL, password_plain = NULL,
+                  SET password = NULL, password_plain = NULL, contact_phone = ?,
                       has_set_password = 0, force_password_change = 0
                 WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
                   AND LOWER(role) = 'branch_admin'""",
-            (g.vendor_id, new_username),
+            (contact_phone, g.vendor_id, new_username),
         )
         replace_branch_admin_scopes(conn, g.vendor_id, new_username, data.get("scopes"), g.username)
         conn.commit()
@@ -1068,6 +1087,54 @@ def academic_promotion_queue():
         conn.close()
 
 
+@academic_bp.route("/academic/promotion-notification-settings", methods=["GET", "PUT"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_promotion_notification_settings():
+    if g.user_role not in COLLEGE_ADMIN_ROLES:
+        return jsonify({"error": "College Admin permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        if request.method == "GET":
+            settings = get_promotion_notification_settings(conn, g.vendor_id, include_deliveries=True)
+            return jsonify({"success": True, "settings": settings})
+        settings = update_promotion_notification_settings(
+            conn, g.vendor_id, request.get_json(silent=True) or {}, g.username,
+        )
+        log_audit("promotion_notification_settings_updated", {
+            "email_enabled": settings["email_enabled"],
+            "whatsapp_enabled": settings["whatsapp_enabled"],
+        }, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, "settings": settings})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/promotion-notification-deliveries/<int:delivery_id>/retry", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def academic_promotion_notification_retry(delivery_id):
+    if g.user_role not in COLLEGE_ADMIN_ROLES:
+        return jsonify({"error": "College Admin permission required", "code": "FORBIDDEN"}), 403
+    conn = get_db_connection()
+    try:
+        result = retry_promotion_notification_delivery(
+            conn, g.vendor_id, delivery_id, g.username,
+        )
+        log_audit("promotion_notification_delivery_retried", {
+            "delivery_id": delivery_id, **result,
+        }, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, **result})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
 @academic_bp.route("/academic/promotion-queue/<int:batch_id>", methods=["PUT"])
 @require_auth()
 @require_feature("academic_management", "classes")
@@ -1101,6 +1168,7 @@ def academic_promotion_queue_submit(batch_id):
         ensure_promotion_queue_tables(conn)
         status = submit_promotion_batch(conn, g.vendor_id, batch_id, g.username, g.user_role)
         log_audit("promotion_queue_submitted", {"batch_id": batch_id, "status": status}, target_vendor_id=g.vendor_id)
+        dispatch_promotion_notification(g.vendor_id, batch_id, status, g.username)
         return jsonify({"success": True, "status": status})
     except Exception as exc:
         conn.rollback()
@@ -1118,8 +1186,19 @@ def academic_promotion_queue_cancel(batch_id):
     conn = get_db_connection()
     try:
         ensure_promotion_queue_tables(conn)
-        cancel_promotion_batch(conn, g.vendor_id, batch_id, g.username, g.user_role)
-        log_audit("promotion_queue_cancelled", {"batch_id": batch_id}, target_vendor_id=g.vendor_id)
+        payload = request.get_json(silent=True) or {}
+        reason = str(payload.get("reason") or "").strip()
+        previous_status = cancel_promotion_batch(
+            conn, g.vendor_id, batch_id, g.username, g.user_role, reason,
+        )
+        log_audit("promotion_queue_cancelled", {
+            "batch_id": batch_id, "previous_status": previous_status,
+            "reason": reason or None,
+        }, target_vendor_id=g.vendor_id)
+        if previous_status in {"YEAR_SUBMITTED", "SUBMITTED"}:
+            dispatch_promotion_notification(
+                g.vendor_id, batch_id, "REJECTED", g.username, reason=reason,
+            )
         return jsonify({"success": True})
     except Exception as exc:
         conn.rollback()
@@ -1147,6 +1226,9 @@ def academic_promotion_queue_apply(batch_id):
                 "graduated_count": graduated_count,
             },
             target_vendor_id=g.vendor_id,
+        )
+        dispatch_promotion_notification(
+            g.vendor_id, batch_id, "APPLIED", g.username, results=results,
         )
         return jsonify({"success": True, "results": results})
     except Exception as exc:
@@ -1216,13 +1298,29 @@ def academic_session_create():
     try:
         payload = request.get_json(silent=True) or {}
         copy_from = payload.get("copy_from_session_id")
+        ensure_academic_access_tables(conn)
+        if (
+            copy_from in (None, "")
+            and payload.get("copy_previous_setup", True) is not False
+        ):
+            cursor = conn.cursor()
+            if vendor_vertical(cursor, g.vendor_id).strip().lower() == "tuition_bulk_attendance":
+                cursor.execute(
+                    "SELECT id FROM academic_sessions WHERE vendor_id = ? "
+                    "AND status IN ('ACTIVE', 'CLOSED') "
+                    "ORDER BY CASE status WHEN 'ACTIVE' THEN 0 ELSE 1 END, start_date DESC, id DESC LIMIT 1",
+                    (g.vendor_id,),
+                )
+                previous = cursor.fetchone()
+                if previous:
+                    copy_from = int(previous[0])
+                    payload["copy_from_session_id"] = copy_from
         if copy_from not in (None, "") and str(payload.get("status") or "PLANNED").strip().upper() != "PLANNED":
             raise AcademicLifecycleError(
                 "Create the copied session as Planned, review it, and then activate it",
                 "SESSION_COPY_REQUIRES_PLANNED",
                 409,
             )
-        ensure_academic_access_tables(conn)
         session_id = create_academic_session(
             conn, g.vendor_id, payload, g.username, commit=False,
         )
@@ -1254,9 +1352,47 @@ def academic_session_update(session_id):
         return role_error
     conn = get_db_connection()
     try:
-        update_academic_session(conn, g.vendor_id, session_id, request.get_json(silent=True) or {})
-        log_audit("academic_session_updated", {"session_id": session_id}, target_vendor_id=g.vendor_id)
-        return jsonify({"success": True})
+        payload = request.get_json(silent=True) or {}
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id FROM academic_sessions WHERE vendor_id = ? AND status = 'ACTIVE' AND id <> ?",
+            (g.vendor_id, session_id),
+        )
+        source_row = cursor.fetchone()
+        source_session_id = int(source_row[0]) if source_row else None
+        activating = str(payload.get("status") or "").strip().upper() == "ACTIVE"
+        tuition_rollover = (
+            activating
+            and source_session_id is not None
+            and vendor_vertical(cursor, g.vendor_id).strip().lower() == "tuition_bulk_attendance"
+            and payload.get("auto_promote", True) is not False
+        )
+        update_academic_session(conn, g.vendor_id, session_id, payload, commit=not tuition_rollover)
+        promotion_results = []
+        if tuition_rollover:
+            preview = promotion_preview(conn, g.vendor_id, source_session_id, session_id)
+            decisions = [
+                {
+                    "person_id": row["person_id"],
+                    "action": row["suggested_action"],
+                    "reason": "Automatic academic-year rollover",
+                }
+                for row in preview
+            ]
+            promotion_results = execute_promotions(
+                conn, g.vendor_id, source_session_id, session_id, decisions, g.username,
+            )
+        log_audit(
+            "academic_session_updated",
+            {
+                "session_id": session_id,
+                "automatic_rollover": tuition_rollover,
+                "promoted": sum(1 for row in promotion_results if row.get("action") == "promote"),
+                "graduated": sum(1 for row in promotion_results if row.get("action") == "graduate"),
+            },
+            target_vendor_id=g.vendor_id,
+        )
+        return jsonify({"success": True, "promotion_results": promotion_results})
     except Exception as exc:
         conn.rollback()
         return _error(exc)

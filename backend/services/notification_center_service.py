@@ -371,6 +371,74 @@ def _hostel_alert_items(cursor, principal):
     ]
 
 
+def _promotion_items(cursor, principal):
+    role = str(principal.get("role") or "").strip().lower()
+    vendor_id = principal.get("vendor_id")
+    username = str(principal.get("principal_key") or "").split(":", 1)[-1]
+    if role not in {"year_admin", "branch_admin", "vendor_admin", "admin", "owner"}:
+        return []
+    try:
+        if role == "year_admin":
+            cursor.execute(
+                """SELECT b.id, b.status, b.updated_at, p.code, b.source_year_of_study,
+                          b.cancellation_reason
+                     FROM academic_promotion_batches b
+                     JOIN academic_programs p ON p.id = b.program_id AND p.vendor_id = b.vendor_id
+                    WHERE b.vendor_id = ? AND LOWER(b.created_by) = LOWER(?)
+                      AND b.status IN ('APPLIED', 'CANCELLED')
+                    ORDER BY b.updated_at DESC LIMIT 30""",
+                (vendor_id, username),
+            )
+        elif role == "branch_admin":
+            cursor.execute(
+                """SELECT DISTINCT b.id, b.status, b.updated_at, p.code, b.source_year_of_study,
+                          b.cancellation_reason
+                     FROM academic_promotion_batches b
+                     JOIN academic_programs p ON p.id = b.program_id AND p.vendor_id = b.vendor_id
+                     JOIN academic_branch_admin_scopes s
+                       ON s.vendor_id = b.vendor_id AND s.academic_session_id = b.source_session_id
+                      AND s.program_id = b.program_id AND s.is_active = 1
+                    WHERE b.vendor_id = ? AND LOWER(s.username) = LOWER(?)
+                      AND (b.status = 'YEAR_SUBMITTED'
+                           OR (b.status IN ('APPLIED', 'CANCELLED') AND LOWER(COALESCE(b.reviewed_by, '')) = LOWER(?)))
+                    ORDER BY b.updated_at DESC LIMIT 30""",
+                (vendor_id, username, username),
+            )
+        else:
+            cursor.execute(
+                """SELECT b.id, b.status, b.updated_at, p.code, b.source_year_of_study,
+                          b.cancellation_reason
+                     FROM academic_promotion_batches b
+                     JOIN academic_programs p ON p.id = b.program_id AND p.vendor_id = b.vendor_id
+                    WHERE b.vendor_id = ? AND b.status = 'SUBMITTED'
+                    ORDER BY b.updated_at DESC LIMIT 30""",
+                (vendor_id,),
+            )
+    except Exception:
+        return []
+
+    items = []
+    for raw in cursor.fetchall() or []:
+        row = _row_dict(raw)
+        status = str(row.get("status") or "")
+        scope = f"{row.get('code') or 'Program'} · Year {row.get('source_year_of_study') or '—'}"
+        if status == "YEAR_SUBMITTED":
+            title, message, priority = "Promotion review required", f"Queue #{row['id']} · {scope}", "high"
+        elif status == "SUBMITTED":
+            title, message, priority = "Final promotion approval required", f"Queue #{row['id']} · {scope}", "high"
+        elif status == "APPLIED":
+            title, message, priority = "Promotion queue applied", f"Queue #{row['id']} · {scope}", "normal"
+        else:
+            title = "Promotion queue rejected"
+            message = f"Queue #{row['id']} · {scope} · {row.get('cancellation_reason') or 'No reason recorded'}"
+            priority = "normal"
+        items.append(_item(
+            f"promotion:{row['id']}:{status}", "academic", title, message,
+            row.get("updated_at"), "/promotion-queue", priority,
+        ))
+    return items
+
+
 def _super_admin_items(cursor, principal):
     if principal.get("role") != "super_admin":
         return []
@@ -419,6 +487,7 @@ def build_notification_center(conn, principal, limit=40):
             items.extend(_face_reset_items(cursor, principal))
             items.extend(_parent_security_event_items(cursor, principal))
             items.extend(_hostel_alert_items(cursor, principal))
+            items.extend(_promotion_items(cursor, principal))
 
         cursor.execute(
             """SELECT notification_key FROM notification_read_receipts

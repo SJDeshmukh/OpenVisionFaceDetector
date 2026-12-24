@@ -12,7 +12,8 @@ import { confirmDialog } from '../lib/dialogService';
 
 const BulkImageAttendance = () => {
   const { user } = useAuth();
-  const canMarkAttendance = String(user?.role || '').trim().toLowerCase() === 'faculty';
+  const attendanceRole = String(user?.role || '').trim().toLowerCase();
+  const canActAsFaculty = ['faculty', 'branch_admin', 'year_admin'].includes(attendanceRole);
   const [searchParams] = useSearchParams();
   const requestedExamId = searchParams.get('exam_session_id') || '';
   const [attendanceMode, setAttendanceMode] = useState(requestedExamId ? 'exam' : 'lecture');
@@ -87,10 +88,10 @@ const BulkImageAttendance = () => {
   );
   const assignedSubjects = useMemo(() => {
     const mapped = selectedClassRecord?.mapped_subjects || [];
-    if (user?.role !== 'faculty') return mapped;
+    if (!canActAsFaculty) return mapped;
     const login = String(user?.username || user?.email || '').trim().toLowerCase();
     return mapped.filter(item => String(item.faculty || '').trim().toLowerCase() === login);
-  }, [selectedClassRecord, user?.role, user?.username, user?.email]);
+  }, [canActAsFaculty, selectedClassRecord, user?.username, user?.email]);
   const selectedSchedule = useMemo(
     () => todaySchedule.find(item => `${item.source}:${item.id}` === selectedScheduleKey),
     [todaySchedule, selectedScheduleKey],
@@ -99,6 +100,11 @@ const BulkImageAttendance = () => {
     () => examSessions.find(item => String(item.id) === String(selectedExamId)),
     [examSessions, selectedExamId],
   );
+  const canMarkAttendance = attendanceMode === 'exam'
+    ? Boolean(canActAsFaculty && selectedExam?.can_take_attendance)
+    : Boolean(canActAsFaculty && selectedSubject && assignedSubjects.some(
+      item => String(item.subject || '').trim().toLowerCase() === String(selectedSubject).trim().toLowerCase(),
+    ));
   const attendanceSchedule = useMemo(
     () => todaySchedule.filter(item => item.attendance_mode !== 'DISABLED' && item.subject_name),
     [todaySchedule],
@@ -1228,7 +1234,7 @@ const BulkImageAttendance = () => {
               return <SearchableSelect disabled className="w-full min-w-0 rounded-lg border bg-red-50 p-2 text-red-500"><option>No subjects mapped</option></SearchableSelect>;
             }
 
-            const filteredMapped = user?.role === 'faculty' ? assignedSubjects : mapped;
+            const filteredMapped = canActAsFaculty ? assignedSubjects : mapped;
 
             return (
               <SearchableSelect

@@ -5,6 +5,7 @@ from business_policy import (
     default_features_for,
     normalize_features_for_business,
     public_business_types,
+    requires_kiosk_login,
 )
 
 
@@ -60,3 +61,11 @@ def test_public_business_payload_exposes_only_matching_template():
     assert tuition["registration_templates"] == ["tuition_bulk_attendance"]
     assert tuition["registration_template"] == "tuition_bulk_attendance"
     assert tuition["default_registration_config"] == REGISTRATION_TEMPLATES["tuition_bulk_attendance"]
+
+
+def test_attendx_bulk_businesses_do_not_provision_kiosk_logins():
+    assert not requires_kiosk_login("school_college_bulk_attendance")
+    assert not requires_kiosk_login("tuition_bulk_attendance")
+    assert not requires_kiosk_login("enterprise", ["bulk_image_attendance"])
+    assert requires_kiosk_login("hostel")
+    assert requires_kiosk_login("daily_wages")

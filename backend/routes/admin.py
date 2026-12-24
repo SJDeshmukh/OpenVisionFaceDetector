@@ -20,7 +20,7 @@ from utils import (
 from db_factory import get_backup_db_connection, get_table_columns
 from business_policy import (
     BUSINESS_POLICIES, allowed_features_for, business_policy, default_features_for,
-    normalize_features_for_business,
+    normalize_features_for_business, requires_kiosk_login,
 )
 try:
     from celery_app import celery
@@ -1825,18 +1825,21 @@ def create_vendor():
         admin_password = str(data.get("admin_password") or "")
         user_username = normalize_login_email(data.get("user_username"))
         user_password = str(data.get("user_password") or "")
+        create_kiosk_login = requires_kiosk_login(vertical, features)
         if not is_valid_login_email(admin_username):
             conn.rollback()
             return jsonify({"error": "Admin login must be a valid email address"}), 400
-        if not is_valid_login_email(user_username):
+        if create_kiosk_login and not is_valid_login_email(user_username):
             conn.rollback()
             return jsonify({"error": "User/Kiosk login must be a valid email address"}), 400
-        if admin_username == user_username:
+        if create_kiosk_login and admin_username == user_username:
             conn.rollback()
             return jsonify({"error": "Admin and User/Kiosk login emails must be different"}), 400
+        login_candidates = [admin_username] + ([user_username] if create_kiosk_login else [])
+        login_marks = ",".join("LOWER(?)" for _ in login_candidates)
         c.execute(
-            "SELECT username FROM system_users WHERE LOWER(username) IN (LOWER(?), LOWER(?)) LIMIT 1",
-            (admin_username, user_username),
+            f"SELECT username FROM system_users WHERE LOWER(username) IN ({login_marks}) LIMIT 1",
+            tuple(login_candidates),
         )
         if c.fetchone():
             conn.rollback()
@@ -1844,7 +1847,7 @@ def create_vendor():
         if allows_password_auth(web_auth_mode) and len(admin_password) < 8:
             conn.rollback()
             return jsonify({"error": "Admin password must contain at least 8 characters"}), 400
-        if len(user_password) < 8:
+        if create_kiosk_login and len(user_password) < 8:
             conn.rollback()
             return jsonify({"error": "Kiosk password must contain at least 8 characters"}), 400
         
@@ -1862,16 +1865,17 @@ def create_vendor():
         c.execute("""INSERT INTO system_users (username, password, password_plain, role, vendor_id, kiosk_pin)
                       VALUES (?, ?, NULL, 'vendor_admin', ?, ?)""",
                    (admin_username, admin_password_hash, vendor_id, kiosk_pin))
-        c.execute(f"""INSERT INTO system_users (username, password, password_plain, role, vendor_id, kiosk_pin{is_kiosk_field})
-                      VALUES (?, ?, NULL, 'user', ?, ?{is_kiosk_val})""",
-                   (user_username, hash_password(user_password), vendor_id, kiosk_pin))
+        if create_kiosk_login:
+            c.execute(f"""INSERT INTO system_users (username, password, password_plain, role, vendor_id, kiosk_pin{is_kiosk_field})
+                          VALUES (?, ?, NULL, 'user', ?, ?{is_kiosk_val})""",
+                       (user_username, hash_password(user_password), vendor_id, kiosk_pin))
 
         vendor_cols = get_table_columns(conn, "vendors")
         threshold_val = float(data.get("threshold") or 0.60)
         cooldown_val = int(data.get("cooldown") or 30)
         update_v_fields = ["kiosk_pin = ?"]
         update_v_params = [kiosk_pin]
-        if "kiosk_username" in vendor_cols:
+        if create_kiosk_login and "kiosk_username" in vendor_cols:
             update_v_fields.append("kiosk_username = ?")
             update_v_params.append(user_username)
         if "threshold" in vendor_cols:
@@ -1959,7 +1963,11 @@ def create_vendor():
             "success": True,
             "vendor_id": vendor_id,
             "admin_credentials": {"username": admin_username, "password": admin_password},
-            "user_credentials": {"username": user_username, "password": user_password}
+            "user_credentials": (
+                {"username": user_username, "password": user_password}
+                if create_kiosk_login else None
+            ),
+            "kiosk_login_created": create_kiosk_login,
         })
     except ValueError as e:
         conn.rollback()
@@ -2507,9 +2515,25 @@ def update_vendor_details(vendor_id):
         from services.display_id_service import acquire_vendor_mutation_locks
         acquire_vendor_mutation_locks(conn, [vendor_id])
         # Check if vendor exists
-        c.execute("SELECT id FROM vendors WHERE id = ?", (vendor_id,))
-        if not c.fetchone():
+        c.execute("SELECT id, vertical FROM vendors WHERE id = ?", (vendor_id,))
+        vendor_row = c.fetchone()
+        if not vendor_row:
             return jsonify({"error": "Vendor not found"}), 404
+        current_vertical = vendor_row[1] if not hasattr(vendor_row, "keys") else vendor_row.get("vertical")
+        kiosk_features = data.get("features")
+        if kiosk_features is None:
+            c.execute("SELECT features FROM subscriptions WHERE vendor_id = ? ORDER BY id DESC LIMIT 1", (vendor_id,))
+            subscription_row = c.fetchone()
+            raw_features = subscription_row[0] if subscription_row and not hasattr(subscription_row, "keys") else (
+                subscription_row.get("features") if subscription_row else None
+            )
+            try:
+                kiosk_features = json.loads(raw_features or "[]")
+            except (TypeError, ValueError):
+                kiosk_features = []
+        kiosk_login_enabled = requires_kiosk_login(
+            requested_vertical or current_vertical, kiosk_features,
+        )
         vendor_cols = get_table_columns(conn, "vendors")
         previous_web_auth_mode = get_vendor_web_auth_mode(conn, vendor_id)
 
@@ -2641,8 +2665,8 @@ def update_vendor_details(vendor_id):
                           (admin_username, hash_password(admin_password), vendor_id))
 
         # 3. Update User/Kiosk Credentials
-        user_username = normalize_login_email(data.get('user_username'))
-        user_password = data.get('user_password')
+        user_username = normalize_login_email(data.get('user_username')) if kiosk_login_enabled else ''
+        user_password = data.get('user_password') if kiosk_login_enabled else None
         if user_username and not is_valid_login_email(user_username):
             return jsonify({"error": "User/Kiosk login must be a valid email address"}), 400
 
@@ -2730,7 +2754,7 @@ def update_vendor_details(vendor_id):
             if has_kiosk_username_col:
                 c.execute("UPDATE vendors SET kiosk_username = ? WHERE id = ?", (target_username, vendor_id))
 
-        if 'kiosk_pin' in data and data.get('kiosk_pin') is not None:
+        if kiosk_login_enabled and 'kiosk_pin' in data and data.get('kiosk_pin') is not None:
             kiosk_pin = str(data.get('kiosk_pin')).strip()
             if kiosk_pin:
                 c.execute("UPDATE vendors SET kiosk_pin = ? WHERE id = ?", (kiosk_pin, vendor_id))

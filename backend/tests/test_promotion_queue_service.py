@@ -17,6 +17,7 @@ from services.academic_lifecycle_service import (
 )
 from services.promotion_queue_service import (
     apply_promotion_batch,
+    cancel_promotion_batch,
     create_promotion_batch,
     ensure_promotion_queue_tables,
     list_promotion_batches,
@@ -24,6 +25,7 @@ from services.promotion_queue_service import (
     submit_promotion_batch,
     update_promotion_selection,
 )
+from services import promotion_notification_service
 
 
 @pytest.fixture()
@@ -34,7 +36,7 @@ def promotion_db():
         """
         CREATE TABLE system_users (
             username TEXT PRIMARY KEY, password TEXT, role TEXT, vendor_id INTEGER,
-            person_id INTEGER, has_set_password INTEGER DEFAULT 0,
+            person_id INTEGER, contact_phone TEXT, has_set_password INTEGER DEFAULT 0,
             force_password_change INTEGER DEFAULT 0
         );
         CREATE TABLE faces (
@@ -170,7 +172,7 @@ def test_promotion_options_explain_student_and_open_queue_availability(promotion
     assert source["has_open_queue"] is False
     assert source["duration_years"] == 4
 
-    create_promotion_batch(conn, 8, "branch@example.edu", "branch_admin", {
+    create_promotion_batch(conn, 8, "year@example.edu", "year_admin", {
         "source_class_id": source_class, "target_session_id": target_session,
     })
     after = promotion_options(conn, 8, "branch@example.edu", "branch_admin")
@@ -178,7 +180,7 @@ def test_promotion_options_explain_student_and_open_queue_availability(promotion
     assert source["has_open_queue"] is True
 
 
-def test_branch_admin_can_prepare_but_faculty_cannot(promotion_db):
+def test_only_year_admin_can_prepare_promotion_queue(promotion_db):
     conn, _, target_session, _, source_class = promotion_db
     with pytest.raises(AcademicLifecycleError) as denied:
         create_promotion_batch(conn, 8, "outsider@example.edu", "faculty", {
@@ -186,10 +188,81 @@ def test_branch_admin_can_prepare_but_faculty_cannot(promotion_db):
         })
     assert denied.value.status == 403
 
-    batch_id = create_promotion_batch(conn, 8, "branch@example.edu", "branch_admin", {
+    with pytest.raises(AcademicLifecycleError) as branch_denied:
+        create_promotion_batch(conn, 8, "branch@example.edu", "branch_admin", {
+            "source_class_id": source_class, "target_session_id": target_session,
+        })
+    assert branch_denied.value.code == "YEAR_ADMIN_REQUIRED"
+
+    assert create_promotion_batch(conn, 8, "year@example.edu", "year_admin", {
         "source_class_id": source_class, "target_session_id": target_session,
     })
-    assert batch_id
+
+
+def test_year_submission_notification_is_scoped_and_idempotent(promotion_db, monkeypatch):
+    conn, _, target_session, _, source_class = promotion_db
+    batch_id = create_promotion_batch(conn, 8, "year@example.edu", "year_admin", {
+        "source_class_id": source_class, "target_session_id": target_session,
+    })
+    submit_promotion_batch(conn, 8, batch_id, "year@example.edu", "year_admin")
+    promotion_notification_service.ensure_promotion_notification_tables(conn)
+
+    sent = []
+    class NoCloseConnection:
+        def __init__(self, wrapped):
+            self.wrapped = wrapped
+
+        def __getattr__(self, name):
+            return getattr(self.wrapped, name)
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(promotion_notification_service, "_get_db_connection", lambda: NoCloseConnection(conn))
+    monkeypatch.setattr(promotion_notification_service, "submit_whatsapp_job", lambda worker: worker())
+    monkeypatch.setattr(promotion_notification_service, "get_whatsapp_settings", lambda _vendor_id: {"status": "disconnected"})
+    monkeypatch.setattr(
+        promotion_notification_service,
+        "send_email",
+        lambda subject, body, recipient, **_kwargs: sent.append((subject, body, recipient)) or "message-1",
+    )
+
+    promotion_notification_service.dispatch_promotion_notification(
+        8, batch_id, "YEAR_SUBMITTED", "year@example.edu",
+    )
+    promotion_notification_service.dispatch_promotion_notification(
+        8, batch_id, "YEAR_SUBMITTED", "year@example.edu",
+    )
+
+    assert len(sent) == 1
+    assert sent[0][2] == "branch@example.edu"
+    delivery = conn.execute(
+        """SELECT recipient_username, channel, status
+             FROM academic_promotion_notification_deliveries WHERE batch_id = ?""",
+        (batch_id,),
+    ).fetchone()
+    assert tuple(delivery) == ("branch@example.edu", "email", "sent")
+
+
+def test_branch_rejection_requires_and_records_reason(promotion_db):
+    conn, _, target_session, _, source_class = promotion_db
+    batch_id = create_promotion_batch(conn, 8, "year@example.edu", "year_admin", {
+        "source_class_id": source_class, "target_session_id": target_session,
+    })
+    submit_promotion_batch(conn, 8, batch_id, "year@example.edu", "year_admin")
+
+    with pytest.raises(AcademicLifecycleError):
+        cancel_promotion_batch(conn, 8, batch_id, "branch@example.edu", "branch_admin", "")
+
+    assert cancel_promotion_batch(
+        conn, 8, batch_id, "branch@example.edu", "branch_admin",
+        "Student roster requires correction",
+    ) == "YEAR_SUBMITTED"
+    row = conn.execute(
+        "SELECT status, cancellation_reason FROM academic_promotion_batches WHERE id = ?",
+        (batch_id,),
+    ).fetchone()
+    assert tuple(row) == ("CANCELLED", "Student roster requires correction")
 
 
 def test_stale_source_enrollment_aborts_without_partial_promotion(promotion_db):

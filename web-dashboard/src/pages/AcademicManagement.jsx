@@ -356,7 +356,7 @@ const AcademicManagement = () => {
 
       <section className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
         <div className="px-6 py-5 border-b border-slate-200">
-          <h2 className="font-bold text-slate-900 flex items-center gap-2"><CheckCircle2 size={19} className="text-indigo-600" /> Annual Promotion and Graduation</h2>
+          <h2 className="font-bold text-slate-900 flex items-center gap-2"><CheckCircle2 size={19} className="text-indigo-600" /> Annual Promotion and Program Completion</h2>
           <p className="text-sm text-slate-500 mt-1">Move residents to the next year while retaining their previous session, year, room-independent identity, and leave history.</p>
         </div>
         <div className="p-6 flex flex-col lg:flex-row gap-3">
@@ -386,7 +386,7 @@ const AcademicManagement = () => {
                       <td className="px-5 py-3 text-slate-600">Year {row.year_of_study} · {row.division}</td>
                       <td className="px-5 py-3">
                         <SearchableSelect value={row.decision} onChange={(e) => updateDecision(row.person_id, e.target.value)} className="px-3 py-2 border border-slate-200 rounded-lg bg-white">
-                          {row.suggested_action === 'graduate' ? <option value="graduate">Graduate</option> : <option value="promote">Promote to Year {row.target_year_of_study}</option>}
+                          {row.suggested_action === 'graduate' ? <option value="graduate">Mark Program Completed</option> : <option value="promote">Promote to Year {row.target_year_of_study}</option>}
                           <option value="repeat">Repeat current year</option>
                           <option value="leave">Left hostel/course</option>
                         </SearchableSelect>

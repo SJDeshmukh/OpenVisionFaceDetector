@@ -56,8 +56,7 @@ def _class_batch_scope_allowed(
     """Authorize every batch operation from server-owned academic scope."""
     role = str(g.user_role or "").lower()
     allowed_roles = set(INSTITUTION_ADMIN_ROLES) | {"year_admin", "faculty"}
-    if not write:
-        allowed_roles.add("branch_admin")
+    allowed_roles.add("branch_admin")
     if role not in allowed_roles:
         return False
     if exam_session_id not in (None, ""):

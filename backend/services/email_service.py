@@ -94,11 +94,13 @@ def send_email(subject, text_body, recipient, attachments=None, html_body=None, 
                 # Login verification is a security control, not an optional
                 # notification feature, so it must work for every tenant.
                 is_authentication = (email_type == "authentication")
+                is_academic_approval = (email_type == "promotion_approval")
                 has_perm = (
                     "email_notifications" in features_str
                     or "automated_email_reports" in features_str
                     or is_invoice
                     or is_authentication
+                    or (is_academic_approval and any(feature in features_str for feature in ("academic_management", "classes")))
                     or (is_leave_alert and "leave_management" in features_str)
                     or (
                         is_parent_face_reset

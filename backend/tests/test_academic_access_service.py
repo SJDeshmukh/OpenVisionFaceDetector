@@ -295,6 +295,49 @@ def test_faculty_assignment_is_scoped_and_keeps_class_mapping_in_sync(access_db)
     assert json.loads(access_db.execute("SELECT mapped_subjects FROM classes WHERE id = ?", (allowed,)).fetchone()[0]) == []
 
 
+def test_branch_admin_account_can_receive_a_faculty_assignment(access_db):
+    session, program, _, allowed, _ = _structure(access_db)
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    save_academic_subject(access_db, 8, "year1@example.edu", {
+        "class_id": allowed, "name": "Engineering Mathematics",
+    })
+
+    assign_faculty(access_db, 8, "year1@example.edu", "year_admin", {
+        "faculty_username": "branch@example.edu", "class_id": allowed,
+        "subject_name": "Engineering Mathematics",
+    })
+    access_db.commit()
+
+    assigned = list_faculty_assigned_classes(access_db, 8, "branch@example.edu")
+    assert [item["id"] for item in assigned] == [allowed]
+    assert assigned[0]["mapped_subjects"] == [{
+        "subject": "Engineering Mathematics", "faculty": "branch@example.edu",
+    }]
+    access = list_academic_access(access_db, 8, "year1@example.edu", "year_admin")
+    assert "branch@example.edu" in {item["username"] for item in access["faculty"]}
+
+
+def test_year_admin_account_can_receive_a_faculty_assignment(access_db):
+    _, _, _, allowed, _ = _structure(access_db)
+    save_academic_subject(access_db, 8, "year1@example.edu", {
+        "class_id": allowed, "name": "Applied Physics",
+    })
+
+    assign_faculty(access_db, 8, "year1@example.edu", "year_admin", {
+        "faculty_username": "year1@example.edu", "class_id": allowed,
+        "subject_name": "Applied Physics",
+    })
+    access_db.commit()
+
+    assigned = list_faculty_assigned_classes(access_db, 8, "year1@example.edu")
+    assert [item["id"] for item in assigned] == [allowed]
+    assert assigned[0]["mapped_subjects"] == [{
+        "subject": "Applied Physics", "faculty": "year1@example.edu",
+    }]
+
+
 def test_cannot_assign_faculty_from_another_tenant(access_db):
     session, program, _, allowed, _ = _structure(access_db)
     replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{

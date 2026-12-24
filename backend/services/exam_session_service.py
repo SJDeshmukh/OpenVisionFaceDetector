@@ -148,7 +148,7 @@ def can_access_exam_session(conn, vendor_id, username, role, exam_session_id, *,
 
 def can_take_exam_attendance(conn, vendor_id, username, role, exam_session_id):
     """Only assigned faculty may upload evidence or mark an examination roster."""
-    if str(role or "").lower() != "faculty":
+    if str(role or "").lower() not in {"faculty", "branch_admin", "year_admin"}:
         return False
     exam = _exam_row(conn, vendor_id, exam_session_id)
     if not exam or str(exam.get("status") or "").upper() not in {"READY", "ACTIVE"}:
@@ -288,11 +288,11 @@ def _validate_invigilator(conn, vendor_id, username):
     cursor = conn.cursor()
     cursor.execute(
         """SELECT 1 FROM system_users WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
-           AND LOWER(role) = 'faculty' LIMIT 1""",
+           AND LOWER(role) IN ('faculty', 'branch_admin', 'year_admin') LIMIT 1""",
         (vendor_id, normalized),
     )
     if not cursor.fetchone():
-        raise AcademicLifecycleError("The selected invigilator is not an active faculty login", "INVALID_INVIGILATOR", 409)
+        raise AcademicLifecycleError("The selected invigilator is not an active faculty, Year Admin or Branch Admin login", "INVALID_INVIGILATOR", 409)
     return normalized
 
 
@@ -697,7 +697,7 @@ def delete_exam_session(conn, vendor_id, username, role, exam_session_id):
 
 def save_exam_attendance(conn, vendor_id, username, role, exam_session_id, entries):
     role = str(role or "").lower()
-    if role != "faculty":
+    if role not in {"faculty", "branch_admin", "year_admin"}:
         raise AcademicLifecycleError("Exam attendance marking permission required", "FORBIDDEN", 403)
     if not can_take_exam_attendance(conn, vendor_id, username, role, exam_session_id):
         raise AcademicLifecycleError("Examination room not found", "NOT_FOUND", 404)

@@ -2265,12 +2265,18 @@ def delete_face_by_id(person_id):
                     "error": "Enter a permanent deletion reason between 10 and 255 characters.",
                     "code": "DELETION_REASON_REQUIRED",
                 }), 400
-            if attendance_count > 0:
+            confirmation = " ".join(str(deletion_payload.get("confirmation") or "").strip().split())
+            student_reference = str(
+                custom.get("student_id") or custom.get("admission_number") or custom.get("id_number") or ""
+            ).strip()
+            valid_confirmations = {str(name or "").strip().casefold()}
+            if student_reference:
+                valid_confirmations.add(student_reference.casefold())
+            if not confirmation or confirmation.casefold() not in valid_confirmations:
                 return jsonify({
-                    "error": "This student has attendance history and cannot be permanently deleted. Archive the student instead.",
-                    "code": "STUDENT_HISTORY_REQUIRES_ARCHIVE",
-                    "attendance_records": attendance_count,
-                }), 409
+                    "error": "Type the student's full name or admission number to confirm permanent deletion.",
+                    "code": "DELETION_CONFIRMATION_REQUIRED",
+                }), 400
         sn = None
         try:
             if custom_data:
@@ -2304,6 +2310,61 @@ def delete_face_by_id(person_id):
                     c.execute("ROLLBACK TO SAVEPOINT sp_safe_exec")
                 if is_retryable_transaction_error(_e):
                     raise
+
+        def _batch_item_references_person(raw_faces):
+            try:
+                payload = json.loads(raw_faces) if isinstance(raw_faces, str) else raw_faces
+            except (TypeError, ValueError):
+                return False
+
+            def _contains(value):
+                if isinstance(value, dict):
+                    referenced_ids = (value.get("person_id"), value.get("assigned_person_id"))
+                    if any(
+                        referenced is not None and str(referenced) == str(person_id)
+                        for referenced in referenced_ids
+                    ):
+                        return True
+                    return any(_contains(child) for child in value.values())
+                if isinstance(value, list):
+                    return any(_contains(child) for child in value)
+                return False
+
+            return _contains(payload)
+
+        deleted_batch_items = 0
+        for batch_table, item_table in (
+            ("class_batches", "class_batch_items"),
+            ("registration_batches", "registration_batch_items"),
+        ):
+            savepoint = f"sp_{item_table[:18]}"
+            try:
+                if getattr(conn, "_is_pg", False):
+                    c.execute(f"SAVEPOINT {savepoint}")
+                c.execute(
+                    f"SELECT item.id, item.faces_json FROM {item_table} item "
+                    f"JOIN {batch_table} batch ON batch.id = item.batch_id "
+                    "WHERE batch.vendor_id = ? AND item.faces_json IS NOT NULL",
+                    (target_vendor_id,),
+                )
+                affected_item_ids = [
+                    row_item[0] for row_item in (c.fetchall() or [])
+                    if _batch_item_references_person(row_item[1])
+                ]
+                for item_id in affected_item_ids:
+                    c.execute(f"DELETE FROM {item_table} WHERE id = ?", (item_id,))
+                    deleted_batch_items += int(c.rowcount or 0)
+                if getattr(conn, "_is_pg", False):
+                    c.execute(f"RELEASE SAVEPOINT {savepoint}")
+            except Exception as batch_error:
+                if getattr(conn, "_is_pg", False):
+                    c.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                if is_retryable_transaction_error(batch_error):
+                    raise
+                logger.warning(
+                    "Batch item cleanup skipped table=%s person_id=%s: %s",
+                    item_table, person_id, batch_error,
+                )
 
         # If this person is a faculty member, unassign them from classes before deletion
         try:
@@ -2385,16 +2446,18 @@ def delete_face_by_id(person_id):
         # 3. Commit first, then emit and clean up in background
         conn.commit()
         commit_finished = time.perf_counter()
+        import secrets
+        deleted_reference = secrets.token_hex(8)
         log_audit(
             "student_permanently_deleted" if is_student else "person_deleted",
             {
                 "heading": "Student permanently deleted" if is_student else "Person deleted",
                 "module": "students" if is_student else "people",
-                "person_id": person_id,
-                "person_name": name,
+                "deleted_reference": deleted_reference,
                 "reason": deletion_reason or "Administrator deletion",
                 "enrollment_records_removed": enrollment_count,
                 "attendance_records_removed": attendance_count,
+                "uploaded_image_items_removed": deleted_batch_items,
             },
             target_vendor_id=target_vendor_id,
         )

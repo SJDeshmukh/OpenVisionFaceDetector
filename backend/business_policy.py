@@ -182,6 +182,19 @@ def business_policy(vertical):
     return BUSINESS_POLICIES.get(str(vertical or "").strip().lower())
 
 
+def requires_kiosk_login(vertical, features=None):
+    """Return whether this business preset needs a separate kiosk operator.
+
+    AttendX bulk-attendance tenants capture attendance from authenticated web
+    users, so their vendor administrator is the only account provisioned at
+    tenant creation. TapInX presets retain the dedicated device login.
+    """
+    if "bulk_image_attendance" in set(normalize_features(features or [])):
+        return False
+    policy = business_policy(vertical)
+    return not policy or policy.get("app_type") != "attendx"
+
+
 def default_features_for(vertical):
     policy = business_policy(vertical)
     return normalize_features(policy["default_features"]) if policy else []

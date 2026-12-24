@@ -122,7 +122,9 @@ def exam_db():
         INSERT INTO system_users VALUES
             ('faculty@example.edu', 8, 'faculty', NULL),
             ('other-faculty@example.edu', 8, 'faculty', NULL),
-            ('unassigned@example.edu', 8, 'faculty', NULL);
+            ('unassigned@example.edu', 8, 'faculty', NULL),
+            ('cse-admin@example.edu', 8, 'branch_admin', NULL),
+            ('cse-year@example.edu', 8, 'year_admin', NULL);
         INSERT INTO faces VALUES
             (101, 8, 'CSE Student', 'CSE-101', 'active'),
             (202, 8, 'IT Student', 'IT-202', 'active'),
@@ -225,6 +227,42 @@ def test_assigned_faculty_marks_only_snapshotted_candidates(exam_db):
             [{"person_id": 999, "status": "present"}],
         )
     assert invalid.value.code == "INVALID_CANDIDATE"
+
+
+def test_assigned_branch_admin_can_act_as_exam_faculty(exam_db):
+    exam_id = save_exam_session(
+        exam_db, 8, "college@example.edu", "vendor_admin",
+        _payload(
+            class_ids=[10], invigilator_username="cse-admin@example.edu",
+            room="CSE Hall",
+        ),
+    )
+
+    assert can_take_exam_attendance(
+        exam_db, 8, "cse-admin@example.edu", "branch_admin", exam_id,
+    )
+    assert save_exam_attendance(
+        exam_db, 8, "cse-admin@example.edu", "branch_admin", exam_id,
+        [{"person_id": 101, "status": "present"}],
+    ) == 1
+
+
+def test_assigned_year_admin_can_act_as_exam_faculty(exam_db):
+    exam_id = save_exam_session(
+        exam_db, 8, "college@example.edu", "vendor_admin",
+        _payload(
+            class_ids=[10], invigilator_username="cse-year@example.edu",
+            room="CSE Year Hall",
+        ),
+    )
+
+    assert can_take_exam_attendance(
+        exam_db, 8, "cse-year@example.edu", "year_admin", exam_id,
+    )
+    assert save_exam_attendance(
+        exam_db, 8, "cse-year@example.edu", "year_admin", exam_id,
+        [{"person_id": 101, "status": "present"}],
+    ) == 1
 
 
 def test_every_assigned_invigilator_can_upload_and_mark_attendance(exam_db):

@@ -11,6 +11,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
   const { user } = useAuth();
   const canManageClasses = !branchSetup || user?.role === 'year_admin';
   const terminology = getBusinessTerminology(user?.vertical);
+  const isTuition = user?.vertical === 'tuition_bulk_attendance';
   const groupFields = terminology.groupFields || {
     primary: 'Department',
     secondary: 'Team',
@@ -169,7 +170,10 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
       if (editingSessionId) {
         response = await axios.patch(`${API_URL}/academic/sessions/${editingSessionId}`, sessionForm, authConfig);
       } else {
-        response = await axios.post(`${API_URL}/academic/sessions`, sessionForm, authConfig);
+        response = await axios.post(`${API_URL}/academic/sessions`, {
+          ...sessionForm,
+          copy_previous_setup: Boolean(sessionForm.copy_from_session_id),
+        }, authConfig);
       }
       setEditingSessionId(null);
       const reusableSource = academicConfig.sessions.find(session => session.status === 'ACTIVE')
@@ -236,11 +240,19 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
 
   const activateSession = async (sessionId) => {
     if (!(await confirmDialog(
-      'The currently active academic session will be closed.',
+      isTuition
+        ? 'The current academic year will close. Eligible students will move to the next program year automatically, and final-year students will move to Program Completed.'
+        : 'The currently active academic session will be closed.',
       { title: 'Activate this session?', confirmLabel: 'Activate' },
     ))) return;
     try {
-      await axios.patch(`${API_URL}/academic/sessions/${sessionId}`, { status: 'ACTIVE' }, authConfig);
+      const response = await axios.patch(`${API_URL}/academic/sessions/${sessionId}`, { status: 'ACTIVE', auto_promote: isTuition }, authConfig);
+      if (isTuition) {
+        const results = response.data?.promotion_results || [];
+        const promoted = results.filter(item => item.action === 'promote').length;
+        const graduated = results.filter(item => item.action === 'graduate').length;
+        setSessionNotice(`Academic year activated. ${promoted} student${promoted === 1 ? '' : 's'} promoted and ${graduated} marked Program Completed.`);
+      }
       await Promise.all([fetchAcademicConfig(), fetchItems()]);
       notifyConfigurationChanged();
     } catch (e) {
@@ -550,7 +562,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
                   </aside>
                 </div>
               </section>
-              {academicConfig.sessions.length >= 2 && <div className="flex items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4"><div><h3 className="font-semibold text-indigo-900">Promotion and graduation</h3><p className="text-xs text-indigo-700">Promotions now use a review queue so current enrollments remain unchanged until College Admin approval.</p></div><a href="/promotion-queue" className="whitespace-nowrap rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Open Promotion Queue</a></div>}
+              {academicConfig.sessions.length >= 2 && <div className="flex items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4"><div><h3 className="font-semibold text-indigo-900">Promotion and program completion</h3><p className="text-xs text-indigo-700">Promotions now use a review queue so current enrollments remain unchanged until College Admin approval.</p></div><a href="/promotion-queue" className="whitespace-nowrap rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Open Promotion Queue</a></div>}
             </div>
           )}
         </div>

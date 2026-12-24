@@ -20,7 +20,7 @@ class SubscriptionCapacityError(RuntimeError):
         label = RESOURCE_CONFIG[resource][1]
         super().__init__(
             f"The subscription limit of {self.limit} {label} has been reached. "
-            "Archive or graduate an existing record, or update the vendor plan."
+            "Archive an existing record, mark a program completion, or update the vendor plan."
         )
 
 

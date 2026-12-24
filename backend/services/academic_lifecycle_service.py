@@ -357,7 +357,7 @@ def create_academic_program(conn, vendor_id, payload, actor):
     return program_id
 
 
-def update_academic_session(conn, vendor_id, session_id, payload):
+def update_academic_session(conn, vendor_id, session_id, payload, *, commit=True):
     ensure_academic_tables(conn)
     cursor = conn.cursor()
     cursor.execute(
@@ -424,7 +424,8 @@ def update_academic_session(conn, vendor_id, session_id, payload):
         "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND vendor_id = ?",
         (code, name, start_date.isoformat(), end_date.isoformat(), status, session_id, vendor_id),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def update_academic_program(conn, vendor_id, program_id, payload):
@@ -651,7 +652,7 @@ def ensure_academic_class(conn, vendor_id, scope):
 def _table_exists(conn, table_name):
     """Return whether one known optional table exists without issuing failing DDL/DML."""
 
-    if table_name not in {"person_embeddings"}:
+    if table_name not in {"person_embeddings", "active_sessions", "system_users"}:
         raise ValueError("Unsupported academic lifecycle table lookup")
     cursor = conn.cursor()
     if _is_pg(conn):
@@ -1282,6 +1283,38 @@ def execute_promotions(conn, vendor_id, source_session_id, target_session_id, de
             )
             _audit(cursor, vendor_id, person_id, current["id"], final_status, current,
                    {**current, "status": final_status, "effective_to": end_date.isoformat()}, actor)
+            if action == "graduate":
+                face_columns = set(table_columns(conn, "faces"))
+                assignments = []
+                params = []
+                if "student_status" in face_columns:
+                    assignments.append("student_status = ?")
+                    params.append("graduated")
+                if "login_enabled" in face_columns:
+                    assignments.append("login_enabled = ?")
+                    params.append(0)
+                if "exit_date" in face_columns:
+                    assignments.append("exit_date = ?")
+                    params.append(end_date.isoformat())
+                if "exit_reason" in face_columns:
+                    assignments.append("exit_reason = ?")
+                    params.append(decision.get("reason") or "Program completed")
+                if "status_updated_at" in face_columns:
+                    assignments.append("status_updated_at = CURRENT_TIMESTAMP")
+                if "status_updated_by" in face_columns:
+                    assignments.append("status_updated_by = ?")
+                    params.append(actor)
+                if assignments:
+                    cursor.execute(
+                        f"UPDATE faces SET {', '.join(assignments)} WHERE id = ? AND vendor_id = ?",
+                        (*params, person_id, vendor_id),
+                    )
+                if _table_exists(conn, "active_sessions") and _table_exists(conn, "system_users"):
+                    cursor.execute(
+                        "DELETE FROM active_sessions WHERE vendor_id = ? AND username IN "
+                        "(SELECT username FROM system_users WHERE vendor_id = ? AND person_id = ?)",
+                        (vendor_id, vendor_id, person_id),
+                    )
             results.append({"person_id": person_id, "action": action, "status": final_status})
             continue
         if action not in {"promote", "repeat", "transfer"}:

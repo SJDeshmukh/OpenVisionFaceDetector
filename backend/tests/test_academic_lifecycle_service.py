@@ -39,7 +39,13 @@ def academic_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             vendor_id INTEGER NOT NULL,
             name TEXT NOT NULL,
-            custom_data TEXT DEFAULT '{}'
+            custom_data TEXT DEFAULT '{}',
+            student_status TEXT DEFAULT 'active',
+            login_enabled INTEGER DEFAULT 1,
+            exit_date DATE,
+            exit_reason TEXT,
+            status_updated_at TIMESTAMP,
+            status_updated_by TEXT
         );
         CREATE TABLE classes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -536,6 +542,17 @@ def test_promotion_preview_graduates_final_year_and_executes_atomically(academic
     assert row["status"] == "GRADUATED"
     assert row["effective_to"] == "2027-05-31"
     assert row["change_reason"] == "Program completed"
+    student = academic_db.execute(
+        "SELECT student_status, login_enabled, exit_date, exit_reason, status_updated_by "
+        "FROM faces WHERE id = 1"
+    ).fetchone()
+    assert dict(student) == {
+        "student_status": "graduated",
+        "login_enabled": 0,
+        "exit_date": "2027-05-31",
+        "exit_reason": "Program completed",
+        "status_updated_by": "admin",
+    }
 
 
 def test_promotion_rejects_a_target_session_that_starts_before_source(academic_db):

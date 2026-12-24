@@ -209,6 +209,10 @@ def _ensure_academic_access_tables_unlocked(conn):
         if "semester" not in columns.get("academic_subjects", set()):
             cursor.execute("ALTER TABLE academic_subjects ADD COLUMN semester INTEGER")
     else:
+        try:
+            cursor.execute("ALTER TABLE system_users ADD COLUMN contact_phone TEXT")
+        except Exception:
+            pass
         for column in ("academic_calendar_event_id INTEGER", "timetable_entry_id INTEGER"):
             try:
                 cursor.execute(f"ALTER TABLE lectures ADD COLUMN {column}")
@@ -1823,6 +1827,7 @@ def _build_academic_oversight(
         "faculty_directory": sorted(
             faculty_directory.values(),
             key=lambda item: (
+                not bool(item.get("assignments")),
                 str(item.get("name") or "").lower(),
                 str(item.get("username") or "").lower(),
             ),
@@ -1982,7 +1987,8 @@ def list_academic_access(conn, vendor_id, username, role):
     cursor.execute(
         """SELECT u.username, f.name, f.phone, f.designation
            FROM system_users u LEFT JOIN faces f ON f.id = u.person_id AND f.vendor_id = u.vendor_id
-           WHERE u.vendor_id = ? AND LOWER(u.role) = 'faculty' ORDER BY u.username""",
+           WHERE u.vendor_id = ? AND LOWER(u.role) IN ('faculty', 'branch_admin', 'year_admin')
+           ORDER BY CASE WHEN LOWER(u.role) = 'faculty' THEN 0 ELSE 1 END, u.username""",
         (vendor_id,),
     )
     faculty_cols = ["username", "name", "phone", "designation"]
@@ -1996,7 +2002,8 @@ def list_academic_access(conn, vendor_id, username, role):
     if role in {"branch_admin", "year_admin"}:
         visible_admin_usernames.add(str(username or "").strip().lower())
     cursor.execute(
-        """SELECT u.username, LOWER(u.role) AS role, f.name, f.phone, f.designation
+        """SELECT u.username, LOWER(u.role) AS role, f.name,
+                  COALESCE(u.contact_phone, f.phone) AS phone, f.designation
            FROM system_users u
            LEFT JOIN faces f ON f.id = u.person_id AND f.vendor_id = u.vendor_id
            WHERE u.vendor_id = ? AND LOWER(u.role) IN ('branch_admin', 'year_admin')
@@ -2262,6 +2269,19 @@ def list_academic_access(conn, vendor_id, username, role):
         branch_scopes, scopes, classes, faculty, assignments, scope_assignments,
         timetable, subjects, admin_profiles,
     )
+    try:
+        cursor.execute(
+            """SELECT username, contact_phone FROM system_users
+                WHERE vendor_id = ? AND LOWER(role) IN ('branch_admin', 'year_admin')""",
+            (vendor_id,),
+        )
+        admin_contacts = {
+            str(row[0]).strip().lower(): (row[1] or "")
+            for row in (cursor.fetchall() or [])
+        }
+    except Exception:
+        # Isolated legacy test databases may not yet include this optional field.
+        admin_contacts = {}
     conn.commit()
     return {
         "scopes": scopes, "branch_scopes": branch_scopes, "classes": classes,
@@ -2269,7 +2289,7 @@ def list_academic_access(conn, vendor_id, username, role):
         "timetable": timetable, "timetable_settings": timetable_settings,
         "event_types": event_types, "calendar_events": calendar_events,
         "subjects": subjects, "institution_holidays": institution_holidays,
-        "oversight": oversight,
+        "oversight": oversight, "admin_contacts": admin_contacts,
     }
 
 
@@ -2283,11 +2303,11 @@ def assign_faculty(conn, vendor_id, actor, actor_role, payload):
         raise AcademicLifecycleError("Faculty email and a subject up to 150 characters are required")
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) = 'faculty'",
+        "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) IN ('faculty', 'branch_admin', 'year_admin')",
         (email, vendor_id),
     )
     if not cursor.fetchone():
-        raise AcademicLifecycleError("Registered faculty account not found", "FACULTY_NOT_FOUND", 404)
+        raise AcademicLifecycleError("Registered faculty, Year Admin or Branch Admin account not found", "FACULTY_NOT_FOUND", 404)
     if payload.get("class_id") in (None, ""):
         try:
             session_id = int(payload.get("academic_session_id"))
@@ -2407,7 +2427,7 @@ def sync_class_faculty_assignments(conn, vendor_id, class_id, mapped_subjects, a
         if not faculty or not subject or len(subject) > 150 or key in seen:
             continue
         cursor.execute(
-            "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) = 'faculty'",
+            "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) IN ('faculty', 'branch_admin', 'year_admin')",
             (faculty, vendor_id),
         )
         if not cursor.fetchone():

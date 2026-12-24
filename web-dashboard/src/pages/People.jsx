@@ -113,7 +113,7 @@ const lifecycleStatusFor = (person) => {
   const studentStatus = String(person?.student_status || 'active').trim().toLowerCase();
   const hostelStatus = String(person?.hostel_status || '').trim().toLowerCase();
 
-  // Academic lifecycle states take precedence. Graduating or leaving college
+  // Academic lifecycle states take precedence. Completing a program or leaving college
   // also ends hostel residency, but those people still belong in their more
   // specific archive tab rather than being counted as "Left Hostel".
   if (['graduated', 'left_college', 'suspended'].includes(studentStatus)) {
@@ -371,7 +371,7 @@ const People = () => {
     setBulkStatusData({
       status: targetStatus,
       effective_date: new Date().toISOString().split('T')[0],
-      reason: targetStatus === 'graduated' ? 'Batch Graduated' : ''
+      reason: targetStatus === 'graduated' ? 'Program Completed' : ''
     });
     setIsBulkStatusModalOpen(true);
   };
@@ -564,7 +564,7 @@ const People = () => {
           <div>
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
               <GraduationCap size={12} />
-              Graduated
+              Program Completed
             </span>
             {person.exit_date && <div className="text-[10px] text-slate-400 mt-0.5 font-medium">Eff: {person.exit_date}</div>}
           </div>
@@ -2222,7 +2222,7 @@ const People = () => {
                     {[
                       { key: 'all', label: 'All', count: statusCounts.all },
                       { key: 'active', label: 'Active', count: statusCounts.active },
-                      { key: 'graduated', label: 'Graduated', count: statusCounts.graduated },
+                      { key: 'graduated', label: 'Program Completed', count: statusCounts.graduated },
                       { key: 'left_college', label: 'Left College', count: statusCounts.left_college },
                       { key: 'left_hostel', label: 'Left Hostel', count: statusCounts.left_hostel },
                       { key: 'suspended', label: 'Suspended', count: statusCounts.suspended },
@@ -2559,7 +2559,7 @@ const People = () => {
                                                   className="w-full px-3.5 py-2 flex items-center gap-2.5 text-indigo-600 hover:bg-indigo-50 font-medium"
                                                 >
                                                   <GraduationCap size={14} />
-                                                  Mark as Graduated
+                                                  Mark Program Completed
                                                 </button>
                                                 <button
                                                   onClick={() => { setActiveMenuPersonId(null); handleOpenStatusModal(person, 'left_college'); }}
@@ -3732,7 +3732,7 @@ const People = () => {
                 <div>
                   <h3 className="text-lg font-bold text-slate-800">
                     {statusModalData.status === 'active' ? `Reactivate ${personLabel}` :
-                     statusModalData.status === 'graduated' ? 'Mark as Graduated' :
+                     statusModalData.status === 'graduated' ? 'Mark Program Completed' :
                      statusModalData.status === 'left_college' ? 'Mark as Left College' :
                      statusModalData.status === 'left_hostel' ? 'Mark as Left Hostel' :
                      `Suspend ${personLabel}`}
@@ -3761,7 +3761,7 @@ const People = () => {
                   className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium text-slate-800"
                 >
                   <option value="active">Active (Full Access & Attendance)</option>
-                  <option value="graduated">Graduated (Login & Attendance Disabled)</option>
+                  <option value="graduated">Program Completed (Login & Attendance Disabled)</option>
                   <option value="left_college">Left College (Login & Attendance Disabled)</option>
                   <option value="left_hostel">Left Hostel (Hostel Attendance & Occupancy Disabled)</option>
                   <option value="suspended">Suspended (Temporary Access Blocked)</option>
@@ -3774,7 +3774,7 @@ const People = () => {
                 'bg-slate-50 text-slate-700 border-slate-200'
               }`}>
                 {statusModalData.status === 'active' && 'Reactivating will re-enable student login, restore active attendance tracking, and allow new leave requests.'}
-                {statusModalData.status === 'graduated' && 'Graduating disables student login and removes them from daily attendance tracking. Academic history, attendance, and parent portal access are preserved.'}
+                {statusModalData.status === 'graduated' && 'Program completion disables student login and removes them from daily attendance tracking. Academic history, attendance, and parent portal access are preserved.'}
                 {statusModalData.status === 'left_college' && 'Disables student portal login and daily attendance tracking. Historical records remain fully archived and accessible.'}
                 {statusModalData.status === 'left_hostel' && 'Student will be removed from hostel occupancy and hostel gate pass tracking. If enrolled in college, college account remains active.'}
                 {statusModalData.status === 'suspended' && 'Suspends portal login, invalidates active sessions, and disables biometric attendance punches until reactivated.'}
@@ -3886,7 +3886,7 @@ const People = () => {
               className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-indigo-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <GraduationCap size={15} />
-              <span>Mark as Graduated</span>
+              <span>Mark Program Completed</span>
             </button>
 
             <button
@@ -3966,7 +3966,7 @@ const People = () => {
                 <div>
                   <h3 className="text-lg font-bold text-slate-800">
                     {bulkStatusData.status === 'active' ? `Bulk Reactivate ${peopleLabel}` :
-                     bulkStatusData.status === 'graduated' ? `Bulk Mark as Graduated` :
+                     bulkStatusData.status === 'graduated' ? 'Bulk Mark Program Completed' :
                      bulkStatusData.status === 'left_college' ? `Bulk Mark as Left College` :
                      bulkStatusData.status === 'left_hostel' ? `Bulk Mark as Left Hostel` :
                      `Bulk Suspend ${peopleLabel}`}
@@ -3995,7 +3995,7 @@ const People = () => {
                   onChange={(e) => setBulkStatusData(prev => ({ ...prev, status: e.target.value }))}
                   className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium text-slate-800 cursor-pointer"
                 >
-                  <option value="graduated">Graduated (Login & Attendance Disabled)</option>
+                  <option value="graduated">Program Completed (Login & Attendance Disabled)</option>
                   <option value="active">Active (Full Access & Attendance Restored)</option>
                   <option value="left_college">Left College (Login & Attendance Disabled)</option>
                   {isHostel && <option value="left_hostel">Left Hostel (Hostel Attendance & Occupancy Disabled)</option>}
@@ -4009,7 +4009,7 @@ const People = () => {
                 'bg-slate-50 text-slate-700 border-slate-200'
               }`}>
                 {bulkStatusData.status === 'active' && `Reactivating will restore portal login, enable attendance tracking, and allow new leave requests for all ${selectedPersonIds.length} students.`}
-                {bulkStatusData.status === 'graduated' && `Graduating disables student login and daily attendance tracking for all ${selectedPersonIds.length} students. Academic history, attendance logs, and parent records are securely archived.`}
+                {bulkStatusData.status === 'graduated' && `Program completion disables student login and daily attendance tracking for all ${selectedPersonIds.length} students. Academic history, attendance logs, and parent records are securely archived.`}
                 {bulkStatusData.status === 'left_college' && `Disables student portal login and daily attendance tracking for all ${selectedPersonIds.length} students. Historical records remain fully archived.`}
                 {bulkStatusData.status === 'left_hostel' && `All ${selectedPersonIds.length} students will be removed from hostel occupancy and hostel gate pass tracking. College enrollment accounts remain active.`}
                 {bulkStatusData.status === 'suspended' && `Suspends portal logins, invalidates active sessions, and disables biometric attendance punches for all ${selectedPersonIds.length} students until reactivated.`}
@@ -4042,13 +4042,13 @@ const People = () => {
                       rows={3}
                       value={bulkStatusData.reason}
                       onChange={(e) => setBulkStatusData(prev => ({ ...prev, reason: e.target.value }))}
-                      placeholder="Enter batch graduation reason or audit note..."
+                      placeholder="Enter program completion reason or audit note..."
                       className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 placeholder-slate-400"
                     />
 
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {(bulkStatusData.status === 'graduated' ? [
-                        'Batch Graduated', 'Completed degree requirements', 'Final semester passed', 'Convocation 2026'
+                        'Program Completed', 'Completed program requirements', 'Final term passed', 'Completion approved'
                       ] : bulkStatusData.status === 'left_college' ? [
                         'Batch Passed Out', 'College transfer', 'Discontinued course'
                       ] : bulkStatusData.status === 'left_hostel' ? [

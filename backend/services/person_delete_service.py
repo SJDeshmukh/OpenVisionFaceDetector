@@ -26,6 +26,12 @@ def delete_person_dependencies(execute, person_id, vendor_id=None, name=None):
             ("DELETE FROM lecture_attendance WHERE person_id = ?", (person_id,)),
             ("DELETE FROM academic_exam_attendance WHERE person_id = ?", (person_id,)),
             ("DELETE FROM academic_exam_candidates WHERE person_id = ?", (person_id,)),
+            ("DELETE FROM academic_practical_group_members WHERE person_id = ?", (person_id,)),
+            ("DELETE FROM academic_promotion_items WHERE person_id = ?", (person_id,)),
+            ("DELETE FROM student_enrollment_audit WHERE person_id = ?", (person_id,)),
+            ("DELETE FROM lecture_whatsapp_deliveries WHERE person_id = ?", (person_id,)),
+            ("DELETE FROM hostel_alert_deliveries WHERE person_id = ?", (person_id,)),
+            ("DELETE FROM report_delivery_jobs WHERE person_id = ?", (person_id,)),
             ("DELETE FROM person_embeddings WHERE person_id = ?", (person_id,)),
             ("DELETE FROM hostel_allocations WHERE person_id = ?", (person_id,)),
             ("UPDATE hostel_beds SET reserved_for_person_id = NULL WHERE reserved_for_person_id = ?", (person_id,)),
@@ -33,6 +39,8 @@ def delete_person_dependencies(execute, person_id, vendor_id=None, name=None):
             ("DELETE FROM person_organization_assignments WHERE person_id = ?", (person_id,)),
             ("DELETE FROM student_enrollments WHERE person_id = ?", (person_id,)),
             ("DELETE FROM employee_salary_versions WHERE person_id = ?", (person_id,)),
+            ("DELETE FROM payroll_line_items WHERE person_id = ?", (person_id,)),
+            ("DELETE FROM hostel_allocation_history WHERE person_id = ?", (person_id,)),
             (
                 "DELETE FROM active_sessions WHERE username IN (SELECT username FROM system_users WHERE person_id = ?)",
                 (person_id,),
@@ -67,6 +75,12 @@ def delete_person_dependencies(execute, person_id, vendor_id=None, name=None):
             ("DELETE FROM lecture_attendance WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
             ("DELETE FROM academic_exam_attendance WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
             ("DELETE FROM academic_exam_candidates WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
+            ("DELETE FROM academic_practical_group_members WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
+            ("DELETE FROM academic_promotion_items WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
+            ("DELETE FROM student_enrollment_audit WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
+            ("DELETE FROM lecture_whatsapp_deliveries WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
+            ("DELETE FROM hostel_alert_deliveries WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
+            ("DELETE FROM report_delivery_jobs WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
             ("DELETE FROM person_embeddings WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
             ("DELETE FROM hostel_allocations WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
             ("UPDATE hostel_beds SET reserved_for_person_id = NULL WHERE vendor_id = ? AND reserved_for_person_id = ?", (vendor_id, person_id)),
@@ -74,6 +88,8 @@ def delete_person_dependencies(execute, person_id, vendor_id=None, name=None):
             ("DELETE FROM person_organization_assignments WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
             ("DELETE FROM student_enrollments WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
             ("DELETE FROM employee_salary_versions WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
+            ("DELETE FROM payroll_line_items WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
+            ("DELETE FROM hostel_allocation_history WHERE vendor_id = ? AND person_id = ?", (vendor_id, person_id)),
             (
                 "DELETE FROM active_sessions WHERE vendor_id = ? AND username IN (SELECT username FROM system_users WHERE vendor_id = ? AND person_id = ?)",
                 (vendor_id, vendor_id, person_id),
@@ -84,4 +100,15 @@ def delete_person_dependencies(execute, person_id, vendor_id=None, name=None):
             statements.append(("DELETE FROM attendance WHERE vendor_id = ? AND LOWER(TRIM(name)) = ?", (vendor_id, clean_name)))
 
     for sql, parameters in statements:
-        execute(sql, parameters)
+        try:
+            execute(sql, parameters)
+        except Exception as exc:
+            # Lightweight SQLite deployments may predate optional modules. The
+            # production caller uses savepoints for the equivalent PostgreSQL
+            # compatibility path, where a failed statement would otherwise
+            # abort the transaction.
+            if exc.__class__.__module__.startswith("sqlite3"):
+                message = str(exc).lower()
+                if "no such table" in message or "no such column" in message:
+                    continue
+            raise

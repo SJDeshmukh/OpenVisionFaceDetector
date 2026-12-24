@@ -1431,6 +1431,9 @@ const SuperAdminDashboard = () => {
 
     // Validation
     const validEmail = (value) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(value || '').trim());
+    const needsKioskLogin = !newVendor.features?.includes('bulk_image_attendance')
+      && !['school_college_bulk_attendance', 'tuition_bulk_attendance']
+        .includes(String(newVendor.vertical || '').trim().toLowerCase());
     if (!validEmail(newVendor.email)) {
       alert("Enter a valid company email address");
       return;
@@ -1439,11 +1442,11 @@ const SuperAdminDashboard = () => {
       alert("Admin login must be a valid email address");
       return;
     }
-    if (!validEmail(newVendor.user_username)) {
+    if (needsKioskLogin && !validEmail(newVendor.user_username)) {
       alert("User/Kiosk login must be a valid email address");
       return;
     }
-    if (newVendor.admin_username.trim().toLowerCase() === newVendor.user_username.trim().toLowerCase()) {
+    if (needsKioskLogin && newVendor.admin_username.trim().toLowerCase() === newVendor.user_username.trim().toLowerCase()) {
       alert("Admin and User/Kiosk login emails must be different");
       return;
     }
@@ -1611,7 +1614,9 @@ const SuperAdminDashboard = () => {
 
         await saveReportSchedule(newVendorId);
 
-        alert(`Vendor Created!\nAdmin: ${response.data.admin_credentials.username}\nUser: ${response.data.user_credentials.username}`);
+        alert(response.data.kiosk_login_created
+          ? `Vendor Created!\nAdmin: ${response.data.admin_credentials.username}\nKiosk: ${response.data.user_credentials.username}`
+          : `Vendor Created!\nAdmin: ${response.data.admin_credentials.username}\nNo separate kiosk login is required for bulk attendance.`);
       }
 
       setShowModal(false);
@@ -4943,7 +4948,7 @@ const SuperAdminDashboard = () => {
                 </fieldset>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  <div className="border p-3 rounded-lg bg-slate-50">
+                  {!newVendor.features?.includes('bulk_image_attendance') && !['school_college_bulk_attendance', 'tuition_bulk_attendance'].includes(newVendor.vertical) && <div className="border p-3 rounded-lg bg-slate-50">
                     <div className="text-xs font-bold text-slate-500 mb-2 uppercase">Admin Login</div>
                     <div className="space-y-2">
                       <input
@@ -4967,7 +4972,7 @@ const SuperAdminDashboard = () => {
                         </p>
                       )}
                     </div>
-                  </div>
+                  </div>}
                   <div className="border p-3 rounded-lg bg-slate-50">
                     <div className="text-xs font-bold text-slate-500 mb-2 uppercase">Attendance Kiosk App Login</div>
                     <div className="space-y-2">

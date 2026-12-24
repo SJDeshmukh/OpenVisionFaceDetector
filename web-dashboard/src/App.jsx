@@ -254,7 +254,7 @@ function App() {
                 <Route path="/faculty-dashboard" element={<FeatureRoute anyOf={['bulk_image_attendance', 'classes', 'lecture_wise_reports']}><FacultyDashboard /></FeatureRoute>} />
                 <Route path="/faculty-students" element={<FeatureRoute anyOf={['bulk_image_attendance', 'classes']}><FacultyStudents /></FeatureRoute>} />
               </Route>
-              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'rector', 'hod', 'faculty', 'year_admin']} />}>
+              <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'rector', 'hod', 'faculty', 'year_admin', 'branch_admin']} />}>
                 <Route path="/bulk-image-attendance" element={<FeatureRoute anyOf={['bulk_image_attendance']}><BulkImageAttendance /></FeatureRoute>} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['super_admin', 'admin', 'vendor_admin', 'owner', 'faculty', 'branch_admin', 'year_admin']} />}>
