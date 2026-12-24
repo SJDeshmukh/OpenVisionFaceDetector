@@ -258,7 +258,9 @@ const SuperAdminDashboard = () => {
       value: 'tuition_bulk_attendance', label: 'Tuition / Coaching Bulk Attendance', default_frontend_bundle_id: 'attendx_tuition_bulk_ui', default_registration_config: [
         { field: 'student_id', label: 'Student ID', type: 'text', required: true, options: [] },
         { field: 'email', label: 'Student Email', type: 'email', required: true, options: [] },
-        { field: 'phone', label: 'Parent / Student Mobile', type: 'text', required: true, options: [] },
+        { field: 'phone', label: 'Student Mobile Number', type: 'text', required: false, options: [] },
+        { field: 'parent_name', label: 'Parent / Guardian Name', type: 'text', required: false, options: [] },
+        { field: 'parent_phone', label: 'Parent / Guardian WhatsApp Number', type: 'text', required: false, options: [] },
         { field: 'class_id', label: 'Batch', type: 'class_select', required: true, options: [] }
       ], default_features: ['reports', 'report_detailed', 'enable_attendance', 'bulk_image_attendance', 'classes', 'lecture_wise_reports']
     },
@@ -453,7 +455,9 @@ const SuperAdminDashboard = () => {
      ],
      "tuition_bulk_attendance": [
          {"field": "student_id", "label": "Student ID", "enabled": true},
-         {"field": "phone", "label": "Parent / Student Mobile", "enabled": true},
+         {"field": "phone", "label": "Student Mobile Number", "enabled": true},
+         {"field": "parent_name", "label": "Parent / Guardian Name", "enabled": true},
+         {"field": "parent_phone", "label": "Parent / Guardian WhatsApp Number", "enabled": true},
          {"field": "class_id", "label": "Batch", "enabled": true}
      ],
      "checkin_checkout_tapinx": [

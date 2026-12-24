@@ -9,6 +9,7 @@ import { API_URL } from '../config';
 import { Upload, Check, Users, Camera, Loader2, Wand2, Cpu, BookOpen, Plus, Trash2, ChevronDown, Image as ImageIcon, X } from 'lucide-react';
 import modelManager from '../lib/model-manager';
 import { confirmDialog } from '../lib/dialogService';
+import { isTuitionVertical } from '../lib/businessTerminology';
 
 const localDateKey = (date = new Date()) => {
   const year = date.getFullYear();
@@ -67,6 +68,7 @@ const faceOverlayRevision = (faces = []) => {
 
 const BulkImageAttendance = () => {
   const { user } = useAuth();
+  const isTuition = isTuitionVertical(user?.vertical);
   const attendanceRole = String(user?.role || '').trim().toLowerCase();
   const canActAsFaculty = ['faculty', 'branch_admin', 'year_admin'].includes(attendanceRole);
   const [searchParams] = useSearchParams();
@@ -98,6 +100,14 @@ const BulkImageAttendance = () => {
       return { id: '', class_year: '', division: '', branch: '' };
     }
   });
+
+  useEffect(() => {
+    if (isTuition && attendanceMode !== 'lecture') {
+      setAttendanceMode('lecture');
+      setSelectedExamId('');
+      setSelectedPracticalId('');
+    }
+  }, [isTuition, attendanceMode]);
   const [selectedSubject, setSelectedSubject] = useState('');
   const [selectedPracticalId, setSelectedPracticalId] = useState('');
   const [sessionError, setSessionError] = useState('');
@@ -1417,10 +1427,10 @@ const BulkImageAttendance = () => {
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
-        <div className="mb-4 grid w-full grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-1 sm:inline-grid sm:w-auto">
+        <div className={`mb-4 grid w-full ${isTuition ? 'grid-cols-1' : 'grid-cols-3'} rounded-lg border border-slate-200 bg-slate-50 p-1 sm:inline-grid sm:w-auto`}>
           <button type="button" onClick={() => { setAttendanceMode('lecture'); setSelectedExamId(''); setSelectedScheduleKey(''); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); setSelectedPracticalId(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'lecture' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Class / Lecture</button>
-          <button type="button" onClick={() => { setAttendanceMode('practical'); setSelectedExamId(''); setSelectedScheduleKey(''); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); setSelectedPracticalId(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'practical' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Practical / Lab</button>
-          <button type="button" onClick={() => { setAttendanceMode('exam'); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); setSelectedPracticalId(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'exam' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Examination</button>
+          {!isTuition && <button type="button" onClick={() => { setAttendanceMode('practical'); setSelectedExamId(''); setSelectedScheduleKey(''); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); setSelectedPracticalId(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'practical' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Practical / Lab</button>}
+          {!isTuition && <button type="button" onClick={() => { setAttendanceMode('exam'); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); setSelectedPracticalId(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'exam' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Examination</button>}
         </div>
         <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {attendanceMode === 'exam' ? <>

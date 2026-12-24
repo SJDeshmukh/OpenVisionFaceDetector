@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { BookOpen, CalendarDays, CheckCircle2, ClipboardCheck, FlaskConical, GraduationCap, Images, Loader2, Search, Users, X, XCircle } from 'lucide-react';
 import { API_URL } from '../config';
+import { useAuth } from '../context/AuthContext';
+import { isTuitionVertical } from '../lib/businessTerminology';
 
 const today = () => {
   const current = new Date();
@@ -19,6 +21,8 @@ const classValue = (item, key) => ({
 }[key]);
 
 const AcademicAttendance = () => {
+  const { user } = useAuth();
+  const isTuition = isTuitionVertical(user?.vertical);
   const [classes, setClasses] = useState([]);
   const [role, setRole] = useState('');
   const [attendanceMode, setAttendanceMode] = useState('class');
@@ -40,6 +44,10 @@ const AcademicAttendance = () => {
   const [loadingEvidence, setLoadingEvidence] = useState(false);
 
   useEffect(() => {
+    if (isTuition && attendanceMode !== 'class') setAttendanceMode('class');
+  }, [isTuition, attendanceMode]);
+
+  useEffect(() => {
     axios.get(`${API_URL}/bulk-attendance/academic/scopes`).then(response => {
       const rows = response.data?.classes || [];
       setClasses(rows);
@@ -57,13 +65,17 @@ const AcademicAttendance = () => {
   }, []);
 
   const loadExamSessions = useCallback(async () => {
+    if (isTuition) {
+      setExamSessions([]);
+      return;
+    }
     try {
       const response = await axios.get(`${API_URL}/academic/exam-sessions`);
       setExamSessions(response.data?.exam_sessions || []);
     } catch {
       setExamSessions([]);
     }
-  }, []);
+  }, [isTuition]);
 
   useEffect(() => { loadExamSessions(); }, [loadExamSessions]);
 
@@ -194,6 +206,9 @@ const AcademicAttendance = () => {
     percentage: activeRecords.length ? Math.round((examPresent / activeRecords.length) * 1000) / 10 : 0,
   } : data?.summary;
   const title = role === 'faculty' ? 'My Academic Attendance' : role === 'branch_admin' ? 'Branch Attendance' : 'Institution Attendance';
+  const scopeLabels = isTuition
+    ? { session: 'academic year', branch: 'program / standard', year: 'level / year' }
+    : { session: 'session', branch: 'branch', year: 'year' };
   const summaryCards = [
     ['total', 'Students', Users, 'text-blue-600 bg-blue-50'],
     ['present', 'Present', CheckCircle2, 'text-emerald-600 bg-emerald-50'],
@@ -203,13 +218,13 @@ const AcademicAttendance = () => {
 
   if (loadingScopes) return <div className="min-h-72 flex items-center justify-center text-slate-500"><Loader2 className="animate-spin mr-2" />Loading assigned academic scopes…</div>;
   return <div className="space-y-6">
-    <div><h1 className="text-2xl font-bold text-slate-800">{title}</h1><p className="mt-1 text-sm text-slate-500">Review regular classes, practical groups, and examination rooms from one role-scoped attendance workspace.</p></div>
+    <div><h1 className="text-2xl font-bold text-slate-800">{title}</h1><p className="mt-1 text-sm text-slate-500">{isTuition ? 'Review batch and subject attendance within your assigned teaching scope.' : 'Review regular classes, practical groups, and examination rooms from one role-scoped attendance workspace.'}</p></div>
     {error && <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}
     <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2 font-semibold text-slate-800"><BookOpen size={18} className="text-violet-600" />Attendance section</div>
-        <div className="grid grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-1">
-          {[['class', 'Classes', BookOpen], ['practical', 'Practicals', FlaskConical], ['exam', 'Exams', ClipboardCheck]].map(([mode, label, Icon]) => <button key={mode} type="button" onClick={() => { setAttendanceMode(mode); setSubject(''); setPracticalId(''); setLectureId(''); setData(null); setSearch(''); setError(''); }} className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-semibold sm:text-sm ${attendanceMode === mode ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}><Icon size={15} />{label}</button>)}
+        <div className={`grid ${isTuition ? 'grid-cols-1' : 'grid-cols-3'} rounded-lg border border-slate-200 bg-slate-50 p-1`}>
+          {(isTuition ? [['class', 'Batches', BookOpen]] : [['class', 'Classes', BookOpen], ['practical', 'Practicals', FlaskConical], ['exam', 'Exams', ClipboardCheck]]).map(([mode, label, Icon]) => <button key={mode} type="button" onClick={() => { setAttendanceMode(mode); setSubject(''); setPracticalId(''); setLectureId(''); setData(null); setSearch(''); setError(''); }} className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-semibold sm:text-sm ${attendanceMode === mode ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}><Icon size={15} />{label}</button>)}
         </div>
       </div>
       {attendanceMode === 'exam' ? <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -221,7 +236,7 @@ const AcademicAttendance = () => {
         {!examsForDate.length && <p className="text-sm text-slate-500 sm:col-span-2">No examination room is available to this login on the selected date.</p>}
       </div> : !classes.length ? <p className="text-sm text-slate-500">No academic class is assigned to this login yet.</p> : <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3">
         {['session', 'branch', 'year'].map(key => <SearchableSelect key={key} value={filters[key]} onChange={event => changeFilter(key, event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5 capitalize">
-          <option value="">Select {key}</option>{options(key).map(value => <option key={value} value={value}>{key === 'year' ? `Year ${value}` : value}</option>)}
+          <option value="">Select {scopeLabels[key]}</option>{options(key).map(value => <option key={value} value={value}>{key === 'year' ? `${isTuition ? 'Level' : 'Year'} ${value}` : value}</option>)}
         </SearchableSelect>)}
         {options('semester').length > 0 && <SearchableSelect value={filters.semester} onChange={event => changeFilter('semester', event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All semesters</option>{options('semester').map(value => <option key={value} value={value}>Semester {value}</option>)}</SearchableSelect>}
         {options('division').length > 0 && <SearchableSelect value={filters.division} onChange={event => changeFilter('division', event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">Select division</option>{options('division').map(value => <option key={value} value={value}>Division {value}</option>)}</SearchableSelect>}

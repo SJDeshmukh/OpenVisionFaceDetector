@@ -56,7 +56,9 @@ REGISTRATION_TEMPLATES = {
     "tuition_bulk_attendance": [
         {"field": "student_id", "label": "Student ID", "enabled": True},
         {"field": "email", "label": "Student Email", "enabled": True, "required": True, "type": "email"},
-        {"field": "phone", "label": "Parent / Student Mobile", "enabled": True},
+        {"field": "phone", "label": "Student Mobile Number", "enabled": True},
+        {"field": "parent_name", "label": "Parent / Guardian Name", "enabled": True},
+        {"field": "parent_phone", "label": "Parent / Guardian WhatsApp Number", "enabled": True},
         {"field": "class_id", "label": "Batch", "enabled": True, "required": True, "type": "class_select"},
     ],
     "checkin_checkout_tapinx": [

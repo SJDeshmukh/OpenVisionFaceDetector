@@ -76,6 +76,7 @@ const facultyNavItems = [
 const tuitionFacultyNavItems = [
   { name: 'Attendance',      path: '/academic-attendance',   icon: ClipboardList },
   { name: 'Bulk Attendance', path: '/bulk-image-attendance', icon: ClipboardList },
+  { name: 'Academic Reports', path: '/academic-reports',     icon: FileText },
 ];
 
 const branchAdminNavItems = [
@@ -320,6 +321,16 @@ export const Sidebar = ({ isOpen, onClose }) => {
       const insertAt = dashboardIndex >= 0 ? dashboardIndex + 1 : 0;
       navItems = [...navItems.slice(0, insertAt), ...sectionItems, ...navItems.slice(insertAt)];
     }
+  }
+
+  if (isTuitionVertical(user?.vertical) && ['vendor_admin', 'admin', 'owner'].includes(user?.role)) {
+    // Tuition uses batch/subject attendance, not employee punch reports.
+    navItems = navItems.filter(item => !['/attendance', '/reports'].includes(item.path));
+    const tuitionSections = [
+      { name: 'Attendance', path: '/academic-attendance', icon: ClipboardList },
+      { name: 'Academic Reports', path: '/academic-reports', icon: FileText },
+    ].filter(item => !navItems.some(existing => existing.path === item.path));
+    navItems = [...navItems, ...tuitionSections];
   }
 
   const parentNotificationsSupported = ['vendor_admin', 'admin', 'owner'].includes(user?.role) &&

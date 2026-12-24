@@ -63,6 +63,11 @@ def test_public_business_payload_exposes_only_matching_template():
     assert tuition["default_registration_config"] == REGISTRATION_TEMPLATES["tuition_bulk_attendance"]
 
 
+def test_tuition_registration_collects_a_dedicated_parent_whatsapp_number():
+    fields = {item["field"] for item in REGISTRATION_TEMPLATES["tuition_bulk_attendance"]}
+    assert {"phone", "parent_name", "parent_phone"}.issubset(fields)
+
+
 def test_attendx_bulk_businesses_do_not_provision_kiosk_logins():
     assert not requires_kiosk_login("school_college_bulk_attendance")
     assert not requires_kiosk_login("tuition_bulk_attendance")
