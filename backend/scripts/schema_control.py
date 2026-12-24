@@ -18,10 +18,12 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from dotenv import load_dotenv
 from sqlalchemy import create_engine, inspect, text
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+load_dotenv(BACKEND_DIR / ".env", override=False)
 HISTORICAL_BOOTSTRAP_REVISION = "f4a8c2d19e71"
 ADOPTION_TABLES = {"vendors", "faces", "system_users", "classes"}
 LOCK_ID = 684203002

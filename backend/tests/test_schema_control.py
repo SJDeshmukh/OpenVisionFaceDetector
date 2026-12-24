@@ -25,7 +25,15 @@ def test_alembic_history_has_one_head_and_no_broken_links():
     parents = {item["down_revision"] for item in revisions if item["down_revision"]}
 
     assert parents.issubset(ids)
-    assert ids - parents == {"e73b1c9d4a20"}
+    assert ids - parents == {"f18c2a7d9b40"}
+
+
+def test_post_adoption_capacity_migration_preserves_bootstrap_columns():
+    source = (
+        VERSIONS / "e84f6b7c2a10_add_academic_capacity_limits.py"
+    ).read_text(encoding="utf-8")
+
+    assert source.count("ADD COLUMN IF NOT EXISTS") == 3
 
 
 def test_schema_control_never_logs_database_credentials():
