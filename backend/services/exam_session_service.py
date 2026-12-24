@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
+import os
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from services.academic_access_service import (
     INSTITUTION_ADMIN_ROLES,
@@ -16,6 +18,30 @@ EXAM_MANAGER_ROLES = set(INSTITUTION_ADMIN_ROLES) | {"branch_admin", "year_admin
 EXAM_STATUSES = {"DRAFT", "READY", "ACTIVE", "LOCKED", "CANCELLED"}
 EXAM_SCOPES = {"BRANCH", "COLLEGE"}
 MAX_EXAM_INVIGILATORS = 20
+
+
+def _exam_is_current(exam, now=None):
+    """Return true only while the configured exam window is open."""
+    timezone_name = os.environ.get("DEFAULT_TIMEZONE", "Asia/Kolkata")
+    try:
+        timezone = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        timezone = ZoneInfo("Asia/Kolkata")
+    current = now or datetime.now(timezone)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone)
+    else:
+        current = current.astimezone(timezone)
+    try:
+        start = datetime.fromisoformat(
+            f"{str(exam.get('exam_date'))[:10]}T{str(exam.get('start_time'))[:5]}:00"
+        ).replace(tzinfo=timezone)
+        end = datetime.fromisoformat(
+            f"{str(exam.get('exam_date'))[:10]}T{str(exam.get('end_time'))[:5]}:00"
+        ).replace(tzinfo=timezone)
+    except (TypeError, ValueError):
+        return False
+    return start <= current <= end
 
 
 def _dict(row, columns):
@@ -152,7 +178,11 @@ def can_take_exam_attendance(conn, vendor_id, username, role, exam_session_id):
     if str(role or "").lower() not in {"faculty", "branch_admin", "year_admin"}:
         return False
     exam = _exam_row(conn, vendor_id, exam_session_id)
-    if not exam or str(exam.get("status") or "").upper() not in {"READY", "ACTIVE"}:
+    if (
+        not exam
+        or str(exam.get("status") or "").upper() not in {"READY", "ACTIVE"}
+        or not _exam_is_current(exam)
+    ):
         return False
     return _faculty_is_exam_invigilator(
         conn, vendor_id, exam_session_id, username,

@@ -70,7 +70,7 @@ def _pg_academic_access_schema_complete(cursor):
     columns = {}
     for row in cursor.fetchall() or []:
         columns.setdefault(str(row[0]), set()).add(str(row[1]))
-    if not {"academic_calendar_event_id", "timetable_entry_id"}.issubset(columns.get("lectures", set())):
+    if not {"academic_calendar_event_id", "timetable_entry_id", "practical_id"}.issubset(columns.get("lectures", set())):
         return False
     if "semester" not in columns.get("academic_subjects", set()):
         return False
@@ -87,6 +87,7 @@ def _pg_academic_access_schema_complete(cursor):
         "idx_practical_class", "idx_practical_groups", "idx_practical_members",
         "idx_academic_calendar_class_date", "uq_academic_calendar_period",
         "idx_academic_institution_holiday", "idx_academic_subject_scope",
+        "idx_lectures_practical",
         "idx_promotion_batches_vendor_status", "idx_promotion_items_batch",
         "uq_open_promotion_enrollment",
     }.issubset(indexes)
@@ -216,6 +217,8 @@ def _ensure_academic_access_tables_unlocked(conn):
             cursor.execute("ALTER TABLE lectures ADD COLUMN academic_calendar_event_id INTEGER")
         if "timetable_entry_id" not in columns.get("lectures", set()):
             cursor.execute("ALTER TABLE lectures ADD COLUMN timetable_entry_id INTEGER")
+        if "practical_id" not in columns.get("lectures", set()):
+            cursor.execute("ALTER TABLE lectures ADD COLUMN practical_id INTEGER")
         if "semester" not in columns.get("academic_subjects", set()):
             cursor.execute("ALTER TABLE academic_subjects ADD COLUMN semester INTEGER")
         if "practical_id" not in columns.get("academic_timetable_entries", set()):
@@ -225,7 +228,7 @@ def _ensure_academic_access_tables_unlocked(conn):
             cursor.execute("ALTER TABLE system_users ADD COLUMN contact_phone TEXT")
         except Exception:
             pass
-        for column in ("academic_calendar_event_id INTEGER", "timetable_entry_id INTEGER"):
+        for column in ("academic_calendar_event_id INTEGER", "timetable_entry_id INTEGER", "practical_id INTEGER"):
             try:
                 cursor.execute(f"ALTER TABLE lectures ADD COLUMN {column}")
             except Exception:
@@ -238,6 +241,14 @@ def _ensure_academic_access_tables_unlocked(conn):
             cursor.execute("ALTER TABLE academic_timetable_entries ADD COLUMN practical_id INTEGER")
         except Exception:
             pass
+    try:
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_lectures_practical "
+            "ON lectures(vendor_id, practical_id, lecture_date)"
+        )
+    except Exception:
+        if _is_pg(conn):
+            raise
     conn.commit()
 
 

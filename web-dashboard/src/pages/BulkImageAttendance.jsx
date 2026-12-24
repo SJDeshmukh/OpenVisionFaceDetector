@@ -26,8 +26,7 @@ const timeToMinutes = (value) => {
   return (hours * 60) + minutes;
 };
 
-// Prefer the period happening now. Before the first period, choose the next
-// upcoming one; completed periods remain available for explicit selection.
+// Auto-selection follows the live clock and never jumps ahead to a future period.
 const currentOrUpcomingPeriod = (items, now = new Date()) => {
   const currentMinutes = (now.getHours() * 60) + now.getMinutes();
   const timed = items
@@ -41,7 +40,16 @@ const currentOrUpcomingPeriod = (items, now = new Date()) => {
   return timed.find(entry => (
     entry.start <= currentMinutes
       && (entry.end === null || currentMinutes <= entry.end)
-  ))?.item || timed.find(entry => entry.start > currentMinutes)?.item || null;
+  ))?.item || null;
+};
+
+const examHasEnded = (item, now = new Date()) => {
+  const examDate = String(item.exam_date || '').slice(0, 10);
+  const today = localDateKey(now);
+  if (examDate < today) return true;
+  if (examDate > today) return false;
+  const end = timeToMinutes(item.end_time);
+  return end !== null && ((now.getHours() * 60) + now.getMinutes()) > end;
 };
 
 const faceOverlayRevision = (faces = []) => {
@@ -91,10 +99,17 @@ const BulkImageAttendance = () => {
     }
   });
   const [selectedSubject, setSelectedSubject] = useState('');
+  const [selectedPracticalId, setSelectedPracticalId] = useState('');
   const [sessionError, setSessionError] = useState('');
   const [todaySchedule, setTodaySchedule] = useState([]);
   const [selectedScheduleKey, setSelectedScheduleKey] = useState('');
   const timedClassAutoSelectedRef = useRef(false);
+  const [clockTick, setClockTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockTick(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // ── Lecture mode state ────────────────────────────────────────────────────
   const [lectures, setLectures] = useState([]);
@@ -141,6 +156,17 @@ const BulkImageAttendance = () => {
     const login = String(user?.username || user?.email || '').trim().toLowerCase();
     return mapped.filter(item => String(item.faculty || '').trim().toLowerCase() === login);
   }, [canActAsFaculty, selectedClassRecord, user?.username, user?.email]);
+  const assignedPracticals = useMemo(() => {
+    const practicals = selectedClassRecord?.practicals || [];
+    if (!canActAsFaculty) return practicals;
+    const login = String(user?.username || user?.email || '').trim().toLowerCase();
+    return practicals.filter(item => (
+      String(item.faculty_username || '').trim().toLowerCase() === login
+    ));
+  }, [canActAsFaculty, selectedClassRecord, user?.username, user?.email]);
+  const visiblePracticals = attendanceRole === 'faculty'
+    ? assignedPracticals
+    : (selectedClassRecord?.practicals || []);
   const selectedSchedule = useMemo(
     () => todaySchedule.find(item => `${item.source}:${item.id}` === selectedScheduleKey),
     [todaySchedule, selectedScheduleKey],
@@ -151,9 +177,13 @@ const BulkImageAttendance = () => {
   );
   const canMarkAttendance = attendanceMode === 'exam'
     ? Boolean(canActAsFaculty && selectedExam?.can_take_attendance)
-    : Boolean(canActAsFaculty && selectedSubject && assignedSubjects.some(
-      item => String(item.subject || '').trim().toLowerCase() === String(selectedSubject).trim().toLowerCase(),
-    ));
+    : attendanceMode === 'practical'
+      ? Boolean(canActAsFaculty && selectedPracticalId && assignedPracticals.some(
+        item => String(item.id) === String(selectedPracticalId),
+      ))
+      : Boolean(canActAsFaculty && selectedSubject && assignedSubjects.some(
+        item => String(item.subject || '').trim().toLowerCase() === String(selectedSubject).trim().toLowerCase(),
+      ));
   const attendanceSchedule = useMemo(
     () => todaySchedule.filter(item => {
       if (item.attendance_mode === 'DISABLED' || !item.subject_name) return false;
@@ -299,10 +329,70 @@ const BulkImageAttendance = () => {
     const eligibleToday = examSessions.filter(item => (
       ['READY', 'ACTIVE'].includes(String(item.status || '').toUpperCase())
         && String(item.exam_date || '').slice(0, 10) === today
+        && !examHasEnded(item)
     ));
     const automaticExam = currentOrUpcomingPeriod(eligibleToday);
     if (automaticExam) setSelectedExamId(String(automaticExam.id));
-  }, [attendanceMode, examSessions, requestedExamId, selectedExamId]);
+  }, [attendanceMode, clockTick, examSessions, requestedExamId, selectedExamId]);
+
+  useEffect(() => {
+    if (requestedExamId || batchId || batchItems.length || pendingFiles.length) return;
+    const currentExam = currentOrUpcomingPeriod(examSessions.filter(item => (
+      ['READY', 'ACTIVE'].includes(String(item.status || '').toUpperCase())
+      && String(item.exam_date || '').slice(0, 10) === localDateKey()
+      && !examHasEnded(item)
+    )));
+    if (currentExam) {
+      setAttendanceMode('exam');
+      setSelectedExamId(String(currentExam.id));
+    }
+  }, [batchId, batchItems.length, clockTick, examSessions, pendingFiles.length, requestedExamId]);
+
+  useEffect(() => {
+    if (!canActAsFaculty || requestedExamId || batchId || batchItems.length || pendingFiles.length) return;
+    const currentExam = currentOrUpcomingPeriod(examSessions.filter(item => (
+      ['READY', 'ACTIVE'].includes(String(item.status || '').toUpperCase())
+      && String(item.exam_date || '').slice(0, 10) === localDateKey()
+      && !examHasEnded(item)
+    )));
+    if (currentExam) return;
+    let cancelled = false;
+    axios.get(`${API_URL}/academic/schedule`, {
+      params: { date: localDateKey(), assigned_to_me: '1' },
+    }).then(response => {
+      if (cancelled) return;
+      const current = currentOrUpcomingPeriod((response.data?.items || []).filter(item => (
+        item.attendance_mode !== 'DISABLED' && item.subject_name
+      )));
+      if (!current) return;
+      const row = classes.find(item => String(item.id) === String(current.class_id));
+      if (!row) return;
+      const category = String(current.category || '').trim().toUpperCase();
+      const nextMode = ['PRACTICAL', 'LAB'].includes(category) || current.practical_id
+        ? 'practical'
+        : 'lecture';
+      const nextClass = {
+        id: row.id,
+        class_year: row.class_year || '',
+        division: row.division || '',
+        branch: row.branch || '',
+      };
+      setAttendanceMode(nextMode);
+      setSelectedExamId('');
+      setSelectedClass(nextClass);
+      setSelectedScheduleKey(`${current.source}:${current.id}`);
+      setSelectedSubject(current.subject_name || '');
+      setSelectedPracticalId(current.practical_id ? String(current.practical_id) : '');
+      localStorage.setItem('lastClassFilter', JSON.stringify(nextClass));
+    }).catch(() => { /* Manual selectors remain available when schedule resolution fails. */ });
+    return () => { cancelled = true; };
+  }, [batchId, batchItems.length, canActAsFaculty, classes, clockTick, examSessions, pendingFiles.length, requestedExamId]);
+
+  useEffect(() => {
+    if (!selectedExam || !examHasEnded(selectedExam)) return;
+    setSelectedExamId('');
+    if (attendanceMode === 'exam') setSessionError('This examination has ended and is no longer selectable for attendance.');
+  }, [attendanceMode, clockTick, selectedExam]);
 
   useEffect(() => {
     if (attendanceMode !== 'exam' || !selectedExamId) return;
@@ -460,19 +550,32 @@ const BulkImageAttendance = () => {
         if (automaticPeriod) {
           setSelectedScheduleKey(`${automaticPeriod.source}:${automaticPeriod.id}`);
           setSelectedSubject(automaticPeriod.subject_name || '');
+          setSelectedPracticalId(automaticPeriod.practical_id ? String(automaticPeriod.practical_id) : '');
         } else {
           setSelectedScheduleKey('');
-          setSelectedSubject(allowed.length === 0 && assignedSubjects.length === 1
-            ? assignedSubjects[0].subject
-            : '');
+          const solePractical = attendanceMode === 'practical' && allowed.length === 0 && assignedPracticals.length === 1
+            ? assignedPracticals[0]
+            : null;
+          setSelectedPracticalId(solePractical ? String(solePractical.id) : '');
+          setSelectedSubject(solePractical?.subject_name || (
+            allowed.length === 0 && attendanceMode === 'lecture' && assignedSubjects.length === 1
+              ? assignedSubjects[0].subject
+              : ''
+          ));
         }
       })
       .catch(() => {
         setTodaySchedule([]);
         setSelectedScheduleKey('');
-        setSelectedSubject(assignedSubjects.length === 1 ? assignedSubjects[0].subject : '');
+        const solePractical = attendanceMode === 'practical' && assignedPracticals.length === 1
+          ? assignedPracticals[0]
+          : null;
+        setSelectedPracticalId(solePractical ? String(solePractical.id) : '');
+        setSelectedSubject(solePractical?.subject_name || (
+          attendanceMode === 'lecture' && assignedSubjects.length === 1 ? assignedSubjects[0].subject : ''
+        ));
       });
-  }, [attendanceMode, selectedClassRecord?.id, user?.username, assignedSubjects]);
+  }, [attendanceMode, selectedClassRecord?.id, user?.username, assignedPracticals, assignedSubjects]);
 
   // Implicitly handle lecture creation/selection based on Subject Dropdown
   useEffect(() => {
@@ -487,6 +590,7 @@ const BulkImageAttendance = () => {
         const lec = lectures.find(l => String(l.id) === String(selectedLectureId));
         const sameLectureScope = lec
           && lec.subject === selectedSubject
+          && (attendanceMode !== 'practical' || String(lec.practical_id || '') === String(selectedPracticalId || ''))
           && (!selectedClassRecord?.id || String(lec.class_id || '') === String(selectedClassRecord.id))
           && String(lec.class_year || '') === String(selectedClass.class_year || '')
           && String(lec.division || '') === String(selectedClass.division || '')
@@ -504,6 +608,7 @@ const BulkImageAttendance = () => {
         l.division === selectedClass.division &&
         l.branch === selectedClass.branch &&
         l.subject === selectedSubject &&
+        (attendanceMode !== 'practical' || String(l.practical_id || '') === String(selectedPracticalId || '')) &&
         (!selectedSchedule || (
           selectedSchedule.source === 'CALENDAR'
             ? String(l.academic_calendar_event_id || '') === String(selectedSchedule.id)
@@ -518,8 +623,10 @@ const BulkImageAttendance = () => {
         setSessionError('');
       } else {
         const mapped = selectedClassRecord?.mapped_subjects || [];
-        const matchRow = mapped.find(m => m.subject === selectedSubject);
-        const autoTeacher = matchRow?.faculty || '';
+        const matchRow = attendanceMode === 'practical'
+          ? (selectedClassRecord?.practicals || []).find(item => String(item.id) === String(selectedPracticalId))
+          : mapped.find(m => m.subject === selectedSubject);
+        const autoTeacher = matchRow?.faculty_username || matchRow?.faculty || '';
 
         try {
           const res = await axios.post(`${API_URL}/bulk-attendance/lectures`, {
@@ -533,6 +640,7 @@ const BulkImageAttendance = () => {
             start_time: selectedSchedule?.start_time || new Date().toTimeString().slice(0, 5),
             schedule_source: selectedSchedule?.source || '',
             schedule_id: selectedSchedule?.id || null,
+            practical_id: selectedSchedule?.practical_id || selectedPracticalId || null,
           });
           await fetchLectures();
           const newId = String(res.data?.lecture_id || '');
@@ -546,7 +654,7 @@ const BulkImageAttendance = () => {
       }
     };
     manageLectureAssoc();
-  }, [attendanceMode, selectedClass, selectedClassRecord, selectedSubject, selectedSchedule, lectures]); // Re-evaluate when the server lecture list is refreshed.
+  }, [attendanceMode, selectedClass, selectedClassRecord, selectedSubject, selectedPracticalId, selectedSchedule, lectures]); // Re-evaluate when the server lecture list is refreshed.
 
   // Fetch roster whenever selected lecture changes
   useEffect(() => {
@@ -1288,7 +1396,7 @@ const BulkImageAttendance = () => {
   // True while any batch item is still being processed — blocks new uploads
   const isProcessing = batchItems.some(i => i.status === 'processing' || i.status === 'pending');
   const attendanceTargetReady = attendanceMode === 'exam' ? Boolean(selectedExamId) : Boolean(selectedLectureId);
-  const canUpload = Boolean(scopeSelected && selectedSubject && attendanceTargetReady && !isProcessing && !loading && !isSavingAssignments && !isEndingSession);
+  const canUpload = Boolean(canMarkAttendance && scopeSelected && selectedSubject && attendanceTargetReady && !isProcessing && !loading && !isSavingAssignments && !isEndingSession);
   const hasActiveImageSession = Boolean(batchId || batchItems.length > 0 || pendingFiles.length > 0);
 
   return (
@@ -1299,9 +1407,9 @@ const BulkImageAttendance = () => {
 
       <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
         <div className="mb-4 grid w-full grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-1 sm:inline-grid sm:w-auto">
-          <button type="button" onClick={() => { setAttendanceMode('lecture'); setSelectedExamId(''); setSelectedScheduleKey(''); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'lecture' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Class / Lecture</button>
-          <button type="button" onClick={() => { setAttendanceMode('practical'); setSelectedExamId(''); setSelectedScheduleKey(''); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'practical' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Practical / Lab</button>
-          <button type="button" onClick={() => { setAttendanceMode('exam'); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'exam' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Examination</button>
+          <button type="button" onClick={() => { setAttendanceMode('lecture'); setSelectedExamId(''); setSelectedScheduleKey(''); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); setSelectedPracticalId(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'lecture' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Class / Lecture</button>
+          <button type="button" onClick={() => { setAttendanceMode('practical'); setSelectedExamId(''); setSelectedScheduleKey(''); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); setSelectedPracticalId(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'practical' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Practical / Lab</button>
+          <button type="button" onClick={() => { setAttendanceMode('exam'); setSelectedLectureId(''); setPeople([]); setLectureRoster([]); setSelectedSubject(''); setSelectedPracticalId(''); }} className={`min-w-0 rounded-md px-2 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${attendanceMode === 'exam' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>Examination</button>
         </div>
         <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {attendanceMode === 'exam' ? <>
@@ -1314,7 +1422,7 @@ const BulkImageAttendance = () => {
               }}
             >
               <option value="">Select assigned examination room</option>
-              {examSessions.filter(item => ['READY', 'ACTIVE'].includes(item.status)).map(item => <option key={item.id} value={String(item.id)}>{String(item.exam_date).slice(0, 10)} · {item.room} · {item.paper_name} · {item.candidate_count} candidates</option>)}
+              {examSessions.filter(item => ['READY', 'ACTIVE'].includes(item.status) && !examHasEnded(item)).map(item => <option key={item.id} value={String(item.id)}>{String(item.exam_date).slice(0, 10)} · {item.room} · {item.paper_name} · {item.candidate_count} candidates</option>)}
             </SearchableSelect>
             {selectedExam && <>
               <span className="min-w-0 break-words rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-sm font-medium text-violet-800">{selectedExam.scope_type} · {selectedExam.start_time?.slice(0, 5)}–{selectedExam.end_time?.slice(0, 5)}</span>
@@ -1332,6 +1440,7 @@ const BulkImageAttendance = () => {
               setSelectedClass(newClass);
               localStorage.setItem('lastClassFilter', JSON.stringify(newClass));
               setSelectedSubject(''); // reset subject on class change
+              setSelectedPracticalId('');
               setSessionError('');
               setSelectedScheduleKey('');
               setSelectedLectureId('');
@@ -1355,6 +1464,7 @@ const BulkImageAttendance = () => {
                 const scheduled = todaySchedule.find(item => `${item.source}:${item.id}` === key);
                 setSelectedScheduleKey(key);
                 setSelectedSubject(scheduled?.subject_name || '');
+                setSelectedPracticalId(scheduled?.practical_id ? String(scheduled.practical_id) : '');
                 setSessionError('');
                 setSelectedLectureId('');
                 localStorage.removeItem('active_lecture_id');
@@ -1367,26 +1477,43 @@ const BulkImageAttendance = () => {
 
           {(() => {
             const currentClass = selectedClassRecord || null;
-            const mapped = currentClass?.mapped_subjects || [];
+            const mapped = attendanceMode === 'practical'
+              ? (currentClass?.practicals || [])
+              : (currentClass?.mapped_subjects || []);
 
             if (!currentClass) {
               return <SearchableSelect disabled className="w-full min-w-0 rounded-lg border bg-slate-50 p-2 text-slate-400"><option>Select class to unlock subject</option></SearchableSelect>;
             }
             if (mapped.length === 0) {
-              return <SearchableSelect disabled className="w-full min-w-0 rounded-lg border bg-red-50 p-2 text-red-500"><option>No subjects mapped</option></SearchableSelect>;
+              return <SearchableSelect disabled className="w-full min-w-0 rounded-lg border bg-red-50 p-2 text-red-500"><option>{attendanceMode === 'practical' ? 'No practicals configured' : 'No subjects mapped'}</option></SearchableSelect>;
             }
 
-            const filteredMapped = canActAsFaculty ? assignedSubjects : mapped;
+            const filteredMapped = canActAsFaculty
+              ? (attendanceMode === 'practical' ? visiblePracticals : assignedSubjects)
+              : mapped;
 
             return (
               <SearchableSelect
-                value={selectedSubject}
-                onChange={e => { setSelectedSubject(e.target.value); setSessionError(''); }}
+                value={attendanceMode === 'practical' ? selectedPracticalId : selectedSubject}
+                onChange={e => {
+                  if (attendanceMode === 'practical') {
+                    const practical = filteredMapped.find(item => String(item.id) === String(e.target.value));
+                    setSelectedPracticalId(e.target.value);
+                    setSelectedSubject(practical?.subject_name || '');
+                  } else {
+                    setSelectedSubject(e.target.value);
+                  }
+                  setSelectedLectureId('');
+                  localStorage.removeItem('active_lecture_id');
+                  setSessionError('');
+                }}
               disabled={attendanceSchedule.length > 0}
                 className="w-full min-w-0 rounded-lg border border-slate-200 bg-white p-2"
               >
                 <option value="">{attendanceSchedule.length > 0 ? 'Select scheduled period first' : `Select ${attendanceMode === 'practical' ? 'Practical Subject' : 'Subject'}`}</option>
-                {filteredMapped.map(s => <option key={s.subject} value={s.subject}>{s.subject}</option>)}
+                {filteredMapped.map(item => attendanceMode === 'practical'
+                  ? <option key={item.id} value={item.id}>{item.name} · {item.subject_name}{item.session_type ? ` · ${item.session_type}` : ''}{item.room ? ` · ${item.room}` : ''}</option>
+                  : <option key={item.subject} value={item.subject}>{item.subject}</option>)}
               </SearchableSelect>
             );
           })()}
@@ -1394,9 +1521,12 @@ const BulkImageAttendance = () => {
           {(() => {
             if (!selectedSubject) return null;
             const currentClass = selectedClassRecord;
-            const sub = (currentClass?.mapped_subjects || []).find(m => m.subject === selectedSubject);
-            if (sub && sub.faculty) {
-              return <span className="min-w-0 break-words rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-sm font-medium text-slate-600">Teacher: {sub.faculty}</span>;
+            const sub = attendanceMode === 'practical'
+              ? (currentClass?.practicals || []).find(item => String(item.id) === String(selectedPracticalId))
+              : (currentClass?.mapped_subjects || []).find(m => m.subject === selectedSubject);
+            const faculty = sub?.faculty_username || sub?.faculty;
+            if (faculty) {
+              return <span className="min-w-0 break-words rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-sm font-medium text-slate-600">Teacher: {faculty}</span>;
             }
             return null;
           })()}

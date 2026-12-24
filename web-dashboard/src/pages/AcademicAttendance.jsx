@@ -10,6 +10,15 @@ const today = () => {
   return new Date(current.getTime() - offset).toISOString().slice(0, 10);
 };
 const unique = values => [...new Set(values.filter(value => value !== '' && value != null).map(String))];
+const examHasEnded = (item, now = new Date()) => {
+  const examDate = String(item.exam_date || '').slice(0, 10);
+  const currentDate = today();
+  if (examDate < currentDate) return true;
+  if (examDate > currentDate) return false;
+  const match = String(item.end_time || '').match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return false;
+  return (now.getHours() * 60) + now.getMinutes() > (Number(match[1]) * 60) + Number(match[2]);
+};
 const classValue = (item, key) => ({
   session: item.session_code || item.academic_session_id || '',
   branch: item.program_code || item.branch || '',
@@ -37,6 +46,12 @@ const AcademicAttendance = () => {
   const [evidence, setEvidence] = useState([]);
   const [showEvidence, setShowEvidence] = useState(false);
   const [loadingEvidence, setLoadingEvidence] = useState(false);
+  const [clockTick, setClockTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockTick(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     axios.get(`${API_URL}/bulk-attendance/academic/scopes`).then(response => {
@@ -109,7 +124,13 @@ const AcademicAttendance = () => {
   const subjects = unique(attendanceMode === 'practical'
     ? (selectedClass?.practicals || []).map(item => item.subject_name)
     : (selectedClass?.attendance_subjects || (selectedClass?.mapped_subjects || []).map(item => item.subject))).sort();
-  const examsForDate = useMemo(() => examSessions.filter(item => String(item.exam_date || '').slice(0, 10) === date), [examSessions, date]);
+  const examsForDate = useMemo(() => {
+    // Re-evaluate the expiry boundary whenever the live clock advances.
+    void clockTick;
+    return examSessions.filter(item => (
+      String(item.exam_date || '').slice(0, 10) === date && !examHasEnded(item)
+    ));
+  }, [clockTick, examSessions, date]);
   const selectedExam = examSessions.find(item => String(item.id) === String(selectedExamId));
 
   useEffect(() => {

@@ -578,7 +578,21 @@ def get_persons():
                 ORDER BY CASE WHEN LOWER(su.role) = 'faculty' THEN 0 ELSE 1 END
                 LIMIT 1) AS system_role,
                 f.student_status, f.hostel_status, f.login_enabled,
-                f.exit_date, f.exit_reason, f.status_updated_at, f.status_updated_by
+                f.exit_date, f.exit_reason, f.status_updated_at, f.status_updated_by,
+               (SELECT pu.contact_phone
+                  FROM student_parents sp
+                  JOIN parent_users pu ON pu.id = sp.parent_id
+                                      AND pu.vendor_id = sp.vendor_id
+                 WHERE sp.person_id = f.id
+                   AND sp.vendor_id = f.vendor_id
+                 ORDER BY sp.id DESC LIMIT 1) AS linked_parent_phone,
+               (SELECT COALESCE(NULLIF(pu.username, ''), NULLIF(pu.contact_email, ''))
+                  FROM student_parents sp
+                  JOIN parent_users pu ON pu.id = sp.parent_id
+                                      AND pu.vendor_id = sp.vendor_id
+                 WHERE sp.person_id = f.id
+                   AND sp.vendor_id = f.vendor_id
+                 ORDER BY sp.id DESC LIMIT 1) AS linked_parent_name
         FROM faces f
     """
     params = []

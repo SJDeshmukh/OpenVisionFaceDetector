@@ -794,6 +794,30 @@ def create_lecture():
     schedule_id = data.get("schedule_id")
     calendar_event_id = None
     timetable_entry_id = None
+    practical_id = None
+    requested_practical_id = data.get("practical_id")
+    if requested_practical_id not in (None, ""):
+        try:
+            practical_id = int(requested_practical_id)
+        except (TypeError, ValueError):
+            conn.close()
+            return jsonify({"error": "Select a valid configured practical"}), 400
+        c.execute(
+            """SELECT id, subject_name, faculty_username FROM academic_practicals
+               WHERE id = ? AND vendor_id = ? AND class_id = ? AND status = 'ACTIVE'""",
+            (practical_id, vendor_id, class_id),
+        )
+        practical_row = c.fetchone()
+        if not practical_row:
+            conn.close()
+            return jsonify({"error": "The selected practical is not active for this class"}), 409
+        if str(practical_row[1] or "").strip().lower() != subject.lower():
+            conn.close()
+            return jsonify({"error": "The selected practical does not match this subject"}), 409
+        data["teacher"] = practical_row[2] or data.get("teacher", "")
+        if role == "faculty" and str(practical_row[2] or "").strip().lower() != str(g.username or "").strip().lower():
+            conn.close()
+            return jsonify({"error": "This practical is assigned to another faculty member"}), 403
     if class_id is not None:
         c.execute(
             """SELECT h.name FROM classes c
@@ -874,10 +898,11 @@ def create_lecture():
             data["teacher"] = scheduled[3] or data.get("teacher", "")
             data["start_time"] = scheduled[4] or data.get("start_time", "")
             timetable_entry_id = schedule_id
+            practical_id = int(scheduled[6]) if scheduled[6] is not None else None
         if role == "faculty" and str(data.get("teacher") or "").strip().lower() != str(g.username or "").strip().lower():
             conn.close()
             return jsonify({"error": "This scheduled period is assigned to another faculty member"}), 403
-    if role == "faculty" and not _faculty_can_use_scope(
+    if role == "faculty" and practical_id is None and not _faculty_can_use_scope(
         c, vendor_id, g.username, class_year, division, branch, subject,
     ):
         conn.close()
@@ -900,8 +925,8 @@ def create_lecture():
     c.execute(
         """INSERT INTO lectures
            (vendor_id, subject, class_year, division, branch, lecture_date, start_time,
-            teacher, class_id, academic_calendar_event_id, timetable_entry_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            teacher, class_id, academic_calendar_event_id, timetable_entry_id, practical_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             vendor_id,
             subject,
@@ -914,6 +939,7 @@ def create_lecture():
             class_id,
             calendar_event_id,
             timetable_entry_id,
+            practical_id,
             datetime.utcnow().isoformat(),
         )
     )
@@ -986,7 +1012,7 @@ def get_lecture(lecture_id):
         }
 
     c.execute(
-        """SELECT tt.practical_id
+        """SELECT COALESCE(l.practical_id, tt.practical_id)
            FROM lectures l
            LEFT JOIN academic_timetable_entries tt
              ON tt.id = l.timetable_entry_id AND tt.vendor_id = l.vendor_id
