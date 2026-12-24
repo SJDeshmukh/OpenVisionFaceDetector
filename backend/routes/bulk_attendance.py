@@ -372,6 +372,7 @@ def _academic_report_payload(conn, vendor_id, username, role, start_day, end_day
     division = filters.get("division", "").casefold()
     subject_filter = filters.get("subject", "").casefold()
     faculty_filter = filters.get("faculty", "").casefold()
+    attendance_type_filter = filters.get("attendance_type", "ALL")
     classes = [item for item in classes if (
         (not session or str(item.get("session_code") or item.get("academic_session_id") or "").casefold() == session)
         and (not branch or str(item.get("program_code") or item.get("branch") or "").casefold() == branch)
@@ -386,18 +387,33 @@ def _academic_report_payload(conn, vendor_id, username, role, start_day, end_day
                   l.lecture_date, l.start_time, l.teacher,
                   COUNT(la.id) AS validated_count,
                   SUM(CASE WHEN LOWER(COALESCE(la.status, '')) = 'present' THEN 1 ELSE 0 END) AS present_count,
-                  SUM(CASE WHEN LOWER(COALESCE(la.status, '')) = 'absent' THEN 1 ELSE 0 END) AS absent_count
+                  SUM(CASE WHEN LOWER(COALESCE(la.status, '')) = 'absent' THEN 1 ELSE 0 END) AS absent_count,
+                  COALESCE(l.practical_id, tt.practical_id) AS practical_id,
+                  CASE WHEN COALESCE(l.practical_id, tt.practical_id) IS NOT NULL
+                            OR UPPER(COALESCE(et.category, '')) IN ('PRACTICAL', 'LAB')
+                       THEN 'PRACTICAL' ELSE 'CLASS' END AS attendance_type,
+                  COALESCE(ap.name, ce.title, l.subject) AS attendance_title
            FROM lectures l
            LEFT JOIN lecture_attendance la
              ON la.lecture_id = l.id AND la.vendor_id = l.vendor_id
+           LEFT JOIN academic_timetable_entries tt
+             ON tt.id = l.timetable_entry_id AND tt.vendor_id = l.vendor_id
+           LEFT JOIN academic_practicals ap
+             ON ap.id = COALESCE(l.practical_id, tt.practical_id) AND ap.vendor_id = l.vendor_id
+           LEFT JOIN academic_calendar_events ce
+             ON ce.id = l.academic_calendar_event_id AND ce.vendor_id = l.vendor_id
+           LEFT JOIN academic_event_types et
+             ON et.id = ce.event_type_id AND et.vendor_id = l.vendor_id
            WHERE l.vendor_id = ? AND l.lecture_date >= ? AND l.lecture_date <= ?
            GROUP BY l.id, l.class_id, l.subject, l.class_year, l.division, l.branch,
-                    l.lecture_date, l.start_time, l.teacher
+                    l.lecture_date, l.start_time, l.teacher, l.practical_id,
+                    tt.practical_id, et.category, ap.name, ce.title
            ORDER BY l.lecture_date DESC, l.start_time DESC, l.id DESC""",
         (vendor_id, start_day.isoformat(), end_day.isoformat()),
     )
     columns = ["id", "class_id", "subject", "class_year", "division", "branch", "lecture_date",
-               "start_time", "teacher", "validated_count", "present_count", "absent_count"]
+               "start_time", "teacher", "validated_count", "present_count", "absent_count",
+               "practical_id", "attendance_type", "attendance_title"]
     raw_lectures = []
     for row in cursor.fetchall() or []:
         raw_lectures.append(dict(row) if hasattr(row, "keys") else dict(zip(columns, row)))
@@ -411,6 +427,9 @@ def _academic_report_payload(conn, vendor_id, username, role, start_day, end_day
             continue
         subject = str(lecture.get("subject") or "").strip()
         teacher = str(lecture.get("teacher") or "").strip()
+        attendance_type = str(lecture.get("attendance_type") or "CLASS").upper()
+        if attendance_type_filter not in {"ALL", attendance_type}:
+            continue
         if subject_filter and subject.casefold() != subject_filter:
             continue
         if faculty_filter and faculty_filter not in teacher.casefold():
@@ -424,10 +443,21 @@ def _academic_report_payload(conn, vendor_id, username, role, start_day, end_day
             ):
                 continue
         class_id = int(academic_class["id"])
-        if class_id not in roster_cache:
-            roster_cache[class_id] = _faculty_student_ids(cursor, vendor_id, [academic_class])
+        roster_key = (class_id, int(lecture.get("practical_id") or 0))
+        if roster_key not in roster_cache:
+            roster = _faculty_student_ids(cursor, vendor_id, [academic_class])
+            if roster_key[1] and roster:
+                cursor.execute(
+                    """SELECT DISTINCT person_id FROM academic_practical_group_members
+                       WHERE vendor_id = ? AND practical_id = ?""",
+                    (vendor_id, roster_key[1]),
+                )
+                configured_members = {int(row[0]) for row in (cursor.fetchall() or [])}
+                if configured_members:
+                    roster &= configured_members
+            roster_cache[roster_key] = roster
         validated = int(lecture.get("validated_count") or 0)
-        expected = max(len(roster_cache[class_id]), validated)
+        expected = max(len(roster_cache[roster_key]), validated)
         present = int(lecture.get("present_count") or 0)
         absent = int(lecture.get("absent_count") or 0)
         lecture_day = str(lecture.get("lecture_date") or "")[:10]
@@ -437,11 +467,82 @@ def _academic_report_payload(conn, vendor_id, username, role, start_day, end_day
             "year": academic_class.get("year_of_study") or academic_class.get("class_year") or "",
             "semester": academic_class.get("semester"), "division": academic_class.get("division") or "",
             "class_id": class_id, "class_label": academic_class.get("label") or "",
-            "subject": subject, "faculty": teacher or "Unassigned", "students": expected,
+            "subject": subject, "session_title": lecture.get("attendance_title") or subject,
+            "attendance_type": attendance_type,
+            "faculty": teacher or "Unassigned", "students": expected,
             "validated": validated, "present": present, "absent": absent,
             "pending": max(0, expected - validated),
             "percentage": round((present / validated) * 100, 1) if validated else 0,
         })
+
+    if attendance_type_filter in {"ALL", "EXAM"}:
+        from services.exam_session_service import list_exam_sessions
+
+        visible_class_ids = {int(item["id"]) for item in classes}
+        for exam in list_exam_sessions(conn, vendor_id, username, role):
+            exam_day = str(exam.get("exam_date") or "")[:10]
+            if not (start_day.isoformat() <= exam_day <= end_day.isoformat()):
+                continue
+            exam_classes = [
+                item for item in (exam.get("classes") or [])
+                if int(item.get("id") or 0) in visible_class_ids
+            ]
+            if not exam_classes:
+                continue
+            class_ids = {int(item["id"]) for item in exam_classes}
+            candidates = [
+                item for item in (exam.get("candidates") or [])
+                if int(item.get("class_id") or 0) in class_ids
+            ]
+            subject = str(exam.get("paper_name") or exam.get("exam_name") or "Examination").strip()
+            invigilators = exam.get("invigilators") or []
+            faculty = ", ".join(
+                str(item.get("name") or item.get("username") or "").strip()
+                for item in invigilators if str(item.get("name") or item.get("username") or "").strip()
+            ) or str(exam.get("invigilator_username") or "Unassigned").strip()
+            if subject_filter and subject.casefold() != subject_filter:
+                continue
+            if faculty_filter and faculty_filter not in faculty.casefold():
+                continue
+            validated_candidates = [item for item in candidates if item.get("marked_at")]
+            present = sum(1 for item in validated_candidates if str(item.get("status") or "").lower() == "present")
+            absent = sum(1 for item in validated_candidates if str(item.get("status") or "").lower() == "absent")
+
+            def combined_class_value(primary, fallback=""):
+                values = []
+                for item in exam_classes:
+                    value = str(item.get(primary) or item.get(fallback) or "").strip()
+                    if value and value not in values:
+                        values.append(value)
+                return " + ".join(values) if values else "Multiple"
+
+            class_labels = [str(item.get("label") or "").strip() for item in exam_classes]
+            class_labels = list(dict.fromkeys(value for value in class_labels if value))
+            validated = len(validated_candidates)
+            expected = len(candidates)
+            matched.append({
+                "id": f"exam-{int(exam['id'])}", "source_id": int(exam["id"]),
+                "date": exam_day, "start_time": exam.get("start_time") or "",
+                "session": combined_class_value("session_code"),
+                "branch": combined_class_value("program_code", "branch"),
+                "year": combined_class_value("year_of_study", "class_year"),
+                "semester": combined_class_value("semester"),
+                "division": combined_class_value("division"),
+                "class_id": int(exam_classes[0]["id"]) if len(exam_classes) == 1 else None,
+                "class_label": " + ".join(class_labels) or "Examination roster",
+                "subject": subject,
+                "session_title": str(exam.get("exam_name") or "Examination").strip(),
+                "attendance_type": "EXAM", "faculty": faculty,
+                "students": expected, "validated": validated,
+                "present": present, "absent": absent,
+                "pending": max(0, expected - validated),
+                "percentage": round((present / validated) * 100, 1) if validated else 0,
+            })
+
+    matched.sort(
+        key=lambda item: (str(item.get("date") or ""), str(item.get("start_time") or ""), str(item.get("id") or "")),
+        reverse=True,
+    )
 
     def grouped(key):
         values = {}
@@ -471,9 +572,10 @@ def _academic_report_payload(conn, vendor_id, username, role, start_day, end_day
     student_ids = set()
     for item in classes:
         class_id = int(item["id"])
-        if class_id not in roster_cache:
-            roster_cache[class_id] = _faculty_student_ids(cursor, vendor_id, [item])
-        student_ids.update(roster_cache[class_id])
+        roster_key = (class_id, 0)
+        if roster_key not in roster_cache:
+            roster_cache[roster_key] = _faculty_student_ids(cursor, vendor_id, [item])
+        student_ids.update(roster_cache[roster_key])
     expected_total = sum(item["students"] for item in matched)
     present_total = sum(item["present"] for item in matched)
     absent_total = sum(item["absent"] for item in matched)
@@ -487,7 +589,7 @@ def _academic_report_payload(conn, vendor_id, username, role, start_day, end_day
     return {
         "role": role, "start_date": start_day.isoformat(), "end_date": end_day.isoformat(),
         "summary": summary, "trend": list(trend_values.values()),
-        "breakdowns": {"branch": grouped("branch"), "faculty": grouped("faculty"), "subject": grouped("subject"), "class": grouped("class_label")},
+        "breakdowns": {"branch": grouped("branch"), "faculty": grouped("faculty"), "subject": grouped("subject"), "class": grouped("class_label"), "attendance_type": grouped("attendance_type")},
         "lectures": matched,
     }
 
@@ -1565,6 +1667,10 @@ def _academic_report_request_filters():
             raise ValueError("Select a valid class") from exc
     else:
         values["class_id"] = None
+    attendance_type = str(request.args.get("attendance_type") or "ALL").strip().upper()
+    if attendance_type not in {"ALL", "CLASS", "PRACTICAL", "EXAM"}:
+        raise ValueError("Attendance type must be classes, practicals, exams, or all")
+    values["attendance_type"] = attendance_type
     return values
 
 
@@ -1632,11 +1738,11 @@ def export_academic_attendance_report():
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["Date", "Time", "Session", "Branch", "Year", "Semester", "Division", "Class", "Subject", "Faculty", "Students", "Present", "Absent", "Validated", "Pending", "Attendance %"])
+    writer.writerow(["Type", "Date", "Time", "Session", "Branch", "Year", "Semester", "Division", "Class", "Activity", "Subject", "Faculty", "Students", "Present", "Absent", "Validated", "Pending", "Attendance %"])
     for item in payload["lectures"]:
         writer.writerow([csv_safe(value) for value in [
-            item["date"], item["start_time"], item["session"], item["branch"], item["year"],
-            item["semester"] or "", item["division"], item["class_label"], item["subject"], item["faculty"],
+            item["attendance_type"], item["date"], item["start_time"], item["session"], item["branch"], item["year"],
+            item["semester"] or "", item["division"], item["class_label"], item["session_title"], item["subject"], item["faculty"],
             item["students"], item["present"], item["absent"], item["validated"], item["pending"], item["percentage"],
         ]])
     response = make_response(output.getvalue())
@@ -1669,6 +1775,15 @@ def academic_attendance_records():
     attendance_type = str(request.args.get("attendance_type") or "CLASS").strip().upper()
     if attendance_type not in {"CLASS", "PRACTICAL"}:
         return jsonify({"error": "Attendance type must be class or practical"}), 400
+    practical_id = None
+    practical_id_value = str(request.args.get("practical_id") or "").strip()
+    if practical_id_value:
+        try:
+            practical_id = int(practical_id_value)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Select a valid configured practical"}), 400
+        if practical_id <= 0 or attendance_type != "PRACTICAL":
+            return jsonify({"error": "Select a valid configured practical"}), 400
 
     conn = _row(get_db_connection())
     try:
@@ -1690,8 +1805,8 @@ def academic_attendance_records():
         lecture_sql = """SELECT l.id, l.subject, l.lecture_date, l.start_time, l.teacher,
                                 COUNT(la.id) AS marked_count,
                                 SUM(CASE WHEN LOWER(la.status) = 'present' THEN 1 ELSE 0 END) AS present_count,
-                                COALESCE(tt.practical_id, 0) AS practical_id,
-                                CASE WHEN tt.practical_id IS NOT NULL
+                                COALESCE(l.practical_id, tt.practical_id, 0) AS practical_id,
+                                CASE WHEN COALESCE(l.practical_id, tt.practical_id) IS NOT NULL
                                           OR UPPER(COALESCE(et.category, '')) IN ('PRACTICAL', 'LAB')
                                      THEN 'PRACTICAL' ELSE 'CLASS' END AS attendance_type,
                                 COALESCE(ap.name, ce.title, l.subject) AS attendance_title
@@ -1700,7 +1815,7 @@ def academic_attendance_records():
                          LEFT JOIN academic_timetable_entries tt
                            ON tt.id = l.timetable_entry_id AND tt.vendor_id = l.vendor_id
                          LEFT JOIN academic_practicals ap
-                           ON ap.id = tt.practical_id AND ap.vendor_id = l.vendor_id
+                           ON ap.id = COALESCE(l.practical_id, tt.practical_id) AND ap.vendor_id = l.vendor_id
                          LEFT JOIN academic_calendar_events ce
                            ON ce.id = l.academic_calendar_event_id AND ce.vendor_id = l.vendor_id
                          LEFT JOIN academic_event_types et
@@ -1715,11 +1830,14 @@ def academic_attendance_records():
             lecture_sql += " AND LOWER(TRIM(l.subject)) = LOWER(TRIM(?))"
             params.append(subject)
         if attendance_type == "PRACTICAL":
-            lecture_sql += " AND (tt.practical_id IS NOT NULL OR UPPER(COALESCE(et.category, '')) IN ('PRACTICAL', 'LAB'))"
+            lecture_sql += " AND (COALESCE(l.practical_id, tt.practical_id) IS NOT NULL OR UPPER(COALESCE(et.category, '')) IN ('PRACTICAL', 'LAB'))"
+            if practical_id is not None:
+                lecture_sql += " AND COALESCE(l.practical_id, tt.practical_id) = ?"
+                params.append(practical_id)
         else:
-            lecture_sql += " AND tt.practical_id IS NULL AND UPPER(COALESCE(et.category, '')) NOT IN ('PRACTICAL', 'LAB')"
+            lecture_sql += " AND COALESCE(l.practical_id, tt.practical_id) IS NULL AND UPPER(COALESCE(et.category, '')) NOT IN ('PRACTICAL', 'LAB')"
         lecture_sql += """ GROUP BY l.id, l.subject, l.lecture_date, l.start_time, l.teacher,
-                            tt.practical_id, et.category, ap.name, ce.title
+                            l.practical_id, tt.practical_id, et.category, ap.name, ce.title
                             ORDER BY l.start_time DESC, l.id DESC"""
         c.execute(lecture_sql, tuple(params))
         lectures = [dict(row) for row in (c.fetchall() or [])]

@@ -73,11 +73,11 @@ def _lecture_settings_payload(settings):
     try:
         statuses = json.loads(raw_statuses) if isinstance(raw_statuses, str) else raw_statuses
     except (TypeError, ValueError):
-        statuses = ["absent"]
+        statuses = ["present", "absent"]
     statuses = [status for status in (statuses or []) if status in ("present", "absent")]
     return {
         "enabled": bool((settings or {}).get("lecture_parent_alerts")),
-        "statuses": statuses or ["absent"],
+        "statuses": statuses or ["present", "absent"],
         "template": (settings or {}).get("lecture_parent_template") or DEFAULT_LECTURE_PARENT_TEMPLATE,
         "gateway_status": (settings or {}).get("status") or "disconnected",
         "gateway_phone": (settings or {}).get("phone_number"),

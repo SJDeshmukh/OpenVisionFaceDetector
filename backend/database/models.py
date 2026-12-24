@@ -705,7 +705,7 @@ class VendorWhatsAppSetting(Base):
     auto_advance_alerts = Column(Integer, default=1)
     auto_late_alerts = Column(Integer, default=0)
     lecture_parent_alerts = Column(Integer, default=0)
-    lecture_parent_statuses = Column(Text, default='["absent"]')
+    lecture_parent_statuses = Column(Text, default='["present", "absent"]')
     lecture_parent_template = Column(Text)
     last_connected_at = Column(DateTime)
     created_at = Column(DateTime, default=datetime.utcnow)

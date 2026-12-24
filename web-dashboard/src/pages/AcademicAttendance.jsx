@@ -10,15 +10,6 @@ const today = () => {
   return new Date(current.getTime() - offset).toISOString().slice(0, 10);
 };
 const unique = values => [...new Set(values.filter(value => value !== '' && value != null).map(String))];
-const examHasEnded = (item, now = new Date()) => {
-  const examDate = String(item.exam_date || '').slice(0, 10);
-  const currentDate = today();
-  if (examDate < currentDate) return true;
-  if (examDate > currentDate) return false;
-  const match = String(item.end_time || '').match(/^(\d{1,2}):(\d{2})/);
-  if (!match) return false;
-  return (now.getHours() * 60) + now.getMinutes() > (Number(match[1]) * 60) + Number(match[2]);
-};
 const classValue = (item, key) => ({
   session: item.session_code || item.academic_session_id || '',
   branch: item.program_code || item.branch || '',
@@ -36,6 +27,7 @@ const AcademicAttendance = () => {
   const [filters, setFilters] = useState({ session: '', branch: '', year: '', semester: '', division: '' });
   const [classId, setClassId] = useState('');
   const [subject, setSubject] = useState('');
+  const [practicalId, setPracticalId] = useState('');
   const [date, setDate] = useState(today());
   const [lectureId, setLectureId] = useState('');
   const [data, setData] = useState(null);
@@ -46,12 +38,6 @@ const AcademicAttendance = () => {
   const [evidence, setEvidence] = useState([]);
   const [showEvidence, setShowEvidence] = useState(false);
   const [loadingEvidence, setLoadingEvidence] = useState(false);
-  const [clockTick, setClockTick] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setClockTick(Date.now()), 30000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     axios.get(`${API_URL}/bulk-attendance/academic/scopes`).then(response => {
@@ -121,16 +107,15 @@ const AcademicAttendance = () => {
     Object.entries(filters).every(([key, value]) => !value || String(classValue(item, key)) === value)
   ), [classes, filters]);
   const selectedClass = classes.find(item => String(item.id) === String(classId));
-  const subjects = unique(attendanceMode === 'practical'
-    ? (selectedClass?.practicals || []).map(item => item.subject_name)
-    : (selectedClass?.attendance_subjects || (selectedClass?.mapped_subjects || []).map(item => item.subject))).sort();
+  const practicals = selectedClass?.practicals || [];
+  const subjects = unique(selectedClass?.attendance_subjects
+    || (selectedClass?.mapped_subjects || []).map(item => item.subject)).sort();
   const examsForDate = useMemo(() => {
-    // Re-evaluate the expiry boundary whenever the live clock advances.
-    void clockTick;
     return examSessions.filter(item => (
-      String(item.exam_date || '').slice(0, 10) === date && !examHasEnded(item)
+      String(item.exam_date || '').slice(0, 10) === date
+      && String(item.status || '').toUpperCase() !== 'CANCELLED'
     ));
-  }, [clockTick, examSessions, date]);
+  }, [examSessions, date]);
   const selectedExam = examSessions.find(item => String(item.id) === String(selectedExamId));
 
   useEffect(() => {
@@ -140,6 +125,9 @@ const AcademicAttendance = () => {
   useEffect(() => {
     if (subject && !subjects.includes(subject)) setSubject('');
   }, [classId, subject, subjects]);
+  useEffect(() => {
+    if (practicalId && !practicals.some(item => String(item.id) === String(practicalId))) setPracticalId('');
+  }, [classId, practicalId, practicals]);
 
   const changeFilter = (key, value) => {
     const order = ['session', 'branch', 'year', 'semester', 'division'];
@@ -156,7 +144,14 @@ const AcademicAttendance = () => {
     setLoading(true); setError('');
     try {
       const response = await axios.get(`${API_URL}/bulk-attendance/academic/records`, {
-        params: { class_id: classId, date, attendance_type: attendanceMode === 'practical' ? 'PRACTICAL' : 'CLASS', ...(subject ? { subject } : {}), ...(requestedLecture ? { lecture_id: requestedLecture } : {}) },
+        params: {
+          class_id: classId,
+          date,
+          attendance_type: attendanceMode === 'practical' ? 'PRACTICAL' : 'CLASS',
+          ...(attendanceMode === 'class' && subject ? { subject } : {}),
+          ...(attendanceMode === 'practical' && practicalId ? { practical_id: practicalId } : {}),
+          ...(requestedLecture ? { lecture_id: requestedLecture } : {}),
+        },
       });
       setData(response.data);
       setLectureId(String(response.data?.selected_lecture?.id || ''));
@@ -181,7 +176,7 @@ const AcademicAttendance = () => {
       setError(requestError.response?.data?.error || 'Could not load classroom photos.');
     } finally { setLoadingEvidence(false); }
   };
-  useEffect(() => { loadAttendance(''); }, [attendanceMode, classId, subject, date]);
+  useEffect(() => { loadAttendance(''); }, [attendanceMode, classId, subject, practicalId, date]);
 
   useEffect(() => {
     if (attendanceMode !== 'exam') return;
@@ -214,14 +209,14 @@ const AcademicAttendance = () => {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2 font-semibold text-slate-800"><BookOpen size={18} className="text-violet-600" />Attendance section</div>
         <div className="grid grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-1">
-          {[['class', 'Classes', BookOpen], ['practical', 'Practicals', FlaskConical], ['exam', 'Exams', ClipboardCheck]].map(([mode, label, Icon]) => <button key={mode} type="button" onClick={() => { setAttendanceMode(mode); setSubject(''); setLectureId(''); setData(null); setSearch(''); setError(''); }} className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-semibold sm:text-sm ${attendanceMode === mode ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}><Icon size={15} />{label}</button>)}
+          {[['class', 'Classes', BookOpen], ['practical', 'Practicals', FlaskConical], ['exam', 'Exams', ClipboardCheck]].map(([mode, label, Icon]) => <button key={mode} type="button" onClick={() => { setAttendanceMode(mode); setSubject(''); setPracticalId(''); setLectureId(''); setData(null); setSearch(''); setError(''); }} className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-semibold sm:text-sm ${attendanceMode === mode ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}><Icon size={15} />{label}</button>)}
         </div>
       </div>
       {attendanceMode === 'exam' ? <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <input type="date" value={date} onChange={event => { setDate(event.target.value); setSelectedExamId(''); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5" />
         <SearchableSelect value={selectedExamId} onChange={event => setSelectedExamId(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5">
           <option value="">Select assigned examination room</option>
-          {examsForDate.map(item => <option key={item.id} value={item.id}>{item.start_time || 'Time not set'} · {item.exam_name} · {item.paper_name} · {item.room}</option>)}
+          {examsForDate.map(item => <option key={item.id} value={item.id}>{item.start_time || 'Time not set'} · {item.exam_name} · {item.paper_name} · {item.room} · {item.status}</option>)}
         </SearchableSelect>
         {!examsForDate.length && <p className="text-sm text-slate-500 sm:col-span-2">No examination room is available to this login on the selected date.</p>}
       </div> : !classes.length ? <p className="text-sm text-slate-500">No academic class is assigned to this login yet.</p> : <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3">
@@ -234,7 +229,8 @@ const AcademicAttendance = () => {
         <input type="date" value={date} onChange={event => { setDate(event.target.value); setLectureId(''); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5" />
       </div>}
       {attendanceMode !== 'exam' && classId && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <SearchableSelect value={subject} onChange={event => { setSubject(event.target.value); setLectureId(''); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All configured {attendanceMode === 'practical' ? 'practical subjects' : 'subjects'}</option>{subjects.map(value => <option key={value}>{value}</option>)}</SearchableSelect>
+        {attendanceMode === 'practical' ? <SearchableSelect value={practicalId} onChange={event => { setPracticalId(event.target.value); setLectureId(''); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All configured practicals</option>{practicals.map(item => <option key={item.id} value={item.id}>{item.name} · {item.subject_name}{item.session_type ? ` · ${item.session_type}` : ''}{item.room ? ` · ${item.room}` : ''}</option>)}</SearchableSelect>
+          : <SearchableSelect value={subject} onChange={event => { setSubject(event.target.value); setLectureId(''); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All configured subjects</option>{subjects.map(value => <option key={value}>{value}</option>)}</SearchableSelect>}
         {data?.lectures?.length > 1 && <SearchableSelect value={lectureId} onChange={event => { setLectureId(event.target.value); loadAttendance(event.target.value); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">Select {attendanceMode === 'practical' ? 'practical session' : 'lecture'}</option>{data.lectures.map(item => <option key={item.id} value={item.id}>{item.start_time || 'Time not set'} · {item.attendance_title || item.subject}</option>)}</SearchableSelect>}
       </div>}
     </section>

@@ -725,7 +725,17 @@ def notify_lecture_parent_attendance_async(vendor_id, lecture_id, attendance_ent
 
     def worker():
         try:
-            dispatch_lecture_parent_notifications(vendor_id, lecture_id, entries_snapshot)
+            result = dispatch_lecture_parent_notifications(vendor_id, lecture_id, entries_snapshot)
+            logger.info(
+                "Lecture parent WhatsApp result vendor_id=%s lecture_id=%s status=%s sent=%s failed=%s skipped=%s reason=%s",
+                vendor_id,
+                lecture_id,
+                (result or {}).get("status"),
+                (result or {}).get("sent", 0),
+                (result or {}).get("failed", 0),
+                (result or {}).get("skipped", 0),
+                (result or {}).get("reason", ""),
+            )
         except Exception:
             logger.exception("Lecture parent WhatsApp notification failed for lecture %s", lecture_id)
 
@@ -883,7 +893,17 @@ def notify_exam_parent_attendance_async(vendor_id, exam_session_id, attendance_e
 
     def worker():
         try:
-            dispatch_exam_parent_notifications(vendor_id, exam_session_id, entries_snapshot)
+            result = dispatch_exam_parent_notifications(vendor_id, exam_session_id, entries_snapshot)
+            logger.info(
+                "Exam parent WhatsApp result vendor_id=%s exam_session_id=%s status=%s sent=%s failed=%s skipped=%s reason=%s",
+                vendor_id,
+                exam_session_id,
+                (result or {}).get("status"),
+                (result or {}).get("sent", 0),
+                (result or {}).get("failed", 0),
+                (result or {}).get("skipped", 0),
+                (result or {}).get("reason", ""),
+            )
         except Exception:
             logger.exception(
                 "Exam parent WhatsApp notification failed for examination room %s",

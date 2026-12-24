@@ -38,7 +38,7 @@ const LectureParentNotifications = () => {
   const { user } = useAuth();
   const [settings, setSettings] = useState({
     enabled: false,
-    statuses: ['absent'],
+    statuses: ['present', 'absent'],
     template: '',
     gateway_status: 'disconnected',
     gateway_phone: '',
@@ -134,7 +134,7 @@ const LectureParentNotifications = () => {
           <div className="space-y-5">
             <div>
               <h3 className="text-sm font-semibold text-slate-800">Send a message when a student is</h3>
-              <p className="mt-1 text-xs text-slate-500">Absent-only is recommended. Enable Present if parents should receive confirmation for every student.</p>
+              <p className="mt-1 text-xs text-slate-500">Present and Absent are enabled by default. You can turn either status off for this institution.</p>
               <div className="mt-3 grid grid-cols-2 gap-3">
                 {['absent', 'present'].map((status) => (
                   <label key={status} className="flex items-center gap-3 rounded-xl border border-slate-200 p-3 text-sm font-medium capitalize text-slate-700">
