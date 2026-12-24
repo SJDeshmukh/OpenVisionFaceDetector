@@ -2112,6 +2112,7 @@ def list_academic_access(conn, vendor_id, username, role):
 
     class_ids = [int(item["id"]) for item in classes]
     assignments = []
+    practicals = []
     if class_ids:
         marks = ",".join("?" for _ in class_ids)
         cursor.execute(
@@ -2123,6 +2124,19 @@ def list_academic_access(conn, vendor_id, username, role):
         )
         assignment_cols = ["id", "faculty_username", "class_id", "subject_name", "assigned_by", "class_label", "class_year", "division", "branch"]
         assignments = [_dict(row, assignment_cols) for row in (cursor.fetchall() or [])]
+        cursor.execute(
+            f"""SELECT p.id, p.class_id, p.name, p.subject_name, p.session_type,
+                       p.faculty_username, p.room, p.status
+                FROM academic_practicals p
+                WHERE p.vendor_id = ? AND p.class_id IN ({marks}) AND p.status = 'ACTIVE'
+                ORDER BY p.name, p.id""",
+            (vendor_id, *class_ids),
+        )
+        practical_cols = [
+            "id", "class_id", "name", "subject_name", "session_type",
+            "faculty_username", "room", "status",
+        ]
+        practicals = [_dict(row, practical_cols) for row in (cursor.fetchall() or [])]
     class_ids = [int(item["id"]) for item in classes]
     timetable = []
     timetable_settings = []
@@ -2344,6 +2358,7 @@ def list_academic_access(conn, vendor_id, username, role):
         "faculty": expose_login_emails(faculty),
         "assignments": expose_login_emails(assignments),
         "scope_assignments": expose_login_emails(scope_assignments),
+        "practicals": expose_login_emails(practicals),
         "timetable": expose_login_emails(timetable), "timetable_settings": timetable_settings,
         "event_types": event_types, "calendar_events": expose_login_emails(calendar_events),
         "subjects": subjects, "institution_holidays": institution_holidays,
@@ -2738,12 +2753,40 @@ def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
     start_time = _normalize_timetable_time(payload.get("start_time"), "Start time")
     end_time = _normalize_timetable_time(payload.get("end_time"), "End time")
     room = str(payload.get("room") or "").strip()[:80] or None
+    practical_id = payload.get("practical_id")
+    cursor = conn.cursor()
+    if practical_id not in (None, ""):
+        try:
+            practical_id = int(practical_id)
+        except (TypeError, ValueError) as exc:
+            raise AcademicLifecycleError("Select a valid practical") from exc
+        cursor.execute(
+            """SELECT faculty_username, subject_name, room
+               FROM academic_practicals
+               WHERE id = ? AND vendor_id = ? AND class_id = ? AND status = 'ACTIVE'""",
+            (practical_id, vendor_id, class_id),
+        )
+        practical = cursor.fetchone()
+        if not practical:
+            raise AcademicLifecycleError(
+                "Select an active practical configured for this class",
+                "PRACTICAL_NOT_AVAILABLE",
+                409,
+            )
+        faculty = str(practical[0] or "").strip().lower()
+        subject = " ".join(str(practical[1] or "").strip().split())[:150]
+        room = room or (str(practical[2] or "").strip()[:80] or None)
+        if not faculty:
+            raise AcademicLifecycleError(
+                "Assign a faculty member to this practical before scheduling it",
+                "PRACTICAL_FACULTY_REQUIRED",
+                409,
+            )
     if not faculty or not subject:
         raise AcademicLifecycleError("Faculty and subject are required")
     faculty = find_tenant_account_key(conn, vendor_id, faculty) or faculty
     if start_time >= end_time:
         raise AcademicLifecycleError("End time must be later than start time", "INVALID_TIMETABLE_TIME", 400)
-    cursor = conn.cursor()
     timetable_settings = _timetable_settings_for_class(cursor, vendor_id, class_id)
     if weekday not in timetable_settings["teaching_weekdays"]:
         raise AcademicLifecycleError(
@@ -2757,14 +2800,15 @@ def save_timetable_entry(conn, vendor_id, actor, actor_role, payload):
             "TIMETABLE_OUTSIDE_ACADEMIC_DAY",
             409,
         )
-    cursor.execute(
-        """SELECT 1 FROM faculty_academic_assignments
-           WHERE vendor_id = ? AND class_id = ? AND LOWER(faculty_username) = LOWER(?)
-             AND LOWER(subject_name) = LOWER(?)""",
-        (vendor_id, class_id, faculty, subject),
-    )
-    if not cursor.fetchone():
-        raise AcademicLifecycleError("Assign this faculty member to the class and subject first", "FACULTY_ASSIGNMENT_REQUIRED", 409)
+    if practical_id in (None, ""):
+        cursor.execute(
+            """SELECT 1 FROM faculty_academic_assignments
+               WHERE vendor_id = ? AND class_id = ? AND LOWER(faculty_username) = LOWER(?)
+                 AND LOWER(subject_name) = LOWER(?)""",
+            (vendor_id, class_id, faculty, subject),
+        )
+        if not cursor.fetchone():
+            raise AcademicLifecycleError("Assign this faculty member to the class and subject first", "FACULTY_ASSIGNMENT_REQUIRED", 409)
     raw_entry_id = payload.get("id")
     entry_id = None
     if raw_entry_id not in (None, ""):

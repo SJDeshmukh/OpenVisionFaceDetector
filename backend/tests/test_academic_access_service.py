@@ -394,6 +394,55 @@ def test_branch_admin_scope_controls_faculty_and_timetable(access_db):
     assert forbidden.value.status == 403
 
 
+def test_active_configured_practical_is_available_and_can_be_scheduled(access_db):
+    session, program, _, allowed, _ = _structure(access_db)
+    replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{
+        "academic_session_id": session, "program_id": program,
+    }], "institution@example.edu")
+    access_db.execute(
+        """INSERT INTO academic_practicals
+           (vendor_id, class_id, name, subject_name, session_type,
+            faculty_username, room, status, created_by)
+           VALUES (8, ?, 'Data Structures Lab', 'Data Structures', 'Practical/Lab',
+                   'faculty@example.edu', 'Lab 4', 'ACTIVE', 'year1@example.edu')""",
+        (allowed,),
+    )
+    practical_id = access_db.execute("SELECT last_insert_rowid()").fetchone()[0]
+    access_db.execute(
+        """INSERT INTO academic_practicals
+           (vendor_id, class_id, name, subject_name, session_type,
+            faculty_username, room, status, created_by)
+           VALUES (8, ?, 'Draft Lab', 'Data Structures', 'Practical/Lab',
+                   'faculty@example.edu', 'Lab 5', 'DRAFT', 'year1@example.edu')""",
+        (allowed,),
+    )
+    access_db.commit()
+
+    listed = list_academic_access(access_db, 8, "branch@example.edu", "branch_admin")
+    assert [item["name"] for item in listed["practicals"]] == ["Data Structures Lab"]
+
+    entry_id = save_timetable_entry(access_db, 8, "year1@example.edu", "year_admin", {
+        "class_id": allowed,
+        "practical_id": practical_id,
+        # The server must use the trusted practical configuration, not these values.
+        "faculty_username": "spoofed@example.edu",
+        "subject_name": "Spoofed subject",
+        "weekday": 2,
+        "period_number": 3,
+        "start_time": "11:00",
+        "end_time": "12:00",
+    })
+    stored = access_db.execute(
+        "SELECT faculty_username, subject_name, room FROM academic_timetable_entries WHERE id = ?",
+        (entry_id,),
+    ).fetchone()
+    assert dict(stored) == {
+        "faculty_username": "faculty@example.edu",
+        "subject_name": "Data Structures",
+        "room": "Lab 4",
+    }
+
+
 def test_timetable_rejects_invalid_times_and_resource_overlaps(access_db):
     session, program, _, first_class, second_class = _structure(access_db)
     replace_branch_admin_scopes(access_db, 8, "branch@example.edu", [{

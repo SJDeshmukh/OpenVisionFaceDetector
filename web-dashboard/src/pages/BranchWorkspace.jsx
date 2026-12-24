@@ -45,7 +45,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     if (!user?.vendor_id || !user?.username) return '';
     return `tapinx:academic-filters:v1:${encodeURIComponent(String(user.vendor_id))}:${encodeURIComponent(String(user.username).toLowerCase())}`;
   }, [user?.vendor_id, user?.username]);
-  const [data, setData] = useState({ scopes: [], branch_scopes: [], classes: [], faculty: [], assignments: [], scope_assignments: [], timetable: [], timetable_settings: [], event_types: [], calendar_events: [], subjects: [] });
+  const [data, setData] = useState({ scopes: [], branch_scopes: [], classes: [], faculty: [], assignments: [], scope_assignments: [], practicals: [], timetable: [], timetable_settings: [], event_types: [], calendar_events: [], subjects: [] });
   const [dataLoaded, setDataLoaded] = useState(false);
   const [filtersHydrated, setFiltersHydrated] = useState(false);
   const [facultyLogin, setFacultyLogin] = useState({ username: '' });
@@ -58,7 +58,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const [assignmentListFilters, setAssignmentListFilters] = useState(emptyAssignmentListFilters);
   const [assignment, setAssignment] = useState({ faculty_username: '', branch_key: '', year_of_study: '', semester: '', subject_name: '' });
   const [subject, setSubject] = useState({ branch_key: '', year_of_study: '', semester: '', name: '' });
-  const [entry, setEntry] = useState({ id: '', class_id: '', faculty_username: '', subject_name: '', weekday: '1', period_number: '1', start_time: '', end_time: '', room: '' });
+  const [entry, setEntry] = useState({ id: '', class_id: '', faculty_username: '', subject_name: '', practical_id: '', source_key: '', weekday: '1', period_number: '1', start_time: '', end_time: '', room: '' });
   const [academicDay, setAcademicDay] = useState({ day_start_time: '07:00', day_end_time: '19:00', teaching_weekdays: [1, 2, 3, 4, 5, 6, 7] });
   const [eventType, setEventType] = useState({ program_id: '', name: '', category: 'EXAM', attendance_mode: 'REQUIRED', color: '#7c3aed' });
   const [calendarEvent, setCalendarEvent] = useState({ class_id: '', event_type_id: '', event_date: '', period_number: '', start_time: '', end_time: '', faculty_username: '', subject_name: '', title: '', room: '', notes: '' });
@@ -70,7 +70,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
     setData({
       scopes: response.scopes || [],
       branch_scopes: response.branch_scopes || [], classes: response.classes || [],
-      faculty: response.faculty || [], assignments: response.assignments || [], scope_assignments: response.scope_assignments || [], timetable: response.timetable || [],
+      faculty: response.faculty || [], assignments: response.assignments || [], scope_assignments: response.scope_assignments || [], practicals: response.practicals || [], timetable: response.timetable || [],
       timetable_settings: response.timetable_settings || [], event_types: response.event_types || [], calendar_events: response.calendar_events || [], subjects: response.subjects || [],
     });
     setDataLoaded(true);
@@ -159,6 +159,10 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   const selectedAssignments = useMemo(
     () => data.scope_assignments.filter(item => selectedTimetableClass && String(item.academic_session_id) === String(selectedTimetableClass.academic_session_id) && String(item.program_id) === String(selectedTimetableClass.program_id) && String(item.year_of_study) === String(selectedTimetableClass.year_of_study) && (item.semester == null || String(item.semester) === String(selectedTimetableClass.semester))),
     [data.scope_assignments, selectedTimetableClass],
+  );
+  const selectedPracticals = useMemo(
+    () => data.practicals.filter(item => String(item.class_id) === String(entry.class_id)),
+    [data.practicals, entry.class_id],
   );
   const selectedClassTimetable = useMemo(
     () => data.timetable
@@ -355,8 +359,13 @@ export default function BranchWorkspace({ section = 'faculty' }) {
 
     setEntry(current => {
       const selectedClass = data.classes.find(item => String(item.id) === String(current.class_id));
-      if (current.class_id && !selectedClass) return { ...current, class_id: '', faculty_username: '', subject_name: '' };
-      const pairValid = !current.faculty_username || data.scope_assignments.some(item => (
+      if (current.class_id && !selectedClass) return { ...current, class_id: '', faculty_username: '', subject_name: '', practical_id: '', source_key: '' };
+      const practicalValid = current.practical_id && data.practicals.some(item => (
+        String(item.id) === String(current.practical_id)
+        && String(item.class_id) === String(current.class_id)
+        && item.status === 'ACTIVE'
+      ));
+      const pairValid = practicalValid || !current.faculty_username || data.scope_assignments.some(item => (
         selectedClass
         && item.faculty_username === current.faculty_username
         && item.subject_name === current.subject_name
@@ -365,7 +374,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
         && String(item.year_of_study) === String(selectedClass.year_of_study)
         && (item.semester == null || String(item.semester) === String(selectedClass.semester))
       ));
-      return pairValid ? current : { ...current, faculty_username: '', subject_name: '' };
+      return pairValid ? current : { ...current, faculty_username: '', subject_name: '', practical_id: '', source_key: '' };
     });
 
     setEventType(current => (
@@ -538,9 +547,10 @@ export default function BranchWorkspace({ section = 'faculty' }) {
       if (!entry.start_time || !entry.end_time) throw new Error('Choose both a start time and an end time.');
       if ((toMinutes(entry.end_time) ?? 0) <= (toMinutes(entry.start_time) ?? 0)) throw new Error('End time must be later than start time.');
       await axios.post(`${API_URL}/academic/timetable`, {
-        ...entry, class_id: Number(entry.class_id), weekday: Number(entry.weekday), period_number: Number(entry.period_number),
+        ...entry, class_id: Number(entry.class_id), practical_id: entry.practical_id ? Number(entry.practical_id) : null,
+        weekday: Number(entry.weekday), period_number: Number(entry.period_number),
       });
-      setEntry(current => ({ ...current, id: '', start_time: '', end_time: '', room: '' }));
+      setEntry(current => ({ ...current, id: '', practical_id: '', source_key: '', start_time: '', end_time: '', room: '' }));
       setMessage(entry.id ? 'Academic timetable lecture updated.' : 'Academic timetable lecture added.');
       await load();
     } catch (error) { setMessage(error.response?.data?.error || error.message || 'Unable to save timetable lecture.'); }
@@ -579,16 +589,27 @@ export default function BranchWorkspace({ section = 'faculty' }) {
   };
 
   const editTimetableEntry = (item) => {
+    const practical = data.practicals.find(candidate => (
+      String(candidate.class_id) === String(item.class_id)
+      && String(candidate.faculty_username || '').toLowerCase() === String(item.faculty_username || '').toLowerCase()
+      && String(candidate.subject_name || '').toLowerCase() === String(item.subject_name || '').toLowerCase()
+    ));
+    const assignment = selectedAssignments.find(candidate => (
+      String(candidate.faculty_username || '').toLowerCase() === String(item.faculty_username || '').toLowerCase()
+      && String(candidate.subject_name || '').toLowerCase() === String(item.subject_name || '').toLowerCase()
+    ));
     setEntry({
       id: String(item.id), class_id: String(item.class_id), faculty_username: item.faculty_username || '',
-      subject_name: item.subject_name || '', weekday: String(item.weekday), period_number: String(item.period_number),
+      subject_name: item.subject_name || '', practical_id: practical ? String(practical.id) : '',
+      source_key: practical ? `practical:${practical.id}` : assignment ? `assignment:${assignment.id}` : '',
+      weekday: String(item.weekday), period_number: String(item.period_number),
       start_time: String(item.start_time || '').slice(0, 5), end_time: String(item.end_time || '').slice(0, 5), room: item.room || '',
     });
     setMessage(`Editing ${item.subject_name} on ${weekdays[Number(item.weekday) - 1]}.`);
   };
 
   const cancelTimetableEdit = () => {
-    setEntry(current => ({ ...current, id: '', start_time: '', end_time: '', room: '' }));
+    setEntry(current => ({ ...current, id: '', practical_id: '', source_key: '', start_time: '', end_time: '', room: '' }));
     setMessage('Edit cancelled. Select a free slot to add another lecture.');
   };
 
@@ -743,7 +764,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
 
         <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(280px,1fr)_2fr]">
           <label className={fieldLabel}>Class, year and division
-            <SearchableSelect required className={input} value={entry.class_id} onChange={e => setEntry(v => ({ ...v, id: '', class_id: e.target.value, faculty_username: '', subject_name: '', start_time: '', end_time: '', room: '' }))}>
+            <SearchableSelect required className={input} value={entry.class_id} onChange={e => setEntry(v => ({ ...v, id: '', class_id: e.target.value, faculty_username: '', subject_name: '', practical_id: '', source_key: '', start_time: '', end_time: '', room: '' }))}>
               <option value="">Select the class to plan</option>
               {data.classes.map(item => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}
             </SearchableSelect>
@@ -829,10 +850,24 @@ export default function BranchWorkspace({ section = 'faculty' }) {
           {entry.id && <button type="button" onClick={cancelTimetableEdit} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"><X size={14}/>Cancel edit</button>}
         </div>
         <form onSubmit={saveTimetable} className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <label className={`${fieldLabel} md:col-span-2`}>Assigned faculty and subject
-            <SearchableSelect required disabled={!entry.class_id} className={input} value={`${entry.faculty_username}|${entry.subject_name}`} onChange={e => { const [faculty_username, subject_name] = e.target.value.split('|'); setEntry(v => ({ ...v, faculty_username, subject_name })); }}>
-              <option value="|">{entry.class_id ? 'Select an approved assignment' : 'Choose a class first'}</option>
-              {selectedAssignments.map(item => <option key={item.id} value={`${item.faculty_username}|${item.subject_name}`}>{item.subject_name} — {item.faculty_username}</option>)}
+          <label className={`${fieldLabel} md:col-span-2`}>Lecture or configured practical
+            <SearchableSelect required disabled={!entry.class_id} className={input} value={entry.source_key} onChange={e => {
+              const sourceKey = e.target.value;
+              if (sourceKey.startsWith('practical:')) {
+                const practical = selectedPracticals.find(item => `practical:${item.id}` === sourceKey);
+                setEntry(v => ({ ...v, source_key: sourceKey, practical_id: practical?.id || '', faculty_username: practical?.faculty_username || '', subject_name: practical?.subject_name || '', room: practical?.room || v.room }));
+                return;
+              }
+              const selected = selectedAssignments.find(item => `assignment:${item.id}` === sourceKey);
+              setEntry(v => ({ ...v, source_key: sourceKey, practical_id: '', faculty_username: selected?.faculty_username || '', subject_name: selected?.subject_name || '' }));
+            }}>
+              <option value="">{entry.class_id ? 'Select a lecture or practical' : 'Choose a class first'}</option>
+              {selectedAssignments.length > 0 && <optgroup label="Subject lectures">
+                {selectedAssignments.map(item => <option key={`assignment:${item.id}`} value={`assignment:${item.id}`}>{item.subject_name} — {item.faculty_username}</option>)}
+              </optgroup>}
+              {selectedPracticals.length > 0 && <optgroup label="Configured practicals">
+                {selectedPracticals.map(item => <option key={`practical:${item.id}`} value={`practical:${item.id}`} disabled={!item.faculty_username}>{item.name} · {item.session_type} — {item.subject_name}{item.faculty_username ? ` — ${item.faculty_username}` : ' — assign faculty first'}</option>)}
+              </optgroup>}
             </SearchableSelect>
           </label>
           <label className={fieldLabel}>Period number<input required type="number" min="1" max="20" className={input} placeholder="Example: 1" value={entry.period_number} onChange={e => setEntry(v => ({ ...v, period_number: e.target.value }))}/></label>
@@ -845,7 +880,7 @@ export default function BranchWorkspace({ section = 'faculty' }) {
             </button>
           </div>
         </form>
-        {entry.class_id && selectedAssignments.length === 0 && <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">No faculty-subject assignment is available for this class. Configure it in Faculty Assignments first.</p>}
+        {entry.class_id && selectedAssignments.length === 0 && selectedPracticals.length === 0 && <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">No faculty-subject assignment or active practical is available for this class. Configure an assignment, or mark a practical Active and assign its faculty first.</p>}
       </section>}
 
       <section className={card}>
