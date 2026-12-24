@@ -64,7 +64,8 @@ def _pg_academic_access_schema_complete(cursor):
         return False
     cursor.execute(
         "SELECT table_name, column_name FROM information_schema.columns "
-        "WHERE table_schema = current_schema() AND table_name IN ('lectures', 'academic_subjects')"
+        "WHERE table_schema = current_schema() AND table_name IN "
+        "('lectures', 'academic_subjects', 'academic_timetable_entries')"
     )
     columns = {}
     for row in cursor.fetchall() or []:
@@ -72,6 +73,8 @@ def _pg_academic_access_schema_complete(cursor):
     if not {"academic_calendar_event_id", "timetable_entry_id"}.issubset(columns.get("lectures", set())):
         return False
     if "semester" not in columns.get("academic_subjects", set()):
+        return False
+    if "practical_id" not in columns.get("academic_timetable_entries", set()):
         return False
     cursor.execute("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()")
     indexes = {str(row[0]) for row in (cursor.fetchall() or [])}

@@ -54,3 +54,24 @@ def test_legacy_faces_table_is_upgraded_before_display_id_index(monkeypatch):
     ).fetchone()
     assert initial_salary == ("2026-01-15", 750, "Initial salary")
     conn.close()
+
+
+def test_legacy_timetable_table_gains_practical_reference(monkeypatch):
+    db_factory = _load_db_factory(monkeypatch)
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE academic_timetable_entries ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER NOT NULL, "
+        "class_id INTEGER NOT NULL, faculty_username TEXT NOT NULL, "
+        "subject_name TEXT NOT NULL, weekday INTEGER NOT NULL, "
+        "period_number INTEGER NOT NULL)"
+    )
+
+    db_factory.init_sqlite_schema(conn)
+    db_factory.init_sqlite_schema(conn)
+
+    columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(academic_timetable_entries)")
+    }
+    assert "practical_id" in columns
+    conn.close()

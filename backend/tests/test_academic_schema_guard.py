@@ -135,6 +135,7 @@ def test_access_schema_check_is_cached_and_read_only(monkeypatch):
                 ("lectures", "academic_calendar_event_id"),
                 ("lectures", "timetable_entry_id"),
                 ("academic_subjects", "semester"),
+                ("academic_timetable_entries", "practical_id"),
             ]
         if "pg_indexes" in sql:
             return [(name,) for name in indexes]
@@ -149,6 +150,42 @@ def test_access_schema_check_is_cached_and_read_only(monkeypatch):
 
     assert conn.commits == 1
     assert len(conn.cursor_instance.executed) == first_query_count
+    assert not any(
+        sql.lstrip().upper().startswith(("ALTER ", "CREATE ", "DROP "))
+        for sql, _ in conn.cursor_instance.executed
+    )
+
+
+def test_access_schema_rejects_missing_timetable_practical_column(monkeypatch):
+    tables = {
+        "academic_admin_scopes", "faculty_academic_assignments",
+        "academic_faculty_scope_assignments", "academic_branch_admin_scopes",
+        "academic_timetable_entries", "academic_timetable_settings", "academic_event_types",
+        "academic_calendar_events", "academic_institution_holidays", "academic_subjects",
+        "academic_practicals", "academic_practical_groups", "academic_practical_group_members",
+        "academic_promotion_batches", "academic_promotion_items",
+    }
+
+    def responses(sql):
+        if "information_schema.tables" in sql:
+            return [(name,) for name in tables]
+        if "information_schema.columns" in sql:
+            return [
+                ("lectures", "academic_calendar_event_id"),
+                ("lectures", "timetable_entry_id"),
+                ("academic_subjects", "semester"),
+            ]
+        return []
+
+    monkeypatch.setattr(access, "_pg_academic_access_ready", False)
+    monkeypatch.setattr(access, "ensure_academic_tables", lambda _conn: None)
+    conn = FakePostgresConnection(responses)
+
+    with pytest.raises(AcademicLifecycleError) as error:
+        access.ensure_academic_access_tables(conn)
+
+    assert error.value.code == "SCHEMA_MIGRATION_REQUIRED"
+    assert conn.rollbacks == 1
     assert not any(
         sql.lstrip().upper().startswith(("ALTER ", "CREATE ", "DROP "))
         for sql, _ in conn.cursor_instance.executed
