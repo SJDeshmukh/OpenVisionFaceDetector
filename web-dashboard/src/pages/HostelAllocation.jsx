@@ -88,6 +88,42 @@ const roomMatchesFilter = (room, filter) => filter === 'all' ||
   (filter === 'full' && (room.summary?.total || 0) > 0 && (room.summary?.occupied || 0) === room.summary?.total) ||
   (filter === 'unavailable' && (room.summary?.unavailable || 0) > 0);
 
+const getNextRoomDefaults = (floor) => {
+  const existing = Array.isArray(floor?.rooms) ? floor.rooms : [];
+  if (!existing.length) return { prefix: '', start_number: 1 };
+  let bestPrefix = '';
+  let maxNum = 0;
+  let foundNumeric = false;
+  // Prefer the prefix of the last room when picking the next sequential number.
+  for (const room of existing) {
+    const raw = String(room?.room_number || '').trim();
+    const match = raw.match(/^(\D*)(\d+)$/);
+    if (!match) continue;
+    const prefix = match[1] || '';
+    const num = Number.parseInt(match[2], 10);
+    if (!Number.isFinite(num)) continue;
+    if (!foundNumeric || prefix === bestPrefix) {
+      if (!foundNumeric) {
+        bestPrefix = prefix;
+        maxNum = num;
+        foundNumeric = true;
+      } else if (num > maxNum) {
+        maxNum = num;
+      }
+    } else if (num > maxNum && prefix === '') {
+      bestPrefix = '';
+      maxNum = num;
+    }
+  }
+  if (!foundNumeric) return { prefix: '', start_number: existing.length + 1 };
+  return { prefix: bestPrefix, start_number: maxNum + 1 };
+};
+
+const toList = (value) => {
+  if (Array.isArray(value)) return value.map(item => String(item || '').trim()).filter(Boolean);
+  return String(value || '').split(',').map(item => item.trim()).filter(Boolean);
+};
+
 function Summary({ value = {}, compact = false }) {
   return (
     <div className={`grid gap-3 ${compact ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-3 xl:grid-cols-6'}`} aria-label="Occupancy summary">
@@ -145,6 +181,8 @@ export default function HostelAllocation() {
   const [modal, setModal] = useState(null);
   const [lastChange, setLastChange] = useState(null);
   const [draggedRoom, setDraggedRoom] = useState(null);
+  const [configuredBranches, setConfiguredBranches] = useState([]);
+  const [extraBranchNames, setExtraBranchNames] = useState([]);
   const busy = Boolean(busyAction);
   const requestConfig = useMemo(() => staffSession?.access_token ? { headers: { 'X-Leave-Staff-Token': staffSession.access_token } } : {}, [staffSession?.access_token]);
   const showToast = useCallback((message, type = 'success') => {
@@ -167,8 +205,15 @@ export default function HostelAllocation() {
     if (!quiet) setLoading(true);
     setError('');
     try {
-      const response = await axios.get(`${API_URL}/hostel-management/state`, { ...requestConfig, params: { _ts: Date.now() } });
-      applyState(response.data);
+      const [stateRes, cfgRes, brRes] = await Promise.allSettled([
+        axios.get(`${API_URL}/hostel-management/state`, { ...requestConfig, params: { _ts: Date.now() } }),
+        axios.get(`${API_URL}/hostel-management/configured-branches`, requestConfig),
+        axios.get(`${API_URL}/hostel-management/branches`, requestConfig),
+      ]);
+      if (stateRes.status === 'rejected') throw stateRes.reason;
+      applyState(stateRes.value.data);
+      if (cfgRes.status === 'fulfilled') setConfiguredBranches(cfgRes.value.data?.branches || []);
+      if (brRes.status === 'fulfilled') setExtraBranchNames(brRes.value.data?.branches || []);
     } catch (requestError) { const message = apiError(requestError); setError(message); showToast(message, 'error'); }
     finally { if (!quiet) setLoading(false); }
   }, [applyState, requestConfig, showToast]);
@@ -248,10 +293,43 @@ export default function HostelAllocation() {
   };
   const editRoom = room => setModal({ type: 'editRoom', room, room_number: room.room_number, room_type: room.room_type, capacity: room.summary.total });
   const csvValue = value => Array.isArray(value) ? value.join(', ') : value || '';
+  const availableBranchOptions = useMemo(() => {
+    const map = new Map();
+    const add = (raw) => {
+      const val = String(raw || '').trim();
+      if (!val) return;
+      const key = val.toLowerCase();
+      if (!map.has(key)) map.set(key, val);
+    };
+    (configuredBranches || []).forEach(b => add(b?.name));
+    (extraBranchNames || []).forEach(b => add(typeof b === 'string' ? b : b?.name));
+    (data.residents || []).forEach(r => add(r?.branch || r?.department));
+    (modal?.assigned_branches || []).forEach(add);
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+  }, [configuredBranches, extraBranchNames, data.residents, modal?.assigned_branches]);
+
+  const availableYearOptions = useMemo(() => {
+    const maxYears = Math.max(
+      4,
+      ...(configuredBranches || []).map(b => Number(b?.duration_years) || 0),
+      ...(modal?.academic_year || []).map(y => Number(String(y).match(/\d+/)?.[0]) || 0),
+    );
+    return Array.from({ length: maxYears }, (_, idx) => String(idx + 1));
+  }, [configuredBranches, modal?.academic_year]);
+
   const editEntityEligibility = (entity, endpoint, label) => {
     const current = entity.eligibility_rules || {};
-    const branches = Array.isArray(entity.assigned_branches) ? entity.assigned_branches : [];
-    setModal({ type: 'eligibility', endpoint, label, gender: csvValue(current.gender), academic_year: csvValue(current.academic_year), resident_category: csvValue(current.resident_category), assigned_branches: csvValue(branches) });
+    const branches = toList(entity.assigned_branches);
+    const years = toList(current.academic_year).map(y => String(y).match(/\d+/)?.[0] || y);
+    setModal({
+      type: 'eligibility',
+      endpoint,
+      label,
+      gender: csvValue(current.gender),
+      academic_year: years,
+      resident_category: csvValue(current.resident_category),
+      assigned_branches: branches,
+    });
   };
   const editEligibility = room => editEntityEligibility(room, `/hostel-management/rooms/${room.id}`, `Room ${room.room_number}`);
   const staffAccessValues = (permissions, staffId) => {
@@ -296,9 +374,15 @@ export default function HostelAllocation() {
   const saveEditRoom = e => { e.preventDefault(); finishModalAction(() => mutate('put', `/hostel-management/rooms/${modal.room.id}`, { room_number: modal.room_number.trim(), room_type: modal.room_type.trim(), capacity: Number(modal.capacity) }, `Room ${modal.room_number.trim()} updated`)); };
   const saveEligibility = e => {
     e.preventDefault();
-    const list = value => value.split(',').map(item => item.trim()).filter(Boolean);
-    const rules = { gender: list(modal.gender), academic_year: list(modal.academic_year), resident_category: list(modal.resident_category) };
-    const assigned_branches = list(modal.assigned_branches || '');
+    const list = value => toList(value);
+    const rules = {
+      gender: list(modal.gender),
+      academic_year: Array.isArray(modal.academic_year) ? modal.academic_year.filter(Boolean) : list(modal.academic_year),
+      resident_category: list(modal.resident_category),
+    };
+    const assigned_branches = Array.isArray(modal.assigned_branches)
+      ? modal.assigned_branches.filter(Boolean)
+      : list(modal.assigned_branches);
     finishModalAction(() => mutate('put', modal.endpoint, { eligibility_rules: rules, assigned_branches }, `Rules & branches updated for ${modal.label}`));
   };
   const saveStaffAccess = e => {
@@ -401,7 +485,7 @@ export default function HostelAllocation() {
         {!building ? <div className="grid h-full min-h-[500px] place-items-center text-center"><div><span className="mx-auto mb-4 grid h-20 w-20 place-items-center rounded-3xl bg-indigo-100 text-indigo-500"><Building2 size={42} /></span><h2 className="text-xl font-bold">{data.permissions.can_manage_buildings ? 'Create your first hostel building' : 'No assigned hostel buildings'}</h2><p className="mb-5 mt-1 text-sm text-slate-500">Building → Floors → Rooms → Beds</p>{data.permissions.can_manage_buildings && <button disabled={busy} onClick={createBuilding} className="rounded-xl bg-indigo-600 px-5 py-2.5 font-semibold text-white shadow-md shadow-indigo-200">Create Building</button>}</div></div> : <>
           <div className="sticky left-0 mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/90 p-3 shadow-sm backdrop-blur"><div><h2 className="text-xl font-bold">{building.name}</h2><p className="text-xs text-slate-500">{mode === 'layout' ? 'Layout Editing — drag rooms to rearrange' : 'Resident Allocation — drag or select a resident, then choose a bed'}</p></div><div className="flex flex-wrap gap-2">{data.permissions.can_edit_layout && <button disabled={busy} onClick={() => setModal({ type: 'floor', name: '' })} className="rounded-lg border bg-white px-3 py-2 text-sm font-semibold"><Plus size={14} className="inline" /> Floor</button>}{data.permissions.can_manage_eligibility && <button disabled={busy} onClick={() => editEntityEligibility(building, `/hostel-management/buildings/${building.id}`, building.name)} className="rounded-lg border bg-white px-3 py-2 text-sm font-semibold">Building rules</button>}{data.permissions.can_manage_permissions && <button disabled={busy} onClick={managePermission} className="rounded-lg border bg-white px-3 py-2 text-sm font-semibold">Staff access</button>}{mode === 'layout' && data.permissions.can_manage_buildings && <button disabled={busy} onClick={deleteBuilding} className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-700"><Trash2 size={14} className="mr-1 inline" />Delete building</button>}<button disabled={busy} onClick={() => setZoom(value => Math.max(.7, value - .1))} className="rounded-lg border bg-white p-2" aria-label="Zoom out"><Minus size={15} /></button><button disabled={busy} onClick={() => setZoom(1)} className="rounded-lg border bg-white p-2" aria-label="Fit to screen"><Maximize2 size={15} /></button><button disabled={busy} onClick={() => setZoom(value => Math.min(1.4, value + .1))} className="rounded-lg border bg-white p-2" aria-label="Zoom in"><Plus size={15} /></button></div></div>
           <div className="origin-top-left space-y-4" style={{ transform: `scale(${zoom})`, width: `${100 / zoom}%` }}>{building.floors.map(floor => <section id={`floor-${floor.id}`} key={floor.id} className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex flex-wrap items-center gap-3 border-b p-3"><button onClick={() => setCollapsed(current => { const next = new Set(current); next.has(floor.id) ? next.delete(floor.id) : next.add(floor.id); return next; })} aria-expanded={!collapsed.has(floor.id)} className="flex items-center gap-2 font-bold">{collapsed.has(floor.id) ? <ChevronRight size={17} /> : <ChevronDown size={17} />}{floor.name}</button><span className="text-xs text-slate-500">{floor.summary.occupied}/{floor.summary.total} occupied ({floor.summary.inside || 0} inside, {floor.summary.outside || 0} outside) · {floor.summary.available} vacant</span>{mode === 'layout' && <div className="ml-auto flex flex-wrap gap-2"><button onClick={() => setModal({ type: 'rooms', floorId: floor.id, count: 10, start_number: 1, prefix: '', capacity: 3, room_type: 'Standard' })} className="rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700">+ Add rooms</button>{data.permissions.can_manage_eligibility && <button onClick={() => editEntityEligibility(floor, `/hostel-management/floors/${floor.id}`, floor.name)} className="rounded-lg border px-3 py-1.5 text-xs">Floor rules</button>}<button onClick={() => setModal({ type: 'duplicateFloor', floor, name: `Copy of ${floor.name}` })} className="rounded-lg border px-3 py-1.5 text-xs"><Copy size={13} className="inline" /> Duplicate layout</button><button onClick={() => setModal({ type: 'delete', kind: 'floor', entity: floor, title: `Delete ${floor.name}?`, message: 'This floor, its vacant rooms, and available beds will be permanently deleted. Move all allocated residents first.' })} className="rounded-lg border border-red-200 px-2 py-1.5 text-xs text-red-600" aria-label={`Delete ${floor.name}`}><Trash2 size={13} /></button></div>}</div>
+            <div className="flex flex-wrap items-center gap-3 border-b p-3"><button onClick={() => setCollapsed(current => { const next = new Set(current); next.has(floor.id) ? next.delete(floor.id) : next.add(floor.id); return next; })} aria-expanded={!collapsed.has(floor.id)} className="flex items-center gap-2 font-bold">{collapsed.has(floor.id) ? <ChevronRight size={17} /> : <ChevronDown size={17} />}{floor.name}</button><span className="text-xs text-slate-500">{floor.summary.occupied}/{floor.summary.total} occupied ({floor.summary.inside || 0} inside, {floor.summary.outside || 0} outside) · {floor.summary.available} vacant</span>{mode === 'layout' && <div className="ml-auto flex flex-wrap gap-2"><button onClick={() => { const defaults = getNextRoomDefaults(floor); setModal({ type: 'rooms', floorId: floor.id, floorName: floor.name, count: 10, start_number: defaults.start_number, prefix: defaults.prefix, capacity: 3, room_type: 'Standard' }); }} className="rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700">+ Add rooms</button>{data.permissions.can_manage_eligibility && <button onClick={() => editEntityEligibility(floor, `/hostel-management/floors/${floor.id}`, floor.name)} className="rounded-lg border px-3 py-1.5 text-xs">Floor rules</button>}<button onClick={() => setModal({ type: 'duplicateFloor', floor, name: `Copy of ${floor.name}` })} className="rounded-lg border px-3 py-1.5 text-xs"><Copy size={13} className="inline" /> Duplicate layout</button><button onClick={() => setModal({ type: 'delete', kind: 'floor', entity: floor, title: `Delete ${floor.name}?`, message: 'This floor, its vacant rooms, and available beds will be permanently deleted. Move all allocated residents first.' })} className="rounded-lg border border-red-200 px-2 py-1.5 text-xs text-red-600" aria-label={`Delete ${floor.name}`}><Trash2 size={13} /></button></div>}</div>
             {!collapsed.has(floor.id) && <div className="grid grid-cols-1 gap-3 p-3 md:grid-cols-2 2xl:grid-cols-3">{floor.rooms.filter(room => roomMatchesFilter(room, roomFilter) && (!search.trim() || `${building.name} ${floor.name} ${room.room_number} ${room.beds.map(bed => `${bed.resident?.name || ''} ${bed.resident?.resident_id || ''}`).join(' ')}`.toLowerCase().includes(search.toLowerCase()))).map(room => <article key={room.id} draggable={mode === 'layout'} onDragStart={() => setDraggedRoom({ roomId: room.id, floorId: floor.id })} onDragOver={e => { if (mode === 'layout' || (mode === 'allocation' && room.summary.available)) e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (mode === 'layout') dropRoom(floor, room.id); else beginRoomAssignment(e.dataTransfer.getData('residentId'), { ...room, floor, building }); }} onClick={() => { setSelectedResidentId(null); setSelectedBedId(null); setSelectedRoomId(room.id); }} className={`rounded-xl border-2 bg-white p-3 transition ${selectedRoomId === room.id ? 'border-indigo-500 shadow-md' : (room.summary.available > 0) ? 'border-blue-200' : room.summary.unavailable === room.summary.total ? 'border-slate-300' : 'border-slate-200'}`}>
                 <div className="mb-2 flex items-start justify-between gap-2"><div className="min-w-0"><h3 className="truncate font-bold" title={`Room ${room.room_number}`}>Room {room.room_number}</h3><p className="text-xs leading-relaxed text-slate-500">{room.room_type} · {room.summary.occupied}/{room.summary.total} occupied ({room.summary.inside || 0} inside, {room.summary.outside || 0} outside) · {availableBedLabel(room.summary.available)}</p></div>{mode === 'layout' && <GripVertical className="shrink-0 text-slate-400" size={18} />}</div>
                 {ruleText(room.effective_eligibility) && <div className="mb-2 rounded-lg bg-violet-50 px-2 py-1 text-[10px] text-violet-700"><ShieldAlert size={11} className="mr-1 inline" />{ruleText(room.effective_eligibility)}</div>}
@@ -520,13 +604,117 @@ export default function HostelAllocation() {
 
     {modal?.type === 'building' && <Modal title="Create Building" onClose={() => setModal(null)}><form onSubmit={saveBuilding} className="space-y-4"><label className="block text-sm font-medium">Building name<input autoFocus required value={modal.name} onChange={e => setModal({ ...modal, name: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="Building A" /></label><label className="block text-sm font-medium">Building number/code<input value={modal.code} onChange={e => setModal({ ...modal, code: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="A" /></label><button disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 p-2.5 font-semibold text-white">{busy ? <><Loader2 className="animate-spin" size={17} />Creating building…</> : 'Create Building'}</button></form></Modal>}
     {modal?.type === 'floor' && <Modal title={`Add Floor to ${building?.name}`} onClose={() => setModal(null)}><form onSubmit={saveFloor} className="space-y-4"><label className="block text-sm font-medium">Floor name<input autoFocus required value={modal.name} onChange={e => setModal({ ...modal, name: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="Ground Floor" /></label><button disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 p-2.5 font-semibold text-white">{busy ? <><Loader2 className="animate-spin" size={17} />Adding floor…</> : 'Add Floor'}</button></form></Modal>}
-    {modal?.type === 'rooms' && <Modal title="Quick Add Rooms" onClose={() => setModal(null)}><form onSubmit={saveRooms} className="grid grid-cols-2 gap-4"><label className="text-sm font-medium">Number of rooms<input type="number" min="1" max="100" value={modal.count} onChange={e => setModal({ ...modal, count: Number(e.target.value) })} className="mt-1 w-full rounded-xl border p-2.5" /></label><label className="text-sm font-medium">First room number<input type="number" value={modal.start_number} onChange={e => setModal({ ...modal, start_number: Number(e.target.value) })} className="mt-1 w-full rounded-xl border p-2.5" /></label><label className="text-sm font-medium">Number prefix<input value={modal.prefix} onChange={e => setModal({ ...modal, prefix: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="2" /></label><label className="text-sm font-medium">Beds per room<input type="number" min="1" max="20" value={modal.capacity} onChange={e => setModal({ ...modal, capacity: Number(e.target.value) })} className="mt-1 w-full rounded-xl border p-2.5" /></label><label className="col-span-2 text-sm font-medium">Room type<input value={modal.room_type} onChange={e => setModal({ ...modal, room_type: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" /></label><button disabled={busy} className="col-span-2 flex items-center justify-center gap-2 rounded-xl bg-indigo-600 p-2.5 font-semibold text-white">{busy ? <><Loader2 className="animate-spin" size={17} />Creating rooms and beds…</> : 'Create Rooms & Beds'}</button></form></Modal>}
+    {modal?.type === 'rooms' && <Modal title={`Quick Add Rooms${modal.floorName ? ` · ${modal.floorName}` : ''}`} onClose={() => setModal(null)}><form onSubmit={saveRooms} className="grid grid-cols-2 gap-4"><label className="text-sm font-medium">Number of rooms<input type="number" min="1" max="100" value={modal.count} onChange={e => setModal({ ...modal, count: Number(e.target.value) })} className="mt-1 w-full rounded-xl border p-2.5" /></label><label className="text-sm font-medium">First room number<input type="number" value={modal.start_number} onChange={e => setModal({ ...modal, start_number: Number(e.target.value) })} className="mt-1 w-full rounded-xl border p-2.5" /></label><label className="text-sm font-medium">Number prefix<input value={modal.prefix} onChange={e => setModal({ ...modal, prefix: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="2" /></label><label className="text-sm font-medium">Beds per room<input type="number" min="1" max="20" value={modal.capacity} onChange={e => setModal({ ...modal, capacity: Number(e.target.value) })} className="mt-1 w-full rounded-xl border p-2.5" /></label><label className="col-span-2 text-sm font-medium">Room type<input value={modal.room_type} onChange={e => setModal({ ...modal, room_type: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" /></label><div className="col-span-2 rounded-xl bg-indigo-50 px-3 py-2 text-xs text-indigo-800">Will create rooms: <strong>{`${modal.prefix || ''}${Number(modal.start_number) || 1}`}</strong> to <strong>{`${modal.prefix || ''}${(Number(modal.start_number) || 1) + Math.max(1, Number(modal.count) || 1) - 1}`}</strong></div><button disabled={busy} className="col-span-2 flex items-center justify-center gap-2 rounded-xl bg-indigo-600 p-2.5 font-semibold text-white">{busy ? <><Loader2 className="animate-spin" size={17} />Creating rooms and beds…</> : 'Create Rooms & Beds'}</button></form></Modal>}
     {modal?.type === 'removeResident' && <Modal title="Return resident to pending allocation" onClose={() => setModal(null)}><form onSubmit={saveRemoveResident} className="space-y-4"><div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800"><strong>{modal.resident.name}</strong> will be removed from the current bed. Their resident record will remain available in the pending allocation list.</div><label className="block text-sm font-medium">Reason<textarea autoFocus required rows="3" value={modal.reason} onChange={e => setModal({ ...modal, reason: e.target.value })} className="mt-1 w-full resize-none rounded-xl border p-2.5" placeholder="Explain why this allocation is being removed" /></label><div className="flex gap-2"><button type="button" onClick={() => setModal(null)} className="flex-1 rounded-xl border px-4 py-2.5 font-semibold">Cancel</button><button disabled={busy} className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 font-semibold text-white">Return to pending</button></div></form></Modal>}
     {modal?.type === 'addBed' && <Modal title={`Add a bed to Room ${modal.room.room_number}`} onClose={() => setModal(null)}><form onSubmit={saveAddBed} className="space-y-4"><p className="text-sm text-slate-500">Give the bed a clear, unique label residents and staff can identify.</p><label className="block text-sm font-medium">Bed label<input autoFocus required value={modal.bed_label} onChange={e => setModal({ ...modal, bed_label: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="Bed 4 or Window Bed" /></label><div className="flex gap-2"><button type="button" onClick={() => setModal(null)} className="flex-1 rounded-xl border px-4 py-2.5 font-semibold">Cancel</button><button disabled={busy} className="flex-1 rounded-xl bg-emerald-600 px-4 py-2.5 font-semibold text-white">Add bed</button></div></form></Modal>}
     {modal?.type === 'renameBed' && <Modal title={`Rename ${modal.bed.bed_label}`} onClose={() => setModal(null)}><form onSubmit={saveRenameBed} className="space-y-4"><label className="block text-sm font-medium">New bed label<input autoFocus required value={modal.bed_label} onChange={e => setModal({ ...modal, bed_label: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" /></label><div className="flex gap-2"><button type="button" onClick={() => setModal(null)} className="flex-1 rounded-xl border px-4 py-2.5 font-semibold">Cancel</button><button disabled={busy || modal.bed_label.trim() === modal.bed.bed_label} className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 font-semibold text-white">Save name</button></div></form></Modal>}
     {modal?.type === 'configureBed' && <Modal title={`Configure ${modal.bed.bed_label}`} onClose={() => setModal(null)}><form onSubmit={saveConfigureBed} className="space-y-4"><div><label className="block text-sm font-medium">Bed availability</label><div className="mt-2 grid grid-cols-3 gap-2">{['available', 'reserved', 'unavailable'].map(status => { const disabled = modal.bed.status === 'unavailable' && status === 'reserved'; return <button type="button" key={status} disabled={disabled} title={disabled ? 'Make this bed available before reserving it' : ''} onClick={() => setModal({ ...modal, status })} className={`rounded-xl border px-2 py-2.5 text-xs font-semibold capitalize ${modal.status === status ? 'border-indigo-500 bg-indigo-50 text-indigo-700 ring-2 ring-indigo-100' : 'border-slate-200'}`}>{status}</button>; })}</div>{modal.bed.status === 'unavailable' && <p className="mt-2 text-xs text-amber-700">To reserve this bed, first save it as Available, then reopen this form and select Reserved.</p>}</div>{modal.status === 'unavailable' && <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3"><label className="block text-sm font-medium">Reason<SearchableSelect value={modal.reason} onChange={e => setModal({ ...modal, reason: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5"><option value="maintenance">Maintenance</option><option value="cleaning">Cleaning</option><option value="out_of_service">Out of service</option><option value="other">Other</option></SearchableSelect></label><label className="block text-sm font-medium">Note {modal.reason === 'other' && <span className="text-red-600">*</span>}<textarea required={modal.reason === 'other'} rows="2" value={modal.note} onChange={e => setModal({ ...modal, note: e.target.value })} className="mt-1 w-full resize-none rounded-xl border p-2.5" /></label><div className="grid grid-cols-2 gap-3"><label className="text-sm font-medium">Starts<input type="date" value={modal.start_date || ''} onChange={e => setModal({ ...modal, start_date: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" /></label><label className="text-sm font-medium">Expected reopening<input type="date" value={modal.expected_reopening_date || ''} onChange={e => setModal({ ...modal, expected_reopening_date: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" /></label></div></div>}{modal.status === 'reserved' && <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-3"><label className="block text-sm font-medium">Reservation expires<input required type="datetime-local" value={modal.reservation_expires_at} onChange={e => setModal({ ...modal, reservation_expires_at: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" /></label><label className="block text-sm font-medium">Reserved for (optional)<SearchableSelect value={modal.reserved_for_person_id} onChange={e => setModal({ ...modal, reserved_for_person_id: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5"><option value="">No specific resident</option>{data.residents.map(resident => <option key={resident.id} value={resident.id}>{resident.name} · {resident.resident_id}</option>)}</SearchableSelect></label><label className="block text-sm font-medium">Reservation note<textarea rows="2" value={modal.note} onChange={e => setModal({ ...modal, note: e.target.value })} className="mt-1 w-full resize-none rounded-xl border p-2.5" /></label></div>}{modal.status === 'available' && <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">This bed will become available for immediate resident allocation. Existing reservation or unavailability details will be cleared.</p>}<div className="flex gap-2"><button type="button" onClick={() => setModal(null)} className="flex-1 rounded-xl border px-4 py-2.5 font-semibold">Cancel</button><button disabled={busy} className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 font-semibold text-white">Save availability</button></div></form></Modal>}
     {modal?.type === 'editRoom' && <Modal title={`Edit Room ${modal.room.room_number}`} onClose={() => setModal(null)}><form onSubmit={saveEditRoom} className="space-y-4"><label className="block text-sm font-medium">Room number<input autoFocus required value={modal.room_number} onChange={e => setModal({ ...modal, room_number: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" /></label><label className="block text-sm font-medium">Room type<input required value={modal.room_type} onChange={e => setModal({ ...modal, room_type: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="Standard, Deluxe, Accessible…" /></label><label className="block text-sm font-medium">Bed capacity<input required type="number" min="1" max="20" value={modal.capacity} onChange={e => setModal({ ...modal, capacity: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" /><span className="mt-1 block text-xs text-slate-500">Capacity cannot be reduced below current occupancy. Only available beds can be removed.</span></label><div className="flex gap-2"><button type="button" onClick={() => setModal(null)} className="flex-1 rounded-xl border px-4 py-2.5 font-semibold">Cancel</button><button disabled={busy} className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 font-semibold text-white">Save room</button></div></form></Modal>}
-    {modal?.type === 'eligibility' && <Modal title={`Rules & branches · ${modal.label}`} onClose={() => setModal(null)}><form onSubmit={saveEligibility} className="space-y-4"><p className="rounded-xl bg-violet-50 p-3 text-sm text-violet-800">Enter multiple allowed values separated by commas. Leave a field blank to remove that restriction.</p><label className="block text-sm font-medium">Assigned branches (student visibility)<input value={modal.assigned_branches || ''} onChange={e => setModal({ ...modal, assigned_branches: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="CSE, IT, Mechanical (blank = all branches)" /></label><label className="block text-sm font-medium">Allowed genders<input value={modal.gender} onChange={e => setModal({ ...modal, gender: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="female, male" /></label><label className="block text-sm font-medium">Allowed academic years<input value={modal.academic_year} onChange={e => setModal({ ...modal, academic_year: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="1, 2, 3" /></label><label className="block text-sm font-medium">Allowed resident categories<input value={modal.resident_category} onChange={e => setModal({ ...modal, resident_category: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="student, faculty" /></label><div className="flex gap-2"><button type="button" onClick={() => setModal(null)} className="flex-1 rounded-xl border px-4 py-2.5 font-semibold">Cancel</button><button disabled={busy} className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 font-semibold text-white">Save rules</button></div></form></Modal>}
+    {modal?.type === 'eligibility' && <Modal title={`Rules & branches · ${modal.label}`} onClose={() => setModal(null)}>
+      <form onSubmit={saveEligibility} className="space-y-4">
+        <p className="rounded-xl bg-violet-50 p-3 text-sm text-violet-800">
+          Select allowed branches and academic years below. Leave a section empty to allow <strong>all</strong> values.
+        </p>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-sm font-medium text-slate-700">Assigned branches (student visibility)</label>
+            {(modal.assigned_branches || []).length > 0 && (
+              <button
+                type="button"
+                onClick={() => setModal({ ...modal, assigned_branches: [] })}
+                className="text-xs font-semibold text-indigo-600 hover:underline"
+              >
+                Clear (Allow all)
+              </button>
+            )}
+          </div>
+          {availableBranchOptions.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 text-xs text-slate-500">
+              No branches configured yet. Add branches under <strong>Residents → Branches & Promotion</strong>.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              {availableBranchOptions.map(branchName => {
+                const selectedList = Array.isArray(modal.assigned_branches) ? modal.assigned_branches : [];
+                const checked = selectedList.some(item => item.toLowerCase() === branchName.toLowerCase());
+                return (
+                  <button
+                    key={branchName}
+                    type="button"
+                    onClick={() => {
+                      const next = checked
+                        ? selectedList.filter(item => item.toLowerCase() !== branchName.toLowerCase())
+                        : [...selectedList, branchName];
+                      setModal({ ...modal, assigned_branches: next });
+                    }}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                      checked
+                        ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
+                        : 'border-slate-300 bg-white text-slate-700 hover:border-indigo-400 hover:text-indigo-700'
+                    }`}
+                  >
+                    {checked ? '✓ ' : ''}{branchName}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <p className="text-[11px] text-slate-500">
+            {(modal.assigned_branches || []).length > 0
+              ? `Visible to: ${modal.assigned_branches.join(', ')}`
+              : 'Visible to all branches'}
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-sm font-medium text-slate-700">Allowed academic years</label>
+            {(modal.academic_year || []).length > 0 && (
+              <button
+                type="button"
+                onClick={() => setModal({ ...modal, academic_year: [] })}
+                className="text-xs font-semibold text-indigo-600 hover:underline"
+              >
+                Clear (All years)
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+            {availableYearOptions.map(yr => {
+              const selectedYears = Array.isArray(modal.academic_year) ? modal.academic_year : [];
+              const checked = selectedYears.includes(yr);
+              return (
+                <button
+                  key={yr}
+                  type="button"
+                  onClick={() => {
+                    const next = checked
+                      ? selectedYears.filter(item => item !== yr)
+                      : [...selectedYears, yr].sort((a, b) => Number(a) - Number(b));
+                    setModal({ ...modal, academic_year: next });
+                  }}
+                  className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                    checked
+                      ? 'border-violet-600 bg-violet-600 text-white shadow-sm'
+                      : 'border-slate-300 bg-white text-slate-700 hover:border-violet-400 hover:text-violet-700'
+                  }`}
+                >
+                  {checked ? '✓ ' : ''}Year {yr}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <label className="block text-sm font-medium">Allowed genders<input value={modal.gender} onChange={e => setModal({ ...modal, gender: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="female, male (blank = all)" /></label>
+        <label className="block text-sm font-medium">Allowed resident categories<input value={modal.resident_category} onChange={e => setModal({ ...modal, resident_category: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" placeholder="student, faculty (blank = all)" /></label>
+        <div className="flex gap-2">
+          <button type="button" onClick={() => setModal(null)} className="flex-1 rounded-xl border px-4 py-2.5 font-semibold">Cancel</button>
+          <button disabled={busy} className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 font-semibold text-white">Save rules</button>
+        </div>
+      </form>
+    </Modal>}
     {modal?.type === 'staffAccess' && <Modal title={`Staff access · ${building?.name}`} onClose={() => setModal(null)}><form onSubmit={saveStaffAccess} className="space-y-4"><p className="text-sm text-slate-500">Choose the staff member and exactly what they can do in this building.</p><label className="block text-sm font-medium">Staff member<SearchableSelect required value={modal.staff_id} onChange={e => { const staffId = e.target.value; setModal({ ...modal, staff_id: staffId, ...staffAccessValues(modal.permissions, staffId) }); }} className="mt-1 w-full rounded-xl border p-2.5">{modal.staff.map(item => <option key={item.id} value={item.id}>{item.name} · {item.role}{item.department ? ` · ${item.department}` : ''}</option>)}</SearchableSelect></label><label className="block text-sm font-medium">Access level<SearchableSelect value={modal.role} onChange={e => setModal({ ...modal, role: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5"><option value="warden">Warden — edit layout and allocations</option><option value="viewer">Viewer — read only</option></SearchableSelect></label><div className="space-y-2">{[['can_export', 'Allow CSV exports'], ['can_override_eligibility', 'Allow eligibility overrides'], ['can_view_resident_details', 'Allow full resident details']].map(([key, label]) => <label key={key} className="flex items-center justify-between rounded-xl border p-3 text-sm font-medium"><span>{label}</span><input type="checkbox" checked={modal[key]} onChange={e => setModal({ ...modal, [key]: e.target.checked })} className="h-4 w-4" /></label>)}</div><div className="flex gap-2"><button type="button" onClick={() => setModal(null)} className="flex-1 rounded-xl border px-4 py-2.5 font-semibold">Cancel</button><button disabled={busy} className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 font-semibold text-white">Save access</button></div></form></Modal>}
     {modal?.type === 'duplicateFloor' && <Modal title={`Duplicate ${modal.floor.name}`} onClose={() => setModal(null)}><form onSubmit={saveDuplicateFloor} className="space-y-4"><p className="rounded-xl bg-blue-50 p-3 text-sm text-blue-800">Rooms and bed configuration will be copied. Resident assignments will not be copied.</p><label className="block text-sm font-medium">New floor name<input autoFocus required value={modal.name} onChange={e => setModal({ ...modal, name: e.target.value })} className="mt-1 w-full rounded-xl border p-2.5" /></label><div className="flex gap-2"><button type="button" onClick={() => setModal(null)} className="flex-1 rounded-xl border px-4 py-2.5 font-semibold">Cancel</button><button disabled={busy} className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 font-semibold text-white">Duplicate floor</button></div></form></Modal>}
     {modal?.type === 'delete' && <Modal title={modal.title} onClose={() => setModal(null)}><form onSubmit={confirmDelete} className="space-y-4"><div className="flex gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-red-800"><AlertTriangle className="shrink-0" size={22} /><div><strong className="block">This is a permanent action</strong><p className="mt-1 text-sm">{modal.message}</p></div></div><div className="flex gap-2"><button type="button" onClick={() => setModal(null)} className="flex-1 rounded-xl border px-4 py-2.5 font-semibold">Keep it</button><button disabled={busy} className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 font-semibold text-white"><Trash2 size={16} />Delete permanently</button></div></form></Modal>}
