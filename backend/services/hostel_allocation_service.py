@@ -190,16 +190,22 @@ def _merge_rules(*values):
 def _eligibility_errors(person, rules):
     errors = []
     labels = {"gender": "gender", "academic_year": "academic year", "resident_category": "resident category"}
+    def _norm_year(val):
+        text = str(val or "").strip().lower()
+        digits = "".join(ch for ch in text if ch.isdigit())
+        return digits if digits else text
     for key, label in labels.items():
         allowed = rules.get(key)
         if allowed in (None, "", []):
             continue
-        allowed_values = [str(item).strip().lower() for item in (allowed if isinstance(allowed, list) else [allowed])]
+        allowed_list = allowed if isinstance(allowed, list) else [allowed]
+        norm = _norm_year if key == "academic_year" else (lambda v: str(v or "").strip().lower())
+        allowed_values = [norm(item) for item in allowed_list]
         actual = person.get(key)
         if actual in (None, ""):
             errors.append(f"Resident {label} is missing and requires review")
-        elif str(actual).strip().lower() not in allowed_values:
-            errors.append(f"Restricted to {', '.join(str(item) for item in (allowed if isinstance(allowed, list) else [allowed]))} ({label})")
+        elif norm(actual) not in allowed_values:
+            errors.append(f"Restricted to {', '.join(str(item) for item in allowed_list)} ({label})")
     return errors
 
 

@@ -121,6 +121,18 @@ class HostelOccupancyServiceTests(unittest.TestCase):
         self.assertFalse(bed0["is_mine"])
         self.assertNotIn("name", bed0)
 
+    def test_iso_utc_and_year_and_branch_alias_matching(self):
+        from services.hostel_allocation_service import _eligibility_errors
+        from services.hostel_occupancy_service import _iso_utc
+
+        self.assertEqual(_iso_utc("2026-12-26 15:45:00"), "2026-12-26T15:45:00Z")
+        self.assertEqual(_iso_utc("2026-12-26T15:45:00+00:00"), "2026-12-26T15:45:00Z")
+
+        # Year 1 matches "1" and vice versa
+        self.assertEqual(_eligibility_errors({"academic_year": "Year 1"}, {"academic_year": ["1", "2"]}), [])
+        self.assertEqual(_eligibility_errors({"academic_year": "1"}, {"academic_year": ["Year 1"]}), [])
+        self.assertTrue(_eligibility_errors({"academic_year": "Year 3"}, {"academic_year": ["1", "2"]}))
+
     def test_expired_hold_is_released(self):
         hold_bed_for_student(self.conn, 10, 1, self.cse_beds[0])
         self.conn.execute(

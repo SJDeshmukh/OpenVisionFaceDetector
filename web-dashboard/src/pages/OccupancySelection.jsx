@@ -14,6 +14,16 @@ const formatCountdown = (seconds) => {
   return `${m}:${s}`;
 };
 
+const parseUtcMs = (value) => {
+  if (!value) return NaN;
+  const text = String(value).trim();
+  if (!text) return NaN;
+  // Treat naive timestamps (e.g. "2026-12-26 15:45:00" from Postgres TIMESTAMP) as UTC.
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
+  const iso = hasTz ? text : `${text.replace(' ', 'T')}Z`;
+  return new Date(iso).getTime();
+};
+
 const apiError = (err) => err?.response?.data?.error || err?.message || 'Request failed';
 
 export default function OccupancySelection() {
@@ -91,6 +101,7 @@ export default function OccupancySelection() {
   // Countdown tick for active temporary hold
   useEffect(() => {
     if (!data?.active_hold?.reservation_expires_at) return undefined;
+    setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [data?.active_hold?.reservation_expires_at]);
@@ -125,7 +136,7 @@ export default function OccupancySelection() {
 
   const holdSecondsLeft = useMemo(() => {
     if (!activeHold?.reservation_expires_at) return 0;
-    const expiryMs = new Date(activeHold.reservation_expires_at).getTime();
+    const expiryMs = parseUtcMs(activeHold.reservation_expires_at);
     if (!Number.isFinite(expiryMs)) return 0;
     return Math.max(0, Math.round((expiryMs - nowMs) / 1000));
   }, [activeHold, nowMs]);
@@ -262,10 +273,12 @@ export default function OccupancySelection() {
             </button>
           </div>
         </div>
-        {!windowOpen && cycle && (
+        {!windowOpen && (
           <div className="mt-4 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800">
             <Clock size={16} className="shrink-0" />
-            <span>{cycle.window_status_message}</span>
+            <span>
+              {cycle?.window_status_message || 'No active occupancy selection cycle is open yet. Ask the hostel administrator to enable selection under Hostel Allocation → Cycle & Reset.'}
+            </span>
           </div>
         )}
       </div>

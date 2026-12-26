@@ -57,6 +57,13 @@ def _now_iso() -> str:
     return _now_utc().replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _iso_utc(value) -> str | None:
+    parsed = _parse_dt(value)
+    if parsed is None:
+        return None
+    return parsed.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
 def _parse_dt(value) -> datetime | None:
     if not value:
         return None
@@ -304,6 +311,31 @@ def _resolve_branch_aliases(conn, vendor_id: int, person_id: int, profile: dict 
             val = custom.get(key)
             if val and str(val).strip():
                 aliases.add(_norm_branch(val))
+    # Expand aliases via configured hostel_branches so branch code <-> name always match (e.g. CSE <-> Computer Science).
+    if aliases:
+        is_pg = bool(getattr(conn, "_is_pg", False))
+        try:
+            if is_pg:
+                c.execute("SAVEPOINT sp_branch_aliases")
+            c.execute(
+                "SELECT name, code FROM hostel_branches WHERE vendor_id = ? AND COALESCE(is_active, 1) = 1",
+                (vendor_id,),
+            )
+            rows = c.fetchall() or []
+            if is_pg:
+                c.execute("RELEASE SAVEPOINT sp_branch_aliases")
+            for raw in rows:
+                b_name = str((raw["name"] if hasattr(raw, "keys") else raw[0]) or "").strip()
+                b_code = str((raw["code"] if hasattr(raw, "keys") else raw[1]) or "").strip()
+                pair = {p for p in (_norm_branch(b_name), _norm_branch(b_code)) if p}
+                if pair & aliases:
+                    aliases.update(pair)
+        except Exception:
+            if is_pg:
+                try:
+                    c.execute("ROLLBACK TO SAVEPOINT sp_branch_aliases")
+                except Exception:
+                    pass
     return aliases
 
 
@@ -566,7 +598,7 @@ def reset_hostel_occupancy(conn, vendor_id: int, data: dict, actor: str) -> dict
 
 
 def _load_bed_full(c, vendor_id: int, bed_id: int, lock: bool = False) -> dict | None:
-    suffix = " FOR UPDATE" if lock else ""
+    suffix = " FOR UPDATE OF b" if lock else ""
     c.execute(
         """SELECT b.id, b.room_id, b.bed_label, b.availability_status,
                   b.reservation_expires_at, b.reserved_for_person_id,
@@ -964,14 +996,14 @@ def get_student_overview(conn, vendor_id: int, person_id: int) -> dict:
             "status": status,
             "is_mine": is_mine,
             "held_by_me": held_by_me,
-            "reservation_expires_at": str(res_exp) if held_by_me and res_exp else None,
+            "reservation_expires_at": _iso_utc(res_exp) if held_by_me and res_exp else None,
         })
         if held_by_me:
             my_hold = {
                 "bed_id": bid,
                 "room_id": rid,
                 "bed_label": label,
-                "reservation_expires_at": str(res_exp),
+                "reservation_expires_at": _iso_utc(res_exp),
             }
 
     visible_buildings = []
