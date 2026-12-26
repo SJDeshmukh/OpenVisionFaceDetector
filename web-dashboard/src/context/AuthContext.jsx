@@ -429,7 +429,7 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const parentLogin = async (studentEmail, mobileNumber, vendorId = null) => {
+  const parentLogin = async (studentEmail, mobileNumber, vendorId = null, countryCode = null) => {
     try {
       let deviceId = localStorage.getItem('web_device_id');
       if (!deviceId) {
@@ -443,6 +443,7 @@ export const AuthProvider = ({ children }) => {
         platform: 'web',
       };
       if (vendorId) payload.vendor_id = vendorId;
+      if (countryCode) payload.country_code = String(countryCode).trim();
       const { data } = await axios.post(`${API_URL}/parents/login`, payload);
       if (data?.status !== 'success') {
         return { success: false, error: data?.error || 'Unable to sign in' };

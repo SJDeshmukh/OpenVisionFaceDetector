@@ -1,6 +1,6 @@
 import SearchableSelect from './SearchableSelect';
 
-const COUNTRIES = [
+export const COUNTRIES = [
   { code: 'IN', name: 'India', dial: '91' },
   { code: 'US', name: 'United States', dial: '1' },
   { code: 'CA', name: 'Canada', dial: '1' },
@@ -38,23 +38,36 @@ const COUNTRIES = [
 
 const digitsOnly = value => String(value || '').replace(/\D/g, '');
 
+const SORTED_COUNTRIES = [...COUNTRIES].sort((left, right) => right.dial.length - left.dial.length);
+
 const partsForValue = value => {
   const raw = String(value || '').trim();
-  const digits = digitsOnly(raw);
-  if (!raw.startsWith('+')) return { country: COUNTRIES[0], national: digits };
-  const country = [...COUNTRIES]
-    .sort((left, right) => right.dial.length - left.dial.length)
+  const hasIntlPrefix = raw.startsWith('+') || raw.startsWith('00');
+  const digits = hasIntlPrefix && raw.startsWith('00') ? digitsOnly(raw).slice(2) : digitsOnly(raw);
+  if (!hasIntlPrefix) return { country: COUNTRIES[0], national: digits };
+  const country = SORTED_COUNTRIES
     .find(item => digits.startsWith(item.dial)) || COUNTRIES[0];
   return { country, national: digits.slice(country.dial.length) };
 };
 
-export const toInternationalPhone = value => {
+export const extractPhoneDialCode = value => {
+  const { country } = partsForValue(value);
+  return country?.dial ? `+${country.dial}` : '+91';
+};
+
+export const toInternationalPhone = (value, defaultDial = '91') => {
   if (!value) return '';
   const raw = String(value).trim();
   const digits = digitsOnly(raw);
   if (!digits) return '';
   if (raw.startsWith('+')) return `+${digits}`;
-  return digits.length === 10 ? `+91${digits}` : `+${digits}`;
+  if (raw.startsWith('00')) return `+${digits.slice(2)}`;
+  const cleanDial = digitsOnly(defaultDial) || '91';
+  if (digits.length > 10 && digits.startsWith(cleanDial) && digits.length - cleanDial.length <= 10) {
+    return `+${digits}`;
+  }
+  const national = digits.replace(/^0+/, '');
+  return national ? `+${cleanDial}${national}` : '';
 };
 
 export const isValidInternationalPhone = value => {
@@ -64,10 +77,30 @@ export const isValidInternationalPhone = value => {
   return normalized.startsWith('+') && digits.length >= 7 && digits.length <= 15;
 };
 
-const InternationalPhoneInput = ({ value, onChange, required = false, disabled = false, className = '' }) => {
+const InternationalPhoneInput = ({ value, onChange, required = false, disabled = false, className = '', placeholder = 'Mobile number' }) => {
   const { country, national } = partsForValue(value);
-  const updateValue = (nextCountry, nextNational) => {
-    const cleanNational = digitsOnly(nextNational).replace(/^0+/, '');
+  const updateValue = (nextCountry, nextInput) => {
+    const raw = String(nextInput || '').trim();
+    const hasIntlPrefix = raw.startsWith('+') || raw.startsWith('00');
+    const rawDigits = hasIntlPrefix && raw.startsWith('00') ? digitsOnly(raw).slice(2) : digitsOnly(raw);
+    if (!rawDigits) {
+      onChange('');
+      return;
+    }
+    if (hasIntlPrefix) {
+      const matched = SORTED_COUNTRIES.find(item => rawDigits.startsWith(item.dial) && rawDigits.length - item.dial.length >= 6);
+      if (matched) {
+        const cleanNational = rawDigits.slice(matched.dial.length).replace(/^0+/, '');
+        onChange(cleanNational ? `+${matched.dial}${cleanNational}` : '');
+        return;
+      }
+      onChange(`+${rawDigits}`);
+      return;
+    }
+    let cleanNational = rawDigits.replace(/^0+/, '');
+    if (cleanNational.length > 10 && cleanNational.startsWith(nextCountry.dial) && cleanNational.length - nextCountry.dial.length <= 10) {
+      cleanNational = cleanNational.slice(nextCountry.dial.length).replace(/^0+/, '');
+    }
     onChange(cleanNational ? `+${nextCountry.dial}${cleanNational}` : '');
   };
 
@@ -87,15 +120,15 @@ const InternationalPhoneInput = ({ value, onChange, required = false, disabled =
       </SearchableSelect>
       <input
         type="tel"
-        inputMode="numeric"
+        inputMode="tel"
         autoComplete="tel-national"
         value={national}
         required={required}
         disabled={disabled}
         minLength={6}
-        maxLength={14}
+        maxLength={18}
         pattern="[0-9]{6,14}"
-        placeholder="Mobile number"
+        placeholder={placeholder}
         onChange={event => updateValue(country, event.target.value)}
         className="min-w-0 flex-1 border-0 bg-white px-3 py-2.5 text-sm outline-none disabled:opacity-60"
       />

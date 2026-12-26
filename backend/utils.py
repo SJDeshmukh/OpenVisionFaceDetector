@@ -184,18 +184,18 @@ def extract_parent_info_from_custom_data(c_data_raw):
     phone = ""
     for k in phone_keys:
         val = cd_norm.get(k, "")
-        if val and re.search(r"\d{7,}", str(val)):
+        if val and len(re.sub(r"\D", "", str(val))) >= 7:
             phone = str(val).strip()
             break
     if not phone:
         for k, v in cd_norm.items():
             if any(p in k for p in ("parent", "guardian", "father", "mother", "emergency")) and any(w in k for w in ("phone", "mobile", "number", "contact", "whatsapp", "no", "cell")):
-                if re.search(r"\d{7,}", str(v)):
+                if len(re.sub(r"\D", "", str(v))) >= 7:
                     phone = str(v).strip()
                     break
     if not phone:
         for k, v in cd_norm.items():
-            if any(p in k for p in ("parent", "guardian", "father", "mother")) and re.search(r"\d{7,}", str(v)):
+            if any(p in k for p in ("parent", "guardian", "father", "mother")) and len(re.sub(r"\D", "", str(v))) >= 7:
                 phone = str(v).strip()
                 break
 

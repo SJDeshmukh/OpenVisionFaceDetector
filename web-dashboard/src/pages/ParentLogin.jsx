@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Loader2, Mail, Phone, ShieldCheck, Zap } from 'lucide-react';
+import { Loader2, Mail, ShieldCheck, Zap } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import BrandLogo from '../components/BrandLogo';
 import ThemeSwitch from '../components/ThemeSwitch';
+import InternationalPhoneInput, {
+  extractPhoneDialCode,
+  isValidInternationalPhone,
+  toInternationalPhone,
+} from '../components/InternationalPhoneInput';
 
 const configuredVendor = import.meta.env.VITE_PARENT_VENDOR_ID || '';
 
@@ -39,7 +44,7 @@ const ParentLogin = () => {
     event.preventDefault();
     if (submitted.current || retryAfter > 0) return;
     const digits = mobileNumber.replace(/\D/g, '');
-    if (!studentEmail.trim() || studentEmail.trim().length > 255 || digits.length < 7 || digits.length > 15) {
+    if (!studentEmail.trim() || studentEmail.trim().length > 255 || !mobileNumber.trim() || !isValidInternationalPhone(mobileNumber) || digits.length < 7 || digits.length > 15) {
       setError('Enter the student email address and registered parent mobile number.');
       return;
     }
@@ -47,7 +52,9 @@ const ParentLogin = () => {
     setLoading(true);
     setError('');
     try {
-      const result = await parentLogin(studentEmail, mobileNumber, vendorId);
+      const normalizedMobile = toInternationalPhone(mobileNumber);
+      const countryCode = extractPhoneDialCode(normalizedMobile);
+      const result = await parentLogin(studentEmail, normalizedMobile, vendorId, countryCode);
       if (!result.success) {
         if (result.retryAfter > 0) {
           setError('');
@@ -129,22 +136,19 @@ const ParentLogin = () => {
                 </span>
               </label>
 
-              <label className="block">
+              <div className="block">
                 <span className="mb-2 block text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--text-tertiary)]">Parent's registered mobile number</span>
-                <span className="relative block">
-                  <Phone className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)]" size={18} />
-                  <input
-                    type="tel"
-                    inputMode="tel"
-                    autoComplete="tel"
-                    value={mobileNumber}
-                    onChange={(event) => setMobileNumber(event.target.value)}
-                    placeholder="Enter mobile number"
-                    className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-input)] py-3.5 pl-11 pr-4 text-sm text-[var(--text-primary)] outline-none transition focus:border-violet-500 focus:ring-4 focus:ring-violet-500/10"
-                    required
-                  />
-                </span>
-              </label>
+                <InternationalPhoneInput
+                  value={mobileNumber}
+                  onChange={setMobileNumber}
+                  required
+                  placeholder="Enter mobile number"
+                  className="rounded-xl border-[var(--border-card)] bg-[var(--bg-input)] text-[var(--text-primary)]"
+                />
+                <p className="mt-1.5 text-[11px] text-[var(--text-tertiary)]">
+                  Country code is attached automatically. Both local and +country-code records are matched.
+                </p>
+              </div>
 
               {retryAfter > 0 && (
                 <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">

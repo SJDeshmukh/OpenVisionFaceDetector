@@ -330,10 +330,13 @@ class PostgresCursorWrapper:
                  if table_name not in [
                      'system_users', 'active_sessions', 'system_settings',
                      'audit_logs', 'parent_tokens', 'salary_reauth_tokens',
-                     # This table is keyed by challenge_hash and deliberately
-                     # has no synthetic integer id column.
+                     # These tables are keyed by natural/composite keys or seq
+                     # and deliberately have no synthetic integer id column.
                      'parent_face_challenges',
                      'parent_face_registration_requests',
+                     'academic_promotion_notification_settings',
+                     'face_sync_changes',
+                     'notification_read_receipts',
                  ]:
                      sql_pg += " RETURNING id"
                      auto_returning_added = True

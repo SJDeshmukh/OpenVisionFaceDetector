@@ -11,6 +11,15 @@ from services.login_identity_service import (
     kiosk_vendor_id_for_username,
 )
 from services.login_policy_service import can_use_password_login, uses_passwordless_web_login
+from services.person_scope_service import is_student_vertical, person_type_for
+from services.phone_utils import (
+    digits_only as _phone_digits,
+    is_valid_phone_digits,
+    normalize_phone_storage,
+    phone_search_tail,
+    phones_match,
+    sql_strip_phone_expr,
+)
 from services.tenant_identity_service import tenant_email_exists, tenant_username
 from services.vendor_web_auth_policy_service import (
     allows_password_auth,
@@ -1497,6 +1506,7 @@ def parent_login():
     login_identifier = str(data.get("student_email") or data.get("student_id") or "").strip()
     student_id = login_identifier
     mobile_number = str(data.get("mobile_number") or "").strip()
+    country_code = str(data.get("country_code") or "").strip()
     device_id = str(data.get("device_id") or "").strip()
     vendor_id = data.get("vendor_id")
     fcm_token = data.get("fcm_token")
@@ -1546,15 +1556,12 @@ def parent_login():
             pass
 
         def _digits(s):
-            try:
-                return "".join(ch for ch in str(s or "") if ch.isdigit())
-            except Exception:
-                return ""
-        mobile_digits = _digits(mobile_number)
-        if not 7 <= len(mobile_digits) <= 15:
+            return _phone_digits(s)
+        if not is_valid_phone_digits(mobile_number):
             conn.close()
             return jsonify({"error": "Enter a valid registered mobile number"}), 400
-        mobile_tail = mobile_digits[-10:] if len(mobile_digits) >= 10 else mobile_digits
+        mobile_tail = phone_search_tail(mobile_number, country_code=country_code)
+        normalized_mobile = normalize_phone_storage(mobile_number, country_code=country_code) or mobile_number
         def _row_get(r, idx, key):
             if r is None:
                 return None
@@ -1571,35 +1578,42 @@ def parent_login():
         from utils import extract_parent_info_from_custom_data, extract_student_number_from_custom_data
 
         def _student_email_matches(email, vendor_to_check=None):
-            """Resolve an exact student-email + registered-parent-phone pair."""
+            """Resolve an exact student/resident email + registered-parent-phone pair."""
             normalized_email = normalize_login_email(email)
             is_pg = getattr(conn, "_is_pg", False)
             if is_pg:
-                query = """SELECT id, vendor_id, custom_data, designation
-                             FROM faces
-                            WHERE (student_status IS NULL OR student_status <> 'deleted')
+                query = """SELECT f.id, f.vendor_id, f.custom_data, f.designation, v.vertical
+                             FROM faces f
+                             LEFT JOIN vendors v ON v.id = f.vendor_id
+                            WHERE (f.student_status IS NULL OR f.student_status <> 'deleted')
                               AND (
-                                  LOWER(TRIM(COALESCE(custom_data::jsonb->>'email', ''))) = ? OR
-                                  LOWER(TRIM(COALESCE(custom_data::jsonb->>'Email', ''))) = ? OR
-                                  LOWER(TRIM(COALESCE(custom_data::jsonb->>'student_email', ''))) = ?
+                                  LOWER(TRIM(COALESCE(f.custom_data::jsonb->>'email', ''))) = ? OR
+                                  LOWER(TRIM(COALESCE(f.custom_data::jsonb->>'Email', ''))) = ? OR
+                                  LOWER(TRIM(COALESCE(f.custom_data::jsonb->>'student_email', ''))) = ? OR
+                                  LOWER(TRIM(COALESCE(f.custom_data::jsonb->>'resident_email', ''))) = ?
                               )"""
             else:
-                query = """SELECT id, vendor_id, custom_data, designation
-                             FROM faces
-                            WHERE (student_status IS NULL OR student_status <> 'deleted')
-                              AND json_valid(custom_data) = 1
+                query = """SELECT f.id, f.vendor_id, f.custom_data, f.designation, v.vertical
+                             FROM faces f
+                             LEFT JOIN vendors v ON v.id = f.vendor_id
+                            WHERE (f.student_status IS NULL OR f.student_status <> 'deleted')
+                              AND json_valid(f.custom_data) = 1
                               AND (
-                                  LOWER(TRIM(COALESCE(json_extract(custom_data, '$.email'), ''))) = ? OR
-                                  LOWER(TRIM(COALESCE(json_extract(custom_data, '$.Email'), ''))) = ? OR
-                                  LOWER(TRIM(COALESCE(json_extract(custom_data, '$.student_email'), ''))) = ?
+                                  LOWER(TRIM(COALESCE(json_extract(f.custom_data, '$.email'), ''))) = ? OR
+                                  LOWER(TRIM(COALESCE(json_extract(f.custom_data, '$.Email'), ''))) = ? OR
+                                  LOWER(TRIM(COALESCE(json_extract(f.custom_data, '$.student_email'), ''))) = ? OR
+                                  LOWER(TRIM(COALESCE(json_extract(f.custom_data, '$.resident_email'), ''))) = ?
                               )"""
-            params = [normalized_email, normalized_email, normalized_email]
+            params = [normalized_email, normalized_email, normalized_email, normalized_email]
             if vendor_to_check not in (None, ""):
-                query += " AND vendor_id = ?"
+                query += " AND f.vendor_id = ?"
                 params.append(vendor_to_check)
             query += " LIMIT 100"
             c.execute(query, tuple(params))
 
+            non_student_designations = {
+                "faculty", "teacher", "staff", "warden", "rector", "admin", "employee",
+            }
             matches = []
             for candidate in c.fetchall() or []:
                 profile_raw = _row_get(candidate, 2, "custom_data")
@@ -1609,17 +1623,25 @@ def parent_login():
                     continue
                 if not isinstance(profile, dict):
                     continue
-                if not is_student_profile(_row_get(candidate, 3, "designation"), profile):
+                designation_raw = _row_get(candidate, 3, "designation")
+                vertical_raw = _row_get(candidate, 4, "vertical")
+                designation_norm = str(designation_raw or "").strip().lower()
+                is_eligible = is_student_profile(designation_raw, profile) or (
+                    designation_norm not in non_student_designations
+                    and is_student_vertical(vertical_raw)
+                    and person_type_for(profile, None, vertical_raw) == "student"
+                )
+                if not is_eligible:
                     continue
                 profile_emails = {
                     normalize_login_email(profile.get(key))
-                    for key in ("email", "Email", "student_email")
+                    for key in ("email", "Email", "student_email", "resident_email")
                     if profile.get(key)
                 }
                 if normalized_email not in profile_emails:
                     continue
                 parent_phone = extract_parent_info_from_custom_data(profile).get("phone")
-                if not parent_phone or _digits(parent_phone)[-10:] != mobile_tail:
+                if not parent_phone or not phones_match(mobile_number, parent_phone, country_code=country_code):
                     continue
                 student_number = extract_student_number_from_custom_data(profile)
                 if not student_number:
@@ -1642,21 +1664,23 @@ def parent_login():
             resolved_person_id, vendor_id, student_id = email_matches[0]
         elif not vendor_id:
             is_pg = getattr(conn, "_is_pg", False)
+            phone_sql = sql_strip_phone_expr("phone", is_pg)
+            custom_sql = sql_strip_phone_expr("custom_data::text" if is_pg else "custom_data", is_pg)
             if is_pg:
                 c.execute(
-                    """SELECT id, vendor_id, phone, custom_data FROM faces
+                    f"""SELECT id, vendor_id, phone, custom_data FROM faces
                        WHERE (student_status IS NULL OR student_status <> 'deleted')
                          AND custom_data::text LIKE %s
-                         AND (phone LIKE %s OR custom_data::text LIKE %s)
+                         AND ({phone_sql} LIKE %s OR {custom_sql} LIKE %s)
                        LIMIT 100""",
                     (f"%{student_id}%", f"%{mobile_tail}%", f"%{mobile_tail}%"),
                 )
             else:
                 c.execute(
-                    """SELECT id, vendor_id, phone, custom_data FROM faces
+                    f"""SELECT id, vendor_id, phone, custom_data FROM faces
                        WHERE (student_status IS NULL OR student_status <> 'deleted')
                          AND custom_data LIKE ?
-                         AND (phone LIKE ? OR custom_data LIKE ?)
+                         AND ({phone_sql} LIKE ? OR {custom_sql} LIKE ?)
                        LIMIT 100""",
                     (f"%{student_id}%", f"%{mobile_tail}%", f"%{mobile_tail}%"),
                 )
@@ -1677,7 +1701,7 @@ def parent_login():
                     phone_values.extend(profile.get(key) for key in (
                         "student_phone", "mobile_number", "phone",
                     ))
-                if any(_digits(value)[-10:] == mobile_tail for value in phone_values if value):
+                if any(phones_match(mobile_number, value, country_code=country_code) for value in phone_values if value):
                     matches.append((_row_get(candidate, 0, "id"), _row_get(candidate, 1, "vendor_id")))
             unique_matches = {(int(person_id), int(candidate_vendor)) for person_id, candidate_vendor in matches}
             if len(unique_matches) != 1:
@@ -1698,15 +1722,17 @@ def parent_login():
             # Search both faces.phone and custom_data (school/hostel may store phone
             # as 'student_phone' inside custom_data rather than the core phone column).
             is_pg = getattr(conn, "_is_pg", False)
+            phone_sql = sql_strip_phone_expr("phone", is_pg)
+            custom_sql = sql_strip_phone_expr("custom_data::text" if is_pg else "custom_data", is_pg)
             try:
                 if is_pg:
                     c.execute(
-                        "SELECT id, phone, custom_data FROM faces WHERE vendor_id = %s AND (phone LIKE %s OR custom_data::text LIKE %s)",
+                        f"SELECT id, phone, custom_data FROM faces WHERE vendor_id = %s AND ({phone_sql} LIKE %s OR {custom_sql} LIKE %s)",
                         (vendor_to_check, f"%{mobile_tail}%", f"%{mobile_tail}%")
                     )
                 else:
                     c.execute(
-                        "SELECT id, phone, custom_data FROM faces WHERE vendor_id = ? AND (phone LIKE ? OR custom_data LIKE ?)",
+                        f"SELECT id, phone, custom_data FROM faces WHERE vendor_id = ? AND ({phone_sql} LIKE ? OR {custom_sql} LIKE ?)",
                         (vendor_to_check, f"%{mobile_tail}%", f"%{mobile_tail}%")
                     )
                 candidates2 = c.fetchall() or []
@@ -1733,33 +1759,35 @@ def parent_login():
         candidates = c.fetchall() or []
         for r in candidates:
             cp = _row_get(r, 3, "contact_phone")
-            cp_tail = _digits(cp)[-10:]
-            if mobile_tail and cp_tail == mobile_tail:
+            if cp and phones_match(mobile_number, cp, country_code=country_code):
                 row = r
                 actual_vendor_id = _row_get(r, 1, "vendor_id")
                 break
         if row and actual_vendor_id:
             try:
                 is_pg = getattr(conn, "_is_pg", False)
+                phone_sql = sql_strip_phone_expr("phone", is_pg)
+                custom_sql = sql_strip_phone_expr("custom_data::text" if is_pg else "custom_data", is_pg)
                 if is_pg:
-                    c.execute("""
+                    c.execute(f"""
                         SELECT id, custom_data, phone FROM faces 
                         WHERE vendor_id = %s AND (student_status IS NULL OR student_status <> 'deleted')
                           AND (
                               custom_data::jsonb->>'student_id' ILIKE %s OR 
                               custom_data::jsonb->>'id_number' ILIKE %s OR
-                              phone LIKE %s OR 
-                              custom_data::text LIKE %s
+                              {phone_sql} LIKE %s OR 
+                              {custom_sql} LIKE %s
                           )
                     """, (actual_vendor_id, str(student_id).strip(), str(student_id).strip(), f"%{mobile_tail}%", f"%{mobile_tail}%"))
                 else:
-                    c.execute("""
+                    c.execute(f"""
                         SELECT id, custom_data, phone FROM faces 
                         WHERE vendor_id = ? AND (student_status IS NULL OR student_status <> 'deleted')
                           AND (
                               json_extract(custom_data, '$.student_id') LIKE ? OR
-                              phone LIKE ? OR 
-                              custom_data LIKE ?
+                              json_extract(custom_data, '$.id_number') LIKE ? OR
+                              {phone_sql} LIKE ? OR 
+                              {custom_sql} LIKE ?
                           )
                     """, (actual_vendor_id, str(student_id).strip(), str(student_id).strip(), f"%{mobile_tail}%", f"%{mobile_tail}%"))
                 rows = c.fetchall() or []
@@ -1792,26 +1820,28 @@ def parent_login():
         if row and vendor_id and actual_vendor_id and str(actual_vendor_id) != str(vendor_id):
             try:
                 is_pg = getattr(conn, "_is_pg", False)
+                phone_sql = sql_strip_phone_expr("phone", is_pg)
+                custom_sql = sql_strip_phone_expr("custom_data::text" if is_pg else "custom_data", is_pg)
                 if is_pg:
-                    c.execute("""
+                    c.execute(f"""
                         SELECT id, custom_data FROM faces 
                         WHERE vendor_id = %s AND (student_status IS NULL OR student_status <> 'deleted')
                           AND (
                               custom_data::jsonb->>'student_id' ILIKE %s OR 
                               custom_data::jsonb->>'id_number' ILIKE %s OR
-                              phone LIKE %s OR 
-                              custom_data::text LIKE %s
+                              {phone_sql} LIKE %s OR 
+                              {custom_sql} LIKE %s
                           )
                     """, (vendor_id, str(student_id).strip(), str(student_id).strip(), f"%{mobile_tail}%", f"%{mobile_tail}%"))
                 else:
-                    c.execute("""
+                    c.execute(f"""
                         SELECT id, custom_data FROM faces 
                         WHERE vendor_id = ? AND (student_status IS NULL OR student_status <> 'deleted')
                           AND (
                               json_extract(custom_data, '$.student_id') LIKE ? OR
                               json_extract(custom_data, '$.id_number') LIKE ? OR
-                              phone LIKE ? OR 
-                              custom_data LIKE ?
+                              {phone_sql} LIKE ? OR 
+                              {custom_sql} LIKE ?
                           )
                     """, (vendor_id, str(student_id).strip(), str(student_id).strip(), f"%{mobile_tail}%", f"%{mobile_tail}%"))
                 vv = c.fetchall() or []
@@ -1843,51 +1873,56 @@ def parent_login():
                 row = None
                 actual_vendor_id = None
         if not row:
-            is_pg = getattr(conn, "_is_pg", False)
-            # Search faces with the provided vendor_id strictly
-            # Search both phone column and custom_data JSON
-            if is_pg:
-                c.execute("""
-                    SELECT id, vendor_id, phone, custom_data FROM faces 
-                    WHERE vendor_id = %s AND (
-                        phone LIKE %s OR 
-                        custom_data::text LIKE %s
-                    )
-                """, (vendor_id, f"%{mobile_tail}%", f"%{mobile_tail}%"))
+            if resolved_person_id and vendor_id:
+                potential_students = [(resolved_person_id, vendor_id)]
             else:
-                c.execute("""
-                    SELECT id, vendor_id, phone, custom_data FROM faces 
-                    WHERE vendor_id = ? AND (
-                        phone LIKE ? OR 
-                        custom_data LIKE ?
-                    )
-                """, (vendor_id, f"%{mobile_tail}%", f"%{mobile_tail}%"))
-            potential_students = c.fetchall() or []
+                is_pg = getattr(conn, "_is_pg", False)
+                phone_sql = sql_strip_phone_expr("phone", is_pg)
+                custom_sql = sql_strip_phone_expr("custom_data::text" if is_pg else "custom_data", is_pg)
+                # Search faces with the provided vendor_id strictly
+                # Search both phone column and custom_data JSON (ignoring spaces/hyphens)
+                if is_pg:
+                    c.execute(f"""
+                        SELECT id, vendor_id, phone, custom_data FROM faces 
+                        WHERE vendor_id = %s AND (
+                            {phone_sql} LIKE %s OR 
+                            {custom_sql} LIKE %s
+                        )
+                    """, (vendor_id, f"%{mobile_tail}%", f"%{mobile_tail}%"))
+                else:
+                    c.execute(f"""
+                        SELECT id, vendor_id, phone, custom_data FROM faces 
+                        WHERE vendor_id = ? AND (
+                            {phone_sql} LIKE ? OR 
+                            {custom_sql} LIKE ?
+                        )
+                    """, (vendor_id, f"%{mobile_tail}%", f"%{mobile_tail}%"))
+                potential_students = c.fetchall() or []
 
-            def _check_student_match(st_row):
-                try:
-                    c_data_raw = _row_get(st_row, 3, 'custom_data')
-                    if not c_data_raw: return False
-                    sn = extract_student_number_from_custom_data(c_data_raw, search_term=student_id)
-                    if sn.lower() != str(student_id).strip().lower():
-                        return False
-                    parent_phone = extract_parent_info_from_custom_data(c_data_raw).get("phone")
-                    if parent_phone:
-                        return _digits(parent_phone)[-10:] == mobile_tail
+                def _check_student_match(st_row):
                     try:
-                        profile = json.loads(c_data_raw) if isinstance(c_data_raw, str) else (c_data_raw or {})
-                    except (TypeError, ValueError):
-                        profile = {}
-                    phone_values = [_row_get(st_row, 2, "phone")]
-                    if isinstance(profile, dict):
-                        phone_values.extend(profile.get(key) for key in ("student_phone", "mobile_number", "phone"))
-                    return any(_digits(value)[-10:] == mobile_tail for value in phone_values if value)
-                except Exception as e:
-                    import logging
-                    logging.getLogger(__name__).error(f"Error checking student match: {e}")
-                    return False
+                        c_data_raw = _row_get(st_row, 3, 'custom_data')
+                        if not c_data_raw: return False
+                        sn = extract_student_number_from_custom_data(c_data_raw, search_term=student_id)
+                        if sn.lower() != str(student_id).strip().lower():
+                            return False
+                        parent_phone = extract_parent_info_from_custom_data(c_data_raw).get("phone")
+                        if parent_phone:
+                            return phones_match(mobile_number, parent_phone, country_code=country_code)
+                        try:
+                            profile = json.loads(c_data_raw) if isinstance(c_data_raw, str) else (c_data_raw or {})
+                        except (TypeError, ValueError):
+                            profile = {}
+                        phone_values = [_row_get(st_row, 2, "phone")]
+                        if isinstance(profile, dict):
+                            phone_values.extend(profile.get(key) for key in ("student_phone", "mobile_number", "phone"))
+                        return any(phones_match(mobile_number, value, country_code=country_code) for value in phone_values if value)
+                    except Exception as e:
+                        import logging
+                        logging.getLogger(__name__).error(f"Error checking student match: {e}")
+                        return False
 
-            potential_students = [s for s in potential_students if _check_student_match(s)]
+                potential_students = [s for s in potential_students if _check_student_match(s)]
             
             if potential_students:
                 try:
@@ -1898,7 +1933,7 @@ def parent_login():
                     
                     # Ensure parent_users record exists for this vendor/student combo
                     c.execute("INSERT OR IGNORE INTO parent_users (vendor_id, username, student_number, contact_phone, created_at) VALUES (?, ?, ?, ?, ?)", 
-                              (actual_vendor_id, username, student_id, mobile_number, datetime.now()))
+                              (actual_vendor_id, username, student_id, normalized_mobile, datetime.now()))
                     conn.commit()
                     
                     # Fetch the newly created or existing record
@@ -1921,11 +1956,11 @@ def parent_login():
         face_template = _row_get(row, 5, "face_template")
         face_server_template = _row_get(row, 6, "face_server_template")
         face_image = _row_get(row, 7, "face_image")
-        if mobile_tail and _digits(stored_mobile)[-10:] != mobile_tail:
+        if not phones_match(mobile_number, stored_mobile, country_code=country_code):
             if resolved_person_id:
                 c.execute(
                     "UPDATE parent_users SET contact_phone = ? WHERE id = ? AND vendor_id = ?",
-                    (mobile_number, parent_id, actual_vendor_id),
+                    (normalized_mobile, parent_id, actual_vendor_id),
                 )
                 conn.commit()
             else:
