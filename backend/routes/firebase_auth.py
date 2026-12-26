@@ -32,6 +32,7 @@ from services.login_identity_service import (
 from services.staff_navigation_service import load_staff_nav_items_for_features
 from services.display_id_service import acquire_vendor_mutation_locks
 from services.subscription_capacity_service import SubscriptionCapacityError, assert_capacity
+from services.tenant_identity_service import supports_login_email, tenant_username
 from services.vendor_web_auth_policy_service import (
     allows_google_sso_for_role,
     get_vendor_web_auth_mode,
@@ -210,26 +211,70 @@ def _resolve_account(conn, identity, requested_vendor_id=None):
 
     email = identity["email"]
     registered = _registered_accounts(cursor, email)
+    staff_matches = _find_staff_matches(cursor, email)
+    face_matches = _find_face_matches(cursor, conn, email)
+
     if requested_vendor_id is not None:
         registered = [
             row for row in registered
             if row.get("vendor_id") is not None and int(row["vendor_id"]) == int(requested_vendor_id)
         ]
-        if not registered:
+        staff_matches = [row for row in staff_matches if int(row.get("vendor_id") or 0) == int(requested_vendor_id)]
+        face_matches = [row for row in face_matches if int(row.get("vendor_id") or 0) == int(requested_vendor_id)]
+        if not registered and not staff_matches and not face_matches:
             raise LookupError("This Google email is not registered for the selected organization.")
-    elif len(registered) > 1:
-        raise AccountSelectionRequired([
-            {
-                "vendor_id": row.get("vendor_id"),
-                "organization": row.get("company_name") or f"Organization {row.get('vendor_id')}",
+    else:
+        org_choices = []
+        seen_vendors = set()
+        for row in registered:
+            vid = row.get("vendor_id")
+            if vid is not None:
+                seen_vendors.add(int(vid))
+            org_choices.append({
+                "vendor_id": vid,
+                "organization": row.get("company_name") or f"Organization {vid}",
                 "vertical": row.get("vertical"),
                 "role": row.get("role"),
-            }
-            for row in registered
-        ])
+            })
+        extra_vids = {
+            int(row["vendor_id"])
+            for row in (staff_matches + face_matches)
+            if row.get("vendor_id") is not None and int(row["vendor_id"]) not in seen_vendors
+        }
+        if extra_vids:
+            ph = ", ".join("?" for _ in extra_vids)
+            cursor.execute(f"SELECT id, company_name, vertical FROM vendors WHERE id IN ({ph})", tuple(sorted(extra_vids)))
+            vmap = {}
+            for vrow in cursor.fetchall() or []:
+                vd = _row_dict(vrow, ["id", "company_name", "vertical"])
+                vmap[int(vd["id"])] = vd
+            for row in staff_matches:
+                vid = int(row["vendor_id"]) if row.get("vendor_id") is not None else None
+                if vid is not None and vid not in seen_vendors:
+                    seen_vendors.add(vid)
+                    vinfo = vmap.get(vid, {})
+                    org_choices.append({
+                        "vendor_id": vid,
+                        "organization": vinfo.get("company_name") or f"Organization {vid}",
+                        "vertical": vinfo.get("vertical"),
+                        "role": row.get("role") or "staff",
+                    })
+            for row in face_matches:
+                vid = int(row["vendor_id"]) if row.get("vendor_id") is not None else None
+                if vid is not None and vid not in seen_vendors:
+                    seen_vendors.add(vid)
+                    vinfo = vmap.get(vid, {})
+                    inferred_role = "student" if is_student_profile(row.get("designation"), row.get("custom_data")) else "user"
+                    org_choices.append({
+                        "vendor_id": vid,
+                        "organization": vinfo.get("company_name") or f"Organization {vid}",
+                        "vertical": vinfo.get("vertical"),
+                        "role": inferred_role,
+                    })
+        if len(org_choices) > 1:
+            raise AccountSelectionRequired(org_choices)
+
     account = registered[0] if registered else None
-    staff_matches = _find_staff_matches(cursor, email)
-    face_matches = _find_face_matches(cursor, conn, email)
     selected_vendor_id = account.get("vendor_id") if account else requested_vendor_id
     if selected_vendor_id is not None:
         staff_matches = [row for row in staff_matches if int(row.get("vendor_id") or 0) == int(selected_vendor_id)]
@@ -268,40 +313,79 @@ def _resolve_account(conn, identity, requested_vendor_id=None):
         staff = staff_matches[0]
         acquire_vendor_mutation_locks(conn, [staff["vendor_id"]])
         assert_capacity(conn, staff["vendor_id"], "staff_users")
-        cursor.execute(
-            """INSERT INTO system_users
-                   (username, password, password_plain, role, vendor_id, person_id,
-                    has_set_password, force_password_change)
-               VALUES (?, ?, NULL, 'staff', ?, NULL, 1, 0)""",
-            (email, hash_password(secrets.token_urlsafe(48)), staff["vendor_id"]),
-        )
-        account = _find_system_user(cursor, email)
-    elif face_matches:
-        face = face_matches[0]
-        role = "student" if is_student_profile(face.get("designation"), face.get("custom_data")) else "user"
-        if role == "student":
+        account_key = tenant_username(conn, staff["vendor_id"], email)
+        if supports_login_email(conn):
             cursor.execute(
                 """INSERT INTO system_users
-                       (username, password, password_plain, role, vendor_id, person_id,
+                       (username, login_email, password, password_plain, role, vendor_id, person_id,
                         has_set_password, force_password_change)
-                   VALUES (?, NULL, NULL, ?, ?, ?, 0, 0)""",
-                (email, role, face["vendor_id"], face["id"]),
+                   VALUES (?, ?, ?, NULL, 'staff', ?, NULL, 1, 0)""",
+                (account_key, email, hash_password(secrets.token_urlsafe(48)), staff["vendor_id"]),
             )
         else:
             cursor.execute(
                 """INSERT INTO system_users
                        (username, password, password_plain, role, vendor_id, person_id,
                         has_set_password, force_password_change)
-                   VALUES (?, ?, NULL, ?, ?, ?, 1, 0)""",
-                (
-                    email,
-                    hash_password(secrets.token_urlsafe(48)),
-                    role,
-                    face["vendor_id"],
-                    face["id"],
-                ),
+                   VALUES (?, ?, NULL, 'staff', ?, NULL, 1, 0)""",
+                (account_key, hash_password(secrets.token_urlsafe(48)), staff["vendor_id"]),
             )
-        account = _find_system_user(cursor, email)
+        cursor.execute("SELECT * FROM system_users WHERE LOWER(username) = LOWER(?) LIMIT 1", (account_key,))
+        account = _row_dict(cursor.fetchone())
+    elif face_matches:
+        face = face_matches[0]
+        role = "student" if is_student_profile(face.get("designation"), face.get("custom_data")) else "user"
+        account_key = tenant_username(conn, face["vendor_id"], email)
+        has_le = supports_login_email(conn)
+        if role == "student":
+            if has_le:
+                cursor.execute(
+                    """INSERT INTO system_users
+                           (username, login_email, password, password_plain, role, vendor_id, person_id,
+                            has_set_password, force_password_change)
+                       VALUES (?, ?, NULL, NULL, ?, ?, ?, 0, 0)""",
+                    (account_key, email, role, face["vendor_id"], face["id"]),
+                )
+            else:
+                cursor.execute(
+                    """INSERT INTO system_users
+                           (username, password, password_plain, role, vendor_id, person_id,
+                            has_set_password, force_password_change)
+                       VALUES (?, NULL, NULL, ?, ?, ?, 0, 0)""",
+                    (account_key, role, face["vendor_id"], face["id"]),
+                )
+        else:
+            if has_le:
+                cursor.execute(
+                    """INSERT INTO system_users
+                           (username, login_email, password, password_plain, role, vendor_id, person_id,
+                            has_set_password, force_password_change)
+                       VALUES (?, ?, ?, NULL, ?, ?, ?, 1, 0)""",
+                    (
+                        account_key,
+                        email,
+                        hash_password(secrets.token_urlsafe(48)),
+                        role,
+                        face["vendor_id"],
+                        face["id"],
+                    ),
+                )
+            else:
+                cursor.execute(
+                    """INSERT INTO system_users
+                           (username, password, password_plain, role, vendor_id, person_id,
+                            has_set_password, force_password_change)
+                       VALUES (?, ?, NULL, ?, ?, ?, 1, 0)""",
+                    (
+                        account_key,
+                        hash_password(secrets.token_urlsafe(48)),
+                        role,
+                        face["vendor_id"],
+                        face["id"],
+                    ),
+                )
+        cursor.execute("SELECT * FROM system_users WHERE LOWER(username) = LOWER(?) LIMIT 1", (account_key,))
+        account = _row_dict(cursor.fetchone())
     else:
         raise LookupError(
             "This Google email is not registered in TapInX. Contact your institution administrator."

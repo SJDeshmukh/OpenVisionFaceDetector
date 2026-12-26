@@ -117,7 +117,7 @@ def forgot_password():
         # primary sign-in method; this short-lived code is the recovery path.
         c.execute(
             f"""SELECT username, role, vendor_id FROM system_users
-                WHERE LOWER(TRIM(username)) = LOWER(TRIM({placeholder}))
+                WHERE LOWER(TRIM(COALESCE(NULLIF(login_email, ''), username))) = LOWER(TRIM({placeholder}))
                   AND LOWER(role) IN ('student', 'faculty', 'year_admin', 'branch_admin')
                 LIMIT 1""",
             (email,),
@@ -161,7 +161,7 @@ def forgot_password():
                 send_email(
                     subject,
                     body,
-                    username,
+                    email,
                     vendor_id=vendor_id,
                     email_type="authentication",
                 )
