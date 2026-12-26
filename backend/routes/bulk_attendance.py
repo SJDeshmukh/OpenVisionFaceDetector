@@ -1853,6 +1853,24 @@ def academic_attendance_records():
                 )
             ]
 
+        recorded_lectures = [
+            item for item in lectures if int(item.get("marked_count") or 0) > 0
+        ]
+        if recorded_lectures:
+            lectures = recorded_lectures
+        elif lectures:
+            deduped = []
+            seen_drafts = set()
+            for item in lectures:
+                draft_key = (
+                    str(item.get("subject") or "").strip().lower(),
+                    str(item.get("start_time") or "").strip(),
+                )
+                if draft_key not in seen_drafts:
+                    seen_drafts.add(draft_key)
+                    deduped.append(item)
+            lectures = deduped
+
         selected_lecture = None
         if lecture_id_value:
             selected_lecture = next((item for item in lectures if str(item["id"]) == lecture_id_value), None)

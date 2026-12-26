@@ -734,20 +734,21 @@ const BulkImageAttendance = () => {
   }, [attendanceMode, selectedClass.class_year, selectedClass.division, selectedClass.branch, user?.id]);
 
   const ensureBatch = async () => {
-    // If we have a stored batchId, verify it still exists in the backend
-    if (batchId) {
+    const currentBatchId = batchId || (batchLsKey ? localStorage.getItem(batchLsKey) : '') || '';
+    // Keep reusing the current session batch until the user switches scope or clicks End Session
+    if (currentBatchId) {
       try {
-        const status = await axios.get(`${API_URL}/class-batch/status?batch_id=${batchId}`);
+        const status = await axios.get(`${API_URL}/class-batch/status?batch_id=${currentBatchId}`);
         const batchClassId = status.data?.batch?.class_id;
         const batchExamId = status.data?.batch?.exam_session_id;
         const batchLectureId = status.data?.batch?.lecture_id;
-        const isSubmitted = String(status.data?.batch?.status || '').toLowerCase() === 'submitted';
         const matchesScope = attendanceMode === 'exam'
           ? String(batchExamId || '') === String(selectedExamId || '')
           : ((!selectedClassRecord?.id || String(batchClassId || '') === String(selectedClassRecord.id))
-            && String(batchLectureId || '') === String(selectedLectureId || ''));
-        if (matchesScope && !isSubmitted) {
-          return batchId; // batch is valid for the selected exact class
+            && (!batchLectureId || !selectedLectureId || String(batchLectureId) === String(selectedLectureId)));
+        if (matchesScope) {
+          if (currentBatchId !== batchId) setBatchId(currentBatchId);
+          return currentBatchId; // keep existing processed images & findings in this session
         }
       } catch (e) {
         // Batch is stale/gone; the cleanup below prepares a new draft.

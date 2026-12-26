@@ -136,6 +136,7 @@ const AcademicAttendance = () => {
   }, [matchingClasses, classId]);
   useEffect(() => {
     if (subject && !subjects.includes(subject)) setSubject('');
+    else if (!subject && subjects.length === 1) setSubject(subjects[0]);
   }, [classId, subject, subjects]);
   useEffect(() => {
     if (practicalId && !practicals.some(item => String(item.id) === String(practicalId))) setPracticalId('');
@@ -235,7 +236,7 @@ const AcademicAttendance = () => {
         </SearchableSelect>
         {!examsForDate.length && <p className="text-sm text-slate-500 sm:col-span-2">No examination room is available to this login on the selected date.</p>}
       </div> : !classes.length ? <p className="text-sm text-slate-500">No academic class is assigned to this login yet.</p> : <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3">
-        {['session', 'branch', 'year'].map(key => <SearchableSelect key={key} value={filters[key]} onChange={event => changeFilter(key, event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5 capitalize">
+        {['session', 'branch', 'year'].filter(key => key !== 'year' || options('year').length > 1).map(key => <SearchableSelect key={key} value={filters[key]} onChange={event => changeFilter(key, event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5 capitalize">
           <option value="">Select {scopeLabels[key]}</option>{options(key).map(value => <option key={value} value={value}>{key === 'year' ? `${isTuition ? 'Level' : 'Year'} ${value}` : value}</option>)}
         </SearchableSelect>)}
         {options('semester').length > 0 && <SearchableSelect value={filters.semester} onChange={event => changeFilter('semester', event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All semesters</option>{options('semester').map(value => <option key={value} value={value}>Semester {value}</option>)}</SearchableSelect>}
@@ -246,7 +247,7 @@ const AcademicAttendance = () => {
       {attendanceMode !== 'exam' && classId && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {attendanceMode === 'practical' ? <SearchableSelect value={practicalId} onChange={event => { setPracticalId(event.target.value); setLectureId(''); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All configured practicals</option>{practicals.map(item => <option key={item.id} value={item.id}>{item.name} · {item.subject_name}{item.session_type ? ` · ${item.session_type}` : ''}{item.room ? ` · ${item.room}` : ''}</option>)}</SearchableSelect>
           : <SearchableSelect value={subject} onChange={event => { setSubject(event.target.value); setLectureId(''); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">All configured subjects</option>{subjects.map(value => <option key={value}>{value}</option>)}</SearchableSelect>}
-        {data?.lectures?.length > 1 && <SearchableSelect value={lectureId} onChange={event => { setLectureId(event.target.value); loadAttendance(event.target.value); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">Select {attendanceMode === 'practical' ? 'practical session' : 'lecture'}</option>{data.lectures.map(item => <option key={item.id} value={item.id}>{item.start_time || 'Time not set'} · {item.attendance_title || item.subject}</option>)}</SearchableSelect>}
+        {data?.lectures?.length > 1 && <SearchableSelect value={lectureId} onChange={event => { setLectureId(event.target.value); loadAttendance(event.target.value); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5"><option value="">Select {attendanceMode === 'practical' ? 'practical session' : 'lecture'}</option>{data.lectures.map(item => <option key={item.id} value={item.id}>{item.start_time || 'Time not set'} · {item.attendance_title || item.subject} ({item.present_count || 0} present)</option>)}</SearchableSelect>}
       </div>}
     </section>
     {loading ? <div className="py-16 flex justify-center text-slate-500"><Loader2 className="animate-spin mr-2" />Loading validated attendance…</div> : ((attendanceMode === 'exam' && selectedExam) || (attendanceMode !== 'exam' && data)) && <>
