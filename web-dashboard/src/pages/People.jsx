@@ -76,16 +76,29 @@ const emptyPersonForm = (fields = []) => {
   return values;
 };
 
-const normalizedFieldKey = (field) => String(field?.key || field?.field || '').trim();
-const normalizedFieldIdentity = (field) => normalizedFieldKey(field)
-  // SuperAdmin field IDs are user-defined and may use EmployeeName,
-  // employeeName, employee_name, or "Employee Name" for the same value.
+const normalizeToken = (value) => String(value || '').trim()
   .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
   .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
   .toLowerCase()
   .replace(/[^a-z0-9]+/g, '_')
   .replace(/^_+|_+$/g, '');
-const isNameField = (field) => field?.is_name || ['name', 'full_name', 'student_name', 'employee_name'].includes(normalizedFieldIdentity(field));
+const normalizedFieldKey = (field) => String(field?.key || field?.field || '').trim();
+const normalizedFieldIdentity = (field) => normalizeToken(normalizedFieldKey(field));
+const NAME_FIELD_IDENTITIES = new Set([
+  'name',
+  'full_name',
+  'student_name',
+  'name_of_student',
+  'resident_name',
+  'name_of_resident',
+  'employee_name',
+  'name_of_employee',
+  'person_name',
+  'name_of_person',
+]);
+const isNameField = (field) => Boolean(field?.is_name)
+  || NAME_FIELD_IDENTITIES.has(normalizedFieldIdentity(field))
+  || NAME_FIELD_IDENTITIES.has(normalizeToken(field?.label));
 const isPhoneField = (field) => field?.is_phone || ['phone', 'mobile', 'mobile_number', 'phone_number', 'contact_number'].includes(normalizedFieldIdentity(field));
 const isContactPhoneField = field => {
   const identity = normalizedFieldIdentity(field);
@@ -1165,11 +1178,7 @@ const People = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!nameHeaderObj) {
-      alert(`A name field must be configured by the Superadmin before adding a ${personLabel.toLowerCase()}.`);
-      return;
-    }
-    if (!formData.name) return;
+    if (!formData.name || !String(formData.name).trim()) return;
     if (requiresClassroomAllocation && !formData.class_id) {
       alert(`Please allocate the ${personLabel.toLowerCase()} to a ${groupLabel.toLowerCase()}.`);
       return;

@@ -6,7 +6,14 @@ logger = logging.getLogger(__name__)
 
 _REGISTRATION_FIELD_ALIASES = {
     'full_name': 'name',
+    'student_name': 'name',
+    'name_of_student': 'name',
+    'resident_name': 'name',
+    'name_of_resident': 'name',
     'employee_name': 'name',
+    'name_of_employee': 'name',
+    'person_name': 'name',
+    'name_of_person': 'name',
     'mobile': 'phone',
     'mobile_number': 'phone',
     'phone_number': 'phone',
