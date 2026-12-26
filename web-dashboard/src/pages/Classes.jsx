@@ -464,7 +464,9 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
                 <p className="text-xs text-slate-500 mt-0.5">First configure the academic year, then define the programs available for enrolment.</p>
               </div>
             </div>
-            <ChevronDown size={20} className={`text-slate-400 transition-transform ${showAcademicSetup ? 'rotate-180' : ''}`} />
+            <span className="p-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-600">
+              <ChevronDown size={18} className={`transition-transform ${showAcademicSetup ? 'rotate-180' : ''}`} />
+            </span>
           </button>}
           {showAcademicSetup && (
             <div className={`${lifecycleOnly ? '' : 'border-t border-slate-100 bg-slate-50/50 p-5'} space-y-5`}>
@@ -647,19 +649,59 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
                 <p className="text-xs text-slate-500">Define subjects per year & branch for reuse</p>
               </div>
             </div>
-            <ChevronDown size={20} className={`text-slate-400 transition-transform ${showMasterPanel ? 'rotate-180' : ''}`} />
+            <span className="p-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-600">
+              <ChevronDown size={18} className={`transition-transform ${showMasterPanel ? 'rotate-180' : ''}`} />
+            </span>
           </button>
 
           {showMasterPanel && (
             <div className="p-6 border-t border-slate-100 space-y-6 bg-slate-50/50">
               <form onSubmit={addMasterSubject} className="flex flex-wrap gap-3 items-end">
-                <div className="flex-1 min-w-[120px]">
+                <div className="flex-1 min-w-[140px]">
                   <label className="block text-xs font-semibold text-slate-500 mb-1 uppercase tracking-wider">Year</label>
-                  <input className="w-full p-2 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="e.g. 1st Year" value={masterForm.class_year} onChange={e => setMasterForm({...masterForm, class_year: e.target.value})} />
+                  <input list="master-year-options" className="w-full p-2 border border-slate-200 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="e.g. 1st Year or 1" value={masterForm.class_year} onChange={e => setMasterForm({...masterForm, class_year: e.target.value})} />
+                  <datalist id="master-year-options">
+                    {Array.from(new Set([
+                      ...activePrograms.flatMap(p => Array.from({ length: Number(p.duration_years) || 0 }, (_, idx) => String(idx + 1))),
+                      ...items.map(it => String(it.class_year || '').trim()).filter(Boolean),
+                    ])).map(yr => <option key={yr} value={yr} />)}
+                  </datalist>
                 </div>
-                <div className="flex-1 min-w-[120px]">
-                  <label className="block text-xs font-semibold text-slate-500 mb-1 uppercase tracking-wider">Branch</label>
-                  <input className="w-full p-2 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="e.g. CSE" value={masterForm.branch} onChange={e => setMasterForm({...masterForm, branch: e.target.value})} />
+                <div className="flex-1 min-w-[180px]">
+                  <label className="block text-xs font-semibold text-slate-500 mb-1 uppercase tracking-wider">Branch / Program</label>
+                  {(() => {
+                    const programOptions = activePrograms.map(p => ({
+                      value: String(p.code || '').trim(),
+                      label: p.name && p.name !== p.code ? `${p.code} — ${p.name}` : String(p.code || ''),
+                    })).filter(o => o.value);
+                    const seenValues = new Set(programOptions.map(o => o.value.toLowerCase()));
+                    const classBranchOptions = Array.from(new Set(
+                      items.map(it => String(it.branch || '').trim()).filter(Boolean)
+                    ))
+                      .filter(b => !seenValues.has(b.toLowerCase()))
+                      .map(b => ({ value: b, label: b }));
+                    const currentVal = String(masterForm.branch || '').trim();
+                    const hasCurrent = !currentVal || [...programOptions, ...classBranchOptions].some(o => o.value.toLowerCase() === currentVal.toLowerCase());
+                    const branchOptions = [
+                      ...programOptions,
+                      ...classBranchOptions,
+                      ...(!hasCurrent ? [{ value: currentVal, label: currentVal }] : []),
+                    ];
+                    return branchOptions.length > 0 ? (
+                      <select
+                        className="w-full p-2 border border-slate-200 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                        value={masterForm.branch}
+                        onChange={e => setMasterForm({ ...masterForm, branch: e.target.value })}
+                      >
+                        <option value="">Any Branch / Program</option>
+                        {branchOptions.map(opt => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input className="w-full p-2 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="e.g. CSE" value={masterForm.branch} onChange={e => setMasterForm({...masterForm, branch: e.target.value})} />
+                    );
+                  })()}
                 </div>
                 <div className="flex-[2] min-w-[200px]">
                   <label className="block text-xs font-semibold text-slate-500 mb-1 uppercase tracking-wider">Subject Name *</label>

@@ -652,6 +652,35 @@ def _ensure_faculty_scope_classes(conn, vendor_id, username=None):
     return created
 
 
+def _resolve_faculty_identities(cursor, vendor_id, username):
+    """Return canonical username plus lowercased (username, login_email) variants for one tenant account."""
+    raw = str(username or "").strip().lower()
+    variants = {raw} if raw else set()
+    canonical = raw
+    if not raw or vendor_id is None:
+        return canonical, variants
+    try:
+        cursor.execute(
+            """SELECT username, login_email FROM system_users
+               WHERE vendor_id = ?
+                 AND (LOWER(username) = LOWER(?) OR LOWER(COALESCE(NULLIF(login_email, ''), username)) = LOWER(?))
+               LIMIT 1""",
+            (vendor_id, raw, raw),
+        )
+        row = cursor.fetchone()
+    except Exception:
+        row = None
+    if row:
+        u = str(row["username"] if hasattr(row, "keys") else row[0] or "").strip().lower()
+        le = str(row["login_email"] if hasattr(row, "keys") else row[1] or "").strip().lower()
+        if u:
+            canonical = u
+            variants.add(u)
+        if le:
+            variants.add(le)
+    return canonical, variants
+
+
 def list_faculty_assigned_classes(conn, vendor_id, username, include_archived=False):
     """Return a faculty login's classes and subjects from normalized assignments.
 
@@ -660,17 +689,20 @@ def list_faculty_assigned_classes(conn, vendor_id, username, include_archived=Fa
     mapping step. Legacy class assignments remain supported during migration.
     """
     ensure_academic_access_tables(conn)
-    if _ensure_faculty_scope_classes(conn, vendor_id, username):
+    canonical_username, identity_variants = _resolve_faculty_identities(conn.cursor(), vendor_id, username)
+    if _ensure_faculty_scope_classes(conn, vendor_id, canonical_username):
         # Compatibility backfill for scope assignments created before default
         # no-division cohorts were introduced.
         conn.commit()
     cursor = conn.cursor()
+    ident_list = sorted(identity_variants) or [str(username or "").strip().lower()]
+    ident_placeholders = ", ".join("?" for _ in ident_list)
     active_clause = "" if include_archived else " AND (c.academic_session_id IS NULL OR c.status = 'ACTIVE')"
     cursor.execute(
-        """WITH assigned_subjects AS (
+        f"""WITH assigned_subjects AS (
                SELECT a.vendor_id, a.class_id, a.faculty_username, a.subject_name
                FROM faculty_academic_assignments a
-               WHERE a.vendor_id = ? AND LOWER(a.faculty_username) = LOWER(?)
+               WHERE a.vendor_id = ? AND LOWER(a.faculty_username) IN ({ident_placeholders})
                UNION
                SELECT a.vendor_id, c2.id, a.faculty_username, a.subject_name
                FROM academic_faculty_scope_assignments a
@@ -679,11 +711,11 @@ def list_faculty_assigned_classes(conn, vendor_id, username, include_archived=Fa
                  AND c2.program_id = a.program_id
                  AND c2.year_of_study = a.year_of_study
                  AND (a.semester IS NULL OR c2.semester = a.semester)
-               WHERE a.vendor_id = ? AND LOWER(a.faculty_username) = LOWER(?)
+               WHERE a.vendor_id = ? AND LOWER(a.faculty_username) IN ({ident_placeholders})
                UNION
                SELECT ap.vendor_id, ap.class_id, ap.faculty_username, ap.subject_name
                FROM academic_practicals ap
-               WHERE ap.vendor_id = ? AND LOWER(ap.faculty_username) = LOWER(?)
+               WHERE ap.vendor_id = ? AND LOWER(ap.faculty_username) IN ({ident_placeholders})
                  AND ap.status = 'ACTIVE'
            )
            SELECT c.id, c.class_year, c.division, c.branch, c.label,
@@ -696,7 +728,7 @@ def list_faculty_assigned_classes(conn, vendor_id, username, include_archived=Fa
            LEFT JOIN academic_programs p ON p.id = c.program_id AND p.vendor_id = c.vendor_id
            WHERE c.vendor_id = ?""" + active_clause +
         " ORDER BY c.year_of_study, c.semester, c.division, a.subject_name",
-        (vendor_id, username, vendor_id, username, vendor_id, username, vendor_id),
+        (vendor_id, *ident_list, vendor_id, *ident_list, vendor_id, *ident_list, vendor_id),
     )
     columns = [
         "id", "class_year", "division", "branch", "label", "academic_session_id",
@@ -729,7 +761,6 @@ def list_faculty_assigned_classes(conn, vendor_id, username, include_archived=Fa
         (vendor_id,),
     )
     legacy_columns = columns[:13] + ["legacy_mapped_subjects"]
-    normalized_username = str(username or "").strip().lower()
     for row in cursor.fetchall() or []:
         item = _dict(row, legacy_columns)
         try:
@@ -739,7 +770,7 @@ def list_faculty_assigned_classes(conn, vendor_id, username, include_archived=Fa
         matches = [
             {"subject": str(mapping.get("subject") or "").strip(), "faculty": str(mapping.get("faculty") or "").strip()}
             for mapping in legacy_mappings if isinstance(mapping, dict)
-            and str(mapping.get("faculty") or "").strip().lower() == normalized_username
+            and str(mapping.get("faculty") or "").strip().lower() in identity_variants
             and str(mapping.get("subject") or "").strip()
         ]
         if not matches:
@@ -758,8 +789,11 @@ def list_faculty_assigned_classes(conn, vendor_id, username, include_archived=Fa
 
 def faculty_can_use_class_subject(cursor, vendor_id, username, class_year, division, branch, subject):
     """Authorize attendance access using class-level or academic-scope assignment."""
+    _, identity_variants = _resolve_faculty_identities(cursor, vendor_id, username)
+    ident_list = sorted(identity_variants) or [str(username or "").strip().lower()]
+    ident_placeholders = ", ".join("?" for _ in ident_list)
     cursor.execute(
-        """SELECT 1 FROM classes cl
+        f"""SELECT cl.mapped_subjects FROM classes cl
            WHERE cl.vendor_id = ?
              AND LOWER(TRIM(COALESCE(cl.class_year, ''))) = LOWER(TRIM(?))
              AND LOWER(TRIM(COALESCE(cl.division, ''))) = LOWER(TRIM(?))
@@ -768,7 +802,7 @@ def faculty_can_use_class_subject(cursor, vendor_id, username, class_year, divis
                EXISTS (
                  SELECT 1 FROM faculty_academic_assignments a
                  WHERE a.vendor_id = cl.vendor_id AND a.class_id = cl.id
-                   AND LOWER(a.faculty_username) = LOWER(?)
+                   AND LOWER(a.faculty_username) IN ({ident_placeholders})
                    AND LOWER(TRIM(a.subject_name)) = LOWER(TRIM(?))
                ) OR EXISTS (
                  SELECT 1 FROM academic_faculty_scope_assignments a
@@ -777,20 +811,45 @@ def faculty_can_use_class_subject(cursor, vendor_id, username, class_year, divis
                    AND a.program_id = cl.program_id
                    AND a.year_of_study = cl.year_of_study
                    AND (a.semester IS NULL OR a.semester = cl.semester)
-                   AND LOWER(a.faculty_username) = LOWER(?)
+                   AND LOWER(a.faculty_username) IN ({ident_placeholders})
                    AND LOWER(TRIM(a.subject_name)) = LOWER(TRIM(?))
                ) OR EXISTS (
                  SELECT 1 FROM academic_practicals p
                  WHERE p.vendor_id = cl.vendor_id AND p.class_id = cl.id
                    AND p.status = 'ACTIVE'
-                   AND LOWER(p.faculty_username) = LOWER(?)
+                   AND LOWER(p.faculty_username) IN ({ident_placeholders})
                    AND LOWER(TRIM(p.subject_name)) = LOWER(TRIM(?))
                )
              ) LIMIT 1""",
         (vendor_id, class_year or "", division or "", branch or "",
-         username, subject or "", username, subject or "", username, subject or ""),
+         *ident_list, subject or "", *ident_list, subject or "", *ident_list, subject or ""),
     )
-    return bool(cursor.fetchone())
+    if cursor.fetchone():
+        return True
+    cursor.execute(
+        """SELECT cl.mapped_subjects FROM classes cl
+           WHERE cl.vendor_id = ?
+             AND LOWER(TRIM(COALESCE(cl.class_year, ''))) = LOWER(TRIM(?))
+             AND LOWER(TRIM(COALESCE(cl.division, ''))) = LOWER(TRIM(?))
+             AND LOWER(TRIM(COALESCE(cl.branch, ''))) = LOWER(TRIM(?))""",
+        (vendor_id, class_year or "", division or "", branch or ""),
+    )
+    wanted_subject = str(subject or "").strip().lower()
+    for row in cursor.fetchall() or []:
+        raw_ms = row["mapped_subjects"] if hasattr(row, "keys") else row[0]
+        try:
+            mappings = json.loads(raw_ms or "[]")
+        except (TypeError, ValueError):
+            mappings = []
+        for mapping in mappings:
+            if not isinstance(mapping, dict):
+                continue
+            if (
+                str(mapping.get("faculty") or "").strip().lower() in identity_variants
+                and str(mapping.get("subject") or "").strip().lower() == wanted_subject
+            ):
+                return True
+    return False
 
 
 def faculty_can_access_class(conn, vendor_id, username, class_id=None, class_year="", division="", branch=""):
@@ -2537,17 +2596,30 @@ def sync_class_faculty_assignments(conn, vendor_id, class_id, mapped_subjects, a
         key = (faculty, subject.lower())
         if not faculty or not subject or len(subject) > 150 or key in seen:
             continue
-        cursor.execute(
-            "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) IN ('faculty', 'branch_admin', 'year_admin')",
-            (faculty, vendor_id),
-        )
-        if not cursor.fetchone():
+        try:
+            cursor.execute(
+                """SELECT username FROM system_users
+                   WHERE vendor_id = ?
+                     AND (LOWER(username) = LOWER(?) OR LOWER(COALESCE(NULLIF(login_email, ''), username)) = LOWER(?))
+                     AND LOWER(role) IN ('faculty', 'branch_admin', 'year_admin', 'hod', 'staff', 'warden')
+                   LIMIT 1""",
+                (vendor_id, faculty, faculty),
+            )
+            found = cursor.fetchone()
+        except Exception:
+            cursor.execute(
+                "SELECT username FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) IN ('faculty', 'branch_admin', 'year_admin', 'hod', 'staff', 'warden') LIMIT 1",
+                (faculty, vendor_id),
+            )
+            found = cursor.fetchone()
+        if not found:
             continue
+        resolved_faculty = str(found["username"] if hasattr(found, "keys") else found[0] or faculty).strip().lower()
         cursor.execute(
             """INSERT INTO faculty_academic_assignments
                (vendor_id, faculty_username, class_id, subject_name, assigned_by)
                VALUES (?, ?, ?, ?, ?)""",
-            (vendor_id, faculty, class_id, subject, actor),
+            (vendor_id, resolved_faculty, class_id, subject, actor),
         )
         seen.add(key)
 

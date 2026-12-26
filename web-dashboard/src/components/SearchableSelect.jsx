@@ -60,16 +60,20 @@ const SearchableSelect = ({
     if (!rect) return;
     const viewportPadding = 8;
     const availableWidth = Math.max(0, window.innerWidth - (viewportPadding * 2));
-    const menuWidth = Math.min(Math.max(rect.width, 240), availableWidth);
+    const minMenuWidth = Math.min(Math.max(rect.width, 240), availableWidth);
+    const measuredWidth = menuRef.current?.getBoundingClientRect().width || minMenuWidth;
+    const effectiveWidth = Math.min(Math.max(minMenuWidth, measuredWidth), availableWidth);
     const availableBelow = Math.max(0, window.innerHeight - rect.bottom - 12);
     const availableAbove = Math.max(0, rect.top - 12);
     const openAbove = availableBelow < 180 && availableAbove > availableBelow;
     const availableHeight = openAbove ? availableAbove : availableBelow;
     setMenuPosition({
-      left: Math.max(viewportPadding, Math.min(rect.left, window.innerWidth - menuWidth - viewportPadding)),
+      left: Math.max(viewportPadding, Math.min(rect.left, window.innerWidth - effectiveWidth - viewportPadding)),
       top: openAbove ? undefined : rect.bottom + 4,
       bottom: openAbove ? window.innerHeight - rect.top + 4 : undefined,
-      width: menuWidth,
+      minWidth: minMenuWidth,
+      width: 'max-content',
+      maxWidth: availableWidth,
       maxHeight: Math.max(48, Math.min(320, availableHeight)),
     });
   };
@@ -82,6 +86,7 @@ const SearchableSelect = ({
   useEffect(() => {
     if (!open) return undefined;
     positionMenu();
+    const raf = requestAnimationFrame(() => positionMenu());
     const reposition = () => positionMenu();
     const closeOnOutsideClick = (event) => {
       if (!rootRef.current?.contains(event.target) && !menuRef.current?.contains(event.target)) {
@@ -92,11 +97,12 @@ const SearchableSelect = ({
     window.addEventListener('scroll', reposition, true);
     document.addEventListener('mousedown', closeOnOutsideClick);
     return () => {
+      cancelAnimationFrame(raf);
       window.removeEventListener('resize', reposition);
       window.removeEventListener('scroll', reposition, true);
       document.removeEventListener('mousedown', closeOnOutsideClick);
     };
-  }, [open]);
+  }, [open, filteredOptions.length]);
 
   useEffect(() => {
     if (activeIndex >= filteredOptions.length) setActiveIndex(0);
@@ -152,7 +158,7 @@ const SearchableSelect = ({
       ref={rootRef}
       className={`relative min-w-0 max-w-full ${className} ${disabled ? 'cursor-not-allowed opacity-60' : open ? 'cursor-text' : 'cursor-pointer'} ${open ? 'ring-2 ring-blue-500/20' : ''}`}
       style={style}
-      title={title}
+      title={title || selected?.label || undefined}
     >
       {open && <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-blue-500" />}
       <input
@@ -253,10 +259,10 @@ const SearchableSelect = ({
                     event.stopPropagation();
                     choose(option);
                   }}
-                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors ${isActive ? 'bg-blue-50 text-blue-700' : 'hover:bg-slate-50'} ${option.disabled ? 'cursor-not-allowed opacity-45' : ''}`}
+                  className={`flex w-full items-start justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors ${isActive ? 'bg-blue-50 text-blue-700' : 'hover:bg-slate-50'} ${option.disabled ? 'cursor-not-allowed opacity-45' : ''}`}
                 >
-                  <span className="truncate">{option.label || 'None'}</span>
-                  {isSelected && <Check size={15} className="shrink-0 text-blue-600" />}
+                  <span className="whitespace-normal break-words leading-snug">{option.label || 'None'}</span>
+                  {isSelected && <Check size={15} className="mt-0.5 shrink-0 text-blue-600" />}
                 </button>
               </Fragment>
             );
