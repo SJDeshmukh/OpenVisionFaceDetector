@@ -228,6 +228,32 @@ class TestHostelBranchService(unittest.TestCase):
             content = fh.read()
         self.assertIn('if l_s_status in ("left_college", "suspended") or l_enabled == 0:', content)
 
+    def test_hydrate_registration_config_injects_hostel_branch_and_year(self):
+        from services.config_utils import hydrate_registration_config
+
+        c = self.conn.cursor()
+        c.execute("CREATE TABLE vendors (id INTEGER PRIMARY KEY, vertical TEXT, departments TEXT)")
+        c.execute("CREATE TABLE companies (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER, shifts TEXT)")
+        c.execute("INSERT INTO vendors (id, vertical, departments) VALUES (?, 'hostel', '[]')", (self.vendor_id,))
+        c.execute("INSERT INTO vendors (id, vertical, departments) VALUES (?, 'office', '[]')", (999,))
+        create_branch(self.conn, self.vendor_id, {"name": "CSE", "duration_years": 4})
+        create_branch(self.conn, self.vendor_id, {"name": "MBA", "duration_years": 2})
+
+        hydrated = hydrate_registration_config(self.vendor_id, [], conn=self.conn)
+        by_field = {f["field"]: f for f in hydrated}
+        self.assertIn("branch", by_field)
+        self.assertEqual(by_field["branch"]["type"], "select")
+        self.assertEqual(by_field["branch"]["options"], ["CSE", "MBA"])
+        self.assertIn("academic_year", by_field)
+        self.assertEqual(by_field["academic_year"]["type"], "select")
+        self.assertEqual(by_field["academic_year"]["options"], ["Year 1", "Year 2", "Year 3", "Year 4"])
+
+        # Non-hostel vendors are unaffected
+        office_hydrated = hydrate_registration_config(999, [], conn=self.conn)
+        office_fields = {f["field"] for f in office_hydrated}
+        self.assertNotIn("branch", office_fields)
+        self.assertNotIn("academic_year", office_fields)
+
 
 if __name__ == "__main__":
     unittest.main()

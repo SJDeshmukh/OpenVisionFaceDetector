@@ -158,7 +158,7 @@ def normalize_registration_config(config):
             if flag in raw:
                 item[flag] = bool(raw.get(flag))
         options_source = str(raw.get('options_source') or '').strip()
-        if options_source in {'company_shifts', 'leave_departments'}:
+        if options_source in {'company_shifts', 'leave_departments', 'hostel_branches', 'hostel_academic_years'}:
             item['options_source'] = options_source
         options = raw.get('options')
         if not isinstance(options, list):
@@ -194,7 +194,11 @@ def hydrate_registration_config(vendor_id, config, conn=None):
     hydrated_config = []
     cached_depts = None
     cached_shifts = None
+    cached_hostel_branches = None
+    cached_hostel_years = None
     has_shift_field = False
+    has_branch_field = False
+    has_year_field = False
     vendor_vertical = ""
     try:
         vc = conn.cursor()
@@ -207,6 +211,9 @@ def hydrate_registration_config(vendor_id, config, conn=None):
     except Exception:
         vendor_vertical = ""
 
+    if vendor_vertical == 'hostel':
+        cached_hostel_branches, cached_hostel_years = _fetch_hostel_branch_and_year_options(vendor_id, conn)
+
     for field in updated_config:
         if not isinstance(field, dict):
             hydrated_config.append(field)
@@ -216,12 +223,37 @@ def hydrate_registration_config(vendor_id, config, conn=None):
         new_field['type'] = str(new_field.get('type') or 'text').strip().lower() or 'text'
         source = new_field.get('options_source')
         field_name = str(new_field.get('field') or new_field.get('name') or '').strip()
+        canonical_name = canonical_registration_field(field_name)
         if vendor_vertical == 'hostel' and (
             field_name.lower() == 'class_id'
-            or canonical_registration_field(field_name) == 'class_id'
+            or canonical_name == 'class_id'
         ):
             # Room/Block allocation is managed separately on the Hostel Allocation map.
             new_field['required'] = False
+        if vendor_vertical == 'hostel' and canonical_name in {'branch', 'stream', 'course'}:
+            has_branch_field = True
+            existing_opts = new_field.get('options') if isinstance(new_field.get('options'), list) else []
+            merged = []
+            seen_b = set()
+            for opt in [*(cached_hostel_branches or []), *existing_opts]:
+                val = str(opt or '').strip()
+                key = val.casefold()
+                if val and key not in seen_b:
+                    seen_b.add(key)
+                    merged.append(val)
+            new_field['field'] = 'branch'
+            new_field['name'] = 'branch'
+            new_field['type'] = 'select'
+            new_field['options'] = merged
+            new_field['options_source'] = 'hostel_branches'
+        if vendor_vertical == 'hostel' and canonical_name in {'academic_year', 'year', 'class_year', 'year_of_study', 'study_year'}:
+            has_year_field = True
+            new_field['field'] = 'academic_year'
+            new_field['name'] = 'academic_year'
+            new_field['label'] = new_field.get('label') or 'Academic Year'
+            new_field['type'] = 'select'
+            new_field['options'] = list(cached_hostel_years or ['Year 1', 'Year 2', 'Year 3', 'Year 4'])
+            new_field['options_source'] = 'hostel_academic_years'
         is_shift_field = field_name.lower().replace('-', '_').replace(' ', '_') in {
             'shift', 'work_shift'
         }
@@ -249,6 +281,30 @@ def hydrate_registration_config(vendor_id, config, conn=None):
 
         hydrated_config.append(new_field)
 
+    if vendor_vertical == 'hostel':
+        if not has_branch_field and cached_hostel_branches:
+            hydrated_config.append({
+                'field': 'branch',
+                'name': 'branch',
+                'label': 'Branch',
+                'type': 'select',
+                'required': True,
+                'enabled': True,
+                'options_source': 'hostel_branches',
+                'options': list(cached_hostel_branches),
+            })
+        if not has_year_field:
+            hydrated_config.append({
+                'field': 'academic_year',
+                'name': 'academic_year',
+                'label': 'Academic Year',
+                'type': 'select',
+                'required': False,
+                'enabled': True,
+                'options_source': 'hostel_academic_years',
+                'options': list(cached_hostel_years or ['Year 1', 'Year 2', 'Year 3', 'Year 4']),
+            })
+
     if not has_shift_field:
         if cached_shifts is None:
             cached_shifts = _fetch_vendor_shifts(vendor_id, conn)
@@ -267,6 +323,69 @@ def hydrate_registration_config(vendor_id, config, conn=None):
     if conn_internal:
         conn_internal.close()
     return hydrated_config
+
+
+def _fetch_hostel_branch_and_year_options(vendor_id, conn=None):
+    """Return active TapInX hostel branches and dynamic Year 1..max(duration_years) options."""
+    should_close = False
+    if conn is None:
+        from db_factory import get_db_connection
+        conn = get_db_connection()
+        should_close = True
+
+    names = []
+    seen = set()
+    max_duration = 0
+    try:
+        c = conn.cursor()
+        is_pg = bool(getattr(conn, "_is_pg", False))
+        try:
+            if is_pg:
+                c.execute("SAVEPOINT sp_hostel_branches")
+            c.execute(
+                """SELECT name, duration_years FROM hostel_branches
+                    WHERE vendor_id = ? AND COALESCE(is_active, 1) = 1
+                    ORDER BY name ASC""",
+                (vendor_id,),
+            )
+            rows = c.fetchall() or []
+            if is_pg:
+                c.execute("RELEASE SAVEPOINT sp_hostel_branches")
+            for row in rows:
+                b_name = str((row["name"] if hasattr(row, "keys") else row[0]) or "").strip()
+                dur_raw = row["duration_years"] if hasattr(row, "keys") else row[1]
+                try:
+                    dur = int(dur_raw or 0)
+                except (TypeError, ValueError):
+                    dur = 0
+                if dur > max_duration:
+                    max_duration = dur
+                if b_name and b_name.casefold() not in seen:
+                    seen.add(b_name.casefold())
+                    names.append(b_name)
+        except Exception as exc:
+            logger.debug("hostel_branches lookup skipped for vendor %s: %s", vendor_id, exc)
+            if is_pg:
+                try:
+                    c.execute("ROLLBACK TO SAVEPOINT sp_hostel_branches")
+                except Exception:
+                    pass
+
+        for dept in (_fetch_vendor_departments(vendor_id, conn) or []):
+            val = str(dept or "").strip()
+            if val and val.casefold() not in seen:
+                seen.add(val.casefold())
+                names.append(val)
+    except Exception as exc:
+        logger.debug("Could not hydrate hostel branch options for vendor %s: %s", vendor_id, exc)
+    finally:
+        if should_close:
+            conn.close()
+
+    if max_duration < 1:
+        max_duration = 4
+    year_options = [f"Year {i}" for i in range(1, max_duration + 1)]
+    return names, year_options
 
 
 def _fetch_vendor_shifts(vendor_id, conn=None):

@@ -93,6 +93,7 @@ const isContactPhoneField = field => {
 };
 const isClassField = (field) => ['class', 'class_id', 'class_section'].includes(normalizedFieldIdentity(field));
 const isBranchField = (field) => ['branch', 'stream', 'course'].includes(normalizedFieldIdentity(field));
+const isAcademicYearField = (field) => ['academic_year', 'year', 'class_year', 'year_of_study', 'study_year'].includes(normalizedFieldIdentity(field));
 const editableSpreadsheetFieldTypes = [
   { value: 'text', label: 'Text' },
   { value: 'number', label: 'Numerical' },
@@ -955,7 +956,13 @@ const People = () => {
       // the core department column. Read both so older imported residents also
       // populate the single Branch selector when edited.
       ...(isHostel ? {
-        branch: dynamicFields.branch || dynamicFields.Branch || dynamicFields.stream || user.department || ''
+        branch: dynamicFields.branch || dynamicFields.Branch || dynamicFields.stream || user.department || '',
+        academic_year: (() => {
+          const rawYr = dynamicFields.academic_year ?? dynamicFields.year ?? dynamicFields.class_year ?? dynamicFields.year_of_study;
+          if (rawYr === undefined || rawYr === null || String(rawYr).trim() === '') return '';
+          const match = String(rawYr).match(/(\d+)/);
+          return match ? match[1] : '';
+        })(),
       } : {})
     });
     setIsModalOpen(true);
@@ -1217,19 +1224,27 @@ const People = () => {
         delete payload.templates;
       }
 
-      // Set hostel branch and department
-      if (isHostel && formData.branch) {
-        payload.branch = formData.branch;
-        payload.department = formData.branch;
+      // Set hostel branch, department, and academic year
+      if (isHostel) {
         const existingCustom = typeof payload.custom_data === 'string'
           ? JSON.parse(payload.custom_data || '{}')
           : (payload.custom_data || {});
-        payload.custom_data = JSON.stringify({
+        const nextCustom = {
           ...existingCustom,
-          branch: formData.branch,
-          department: formData.branch,
-          person_type: 'student'
-        });
+          person_type: 'student',
+        };
+        if (formData.branch) {
+          payload.branch = formData.branch;
+          payload.department = formData.branch;
+          nextCustom.branch = formData.branch;
+          nextCustom.department = formData.branch;
+        }
+        const normalizedYear = formData.academic_year ? String(formData.academic_year).trim() : '';
+        payload.academic_year = normalizedYear || null;
+        nextCustom.academic_year = normalizedYear || null;
+        nextCustom.year = normalizedYear || null;
+        nextCustom.class_year = normalizedYear || null;
+        payload.custom_data = JSON.stringify(nextCustom);
       }
 
       // Map class_id to scope fields if selected (Prefer these over manual Year/Div inputs)
@@ -1688,6 +1703,7 @@ const People = () => {
     };
 
     (branchField?.options || []).forEach(addValue);
+    (configuredBranches || []).forEach((item) => addValue(item?.name));
     (vendorClasses || []).forEach((item) => addValue(item?.branch));
     (vendorDepartments || []).forEach((item) => addValue(typeof item === 'string' ? item : item?.name));
 
@@ -1703,7 +1719,19 @@ const People = () => {
     addValue(formData.branch);
 
     return Array.from(values).sort((left, right) => left.localeCompare(right));
-  }, [branchField, vendorClasses, vendorDepartments, user?.departments, formData.branch]);
+  }, [branchField, configuredBranches, vendorClasses, vendorDepartments, user?.departments, formData.branch]);
+
+  const hostelModalYearOptions = useMemo(() => {
+    const branchKey = String(formData.branch || '').trim().toLowerCase();
+    const matched = (configuredBranches || []).find(
+      (b) => String(b?.name || '').trim().toLowerCase() === branchKey
+        || (b?.code && String(b.code).trim().toLowerCase() === branchKey),
+    );
+    const maxYears = matched
+      ? Math.max(1, Number(matched.duration_years) || 4)
+      : Math.max(4, ...(configuredBranches || []).map((b) => Number(b?.duration_years) || 0));
+    return Array.from({ length: maxYears }, (_, idx) => String(idx + 1));
+  }, [configuredBranches, formData.branch]);
 
   const tableColumns = useMemo(() => {
     return (registrationColumns || []).filter((col) => {
@@ -2897,8 +2925,8 @@ const People = () => {
               <div className="space-y-4">
                 {registrationColumns.map((col, idx) => {
                   const fieldKey = col.key || col.field;
-                  // Skip core fields to prevent duplication, and skip room/class fields for hostel since allocation is handled separately
-                  if (isNameField(col) || isPhoneField(col) || isClassField(col) || (isHostel && isBranchField(col))) return null;
+                  // Skip core fields to prevent duplication, and skip room/class/year fields for hostel since they are rendered canonically
+                  if (isNameField(col) || isPhoneField(col) || isClassField(col) || (isHostel && (isBranchField(col) || isAcademicYearField(col)))) return null;
 
                   const inputType = col.type || 'text';
                   const options = Array.isArray(col.options) ? col.options : [];
@@ -2958,32 +2986,63 @@ const People = () => {
                   );
                 })}
 
-                {/* Canonical Branch Selection for Hostel Residents */}
+                {/* Canonical Branch & Academic Year Selection for Hostel Residents */}
                 {isHostel && (
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-slate-700">
-                      {branchField?.label || 'Branch'} <span className="text-red-500 ml-1">*</span>
-                    </label>
-                    <div className="relative">
-                      <SearchableSelect
-                        value={formData.branch || ''}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setFormData(prev => ({
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium text-slate-700">
+                        {branchField?.label || 'Branch'} <span className="text-red-500 ml-1">*</span>
+                      </label>
+                      <div className="relative">
+                        <SearchableSelect
+                          value={formData.branch || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const nextBranch = (configuredBranches || []).find(
+                              (b) => String(b?.name || '').trim().toLowerCase() === val.trim().toLowerCase()
+                                || (b?.code && String(b.code).trim().toLowerCase() === val.trim().toLowerCase()),
+                            );
+                            const maxYr = nextBranch ? Math.max(1, Number(nextBranch.duration_years) || 4) : null;
+                            setFormData(prev => ({
+                              ...prev,
+                              branch: val,
+                              department: val,
+                              Department: val,
+                              academic_year: (maxYr && prev.academic_year && Number(prev.academic_year) > maxYr) ? '' : prev.academic_year,
+                            }));
+                          }}
+                          className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                          required
+                        >
+                          <option value="">-- Select Branch --</option>
+                          {hostelBranchOptions.map(br => (
+                            <option key={br} value={br}>{br}</option>
+                          ))}
+                        </SearchableSelect>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium text-slate-700">
+                        Academic Year
+                      </label>
+                      <div className="relative">
+                        <SearchableSelect
+                          value={formData.academic_year || ''}
+                          onChange={(e) => setFormData(prev => ({
                             ...prev,
-                            branch: val,
-                            department: val,
-                            Department: val
-                          }));
-                        }}
-                        className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                        required
-                      >
-                        <option value="">-- Select Branch --</option>
-                        {hostelBranchOptions.map(br => (
-                          <option key={br} value={br}>{br}</option>
-                        ))}
-                      </SearchableSelect>
+                            academic_year: e.target.value,
+                            year: e.target.value,
+                            class_year: e.target.value,
+                          }))}
+                          className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                        >
+                          <option value="">-- Not Set / Completed --</option>
+                          {hostelModalYearOptions.map(yr => (
+                            <option key={yr} value={yr}>Year {yr}</option>
+                          ))}
+                        </SearchableSelect>
+                      </div>
                     </div>
                   </div>
                 )}

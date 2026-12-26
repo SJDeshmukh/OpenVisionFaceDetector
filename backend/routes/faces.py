@@ -839,6 +839,14 @@ def upload_face():
     # (e.g., mobile app UsersFragment registering/updating a face for an
     # already-imported resident) so required fields already stored in custom_data
     # pass registration validation.
+    incoming_year_keys = ("academic_year", "year", "class_year", "year_of_study", "Year")
+    incoming_has_year = ("academic_year" in data) or any(k in custom_dict for k in incoming_year_keys)
+    incoming_year_raw = (
+        data.get("academic_year")
+        if "academic_year" in data
+        else next((custom_dict.get(k) for k in incoming_year_keys if k in custom_dict), None)
+    )
+
     if person_id:
         existing_conn = get_db_connection()
         try:
@@ -967,21 +975,31 @@ def upload_face():
                 }), 400
 
         if vertical == 'hostel':
+            from services.hostel_branch_service import _branch_map, _parse_year_int
+            hostel_b_map = {}
+            try:
+                hostel_b_map = _branch_map(metadata_conn, vendor_id)
+            except Exception:
+                hostel_b_map = {}
+
             student_branch = (
                 data.get("branch")
                 or custom_dict.get("branch")
                 or department
                 or custom_dict.get("Department")
             )
+            matched_hostel_branch = None
             if student_branch and str(student_branch).strip():
                 student_branch_clean = str(student_branch).strip()
             
-                # Validate branch against vendor configured branches
+                # Validate branch against vendor configured branches (including hostel_branches)
                 metadata_cursor.execute(
                     "SELECT DISTINCT branch FROM classes WHERE vendor_id = ? AND branch IS NOT NULL AND branch <> ''",
                     (vendor_id,)
                 )
                 valid_branches = {r[0].strip().lower() for r in metadata_cursor.fetchall() if r[0]}
+                for bk in hostel_b_map.keys():
+                    valid_branches.add(bk.lower())
                 metadata_cursor.execute("SELECT departments FROM vendors WHERE id = ?", (vendor_id,))
                 v_dept_row = metadata_cursor.fetchone()
                 if v_dept_row and v_dept_row[0]:
@@ -997,9 +1015,28 @@ def upload_face():
                         "error": f"Invalid branch '{student_branch_clean}'. Must be one of the vendor's configured branches."
                     }), 400
                 
+                matched_hostel_branch = hostel_b_map.get(student_branch_clean.casefold())
                 custom_dict["branch"] = student_branch_clean
                 if not department:
                     department = student_branch_clean
+
+            # Normalize & validate academic_year for both web and mobile registration payloads
+            if incoming_has_year:
+                if incoming_year_raw is None or str(incoming_year_raw).strip() == "":
+                    custom_dict["academic_year"] = None
+                    custom_dict["year"] = None
+                    custom_dict["class_year"] = None
+                else:
+                    parsed_yr = _parse_year_int(incoming_year_raw)
+                    if parsed_yr is None:
+                        return jsonify({"error": "Academic Year must be between Year 1 and Year 12"}), 400
+                    if matched_hostel_branch and parsed_yr > int(matched_hostel_branch["duration_years"]):
+                        return jsonify({
+                            "error": f"Year {parsed_yr} exceeds {matched_hostel_branch['name']}'s configured duration ({matched_hostel_branch['duration_years']} years)"
+                        }), 400
+                    custom_dict["academic_year"] = str(parsed_yr)
+                    custom_dict["year"] = str(parsed_yr)
+                    custom_dict["class_year"] = str(parsed_yr)
 
         if vendor_id:
             from services.config_utils import load_registration_config, validate_registration_values
@@ -2097,6 +2134,10 @@ def delete_face(name):
             for vid, ids in by_vendor.items():
                 placeholders = ",".join(["?"] * len(ids))
                 _safe_execute(
+                    f"DELETE FROM attendance_events WHERE vendor_id = ? AND (person_id IN ({placeholders}) OR legacy_attendance_id IN (SELECT id FROM attendance WHERE vendor_id = ? AND (name = ? OR person_id IN ({placeholders}))))",
+                    [vid, *ids, vid, name, *ids],
+                )
+                _safe_execute(
                     f"DELETE FROM attendance WHERE vendor_id = ? AND (name = ? OR person_id IN ({placeholders}))",
                     [vid, name, *ids],
                 )
@@ -2591,8 +2632,39 @@ def delete_all_faces():
     c = conn.cursor()
     try:
         acquire_vendor_mutation_locks(conn, [vendor_id])
+        def _safe_delete_all(sql, params, label):
+            sp = f"sp_delall_{label}"
+            is_pg = bool(getattr(conn, "_is_pg", False))
+            try:
+                if is_pg:
+                    c.execute(f"SAVEPOINT {sp}")
+                c.execute(sql, params)
+                if is_pg:
+                    c.execute(f"RELEASE SAVEPOINT {sp}")
+            except Exception as del_err:
+                if is_pg:
+                    c.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+                if is_retryable_transaction_error(del_err):
+                    raise
+                logger.warning("delete_all_faces cleanup skipped step=%s vendor_id=%s: %s", label, vendor_id, del_err)
+
         # 1. Cleanup all related records for this vendor (Students)
+        # Remove ledger rows referencing attendance(id) / faces(id) before deleting attendance.
+        _safe_delete_all("DELETE FROM attendance_events WHERE vendor_id = ?", (vendor_id,), "attendance_events")
         c.execute("DELETE FROM attendance WHERE vendor_id = ?", (vendor_id,))
+        _safe_delete_all("DELETE FROM academic_promotion_items WHERE vendor_id = ?", (vendor_id,), "academic_promo_items")
+        _safe_delete_all("DELETE FROM tuition_promotion_items WHERE vendor_id = ?", (vendor_id,), "tuition_promo_items")
+        _safe_delete_all("DELETE FROM hostel_promotion_items WHERE vendor_id = ?", (vendor_id,), "hostel_promo_items")
+        _safe_delete_all(
+            "DELETE FROM hostel_allocations WHERE vendor_id = ? AND person_id NOT IN (SELECT person_id FROM system_users WHERE vendor_id = ? AND role = 'faculty' AND person_id IS NOT NULL)",
+            (vendor_id, vendor_id),
+            "hostel_allocations",
+        )
+        _safe_delete_all(
+            "UPDATE hostel_beds SET reserved_for_person_id = NULL, reservation_expires_at = NULL WHERE vendor_id = ? AND reserved_for_person_id NOT IN (SELECT person_id FROM system_users WHERE vendor_id = ? AND role = 'faculty' AND person_id IS NOT NULL)",
+            (vendor_id, vendor_id),
+            "hostel_bed_res",
+        )
         c.execute("DELETE FROM student_parents WHERE vendor_id = ?", (vendor_id,))
         c.execute("DELETE FROM leave_requests WHERE vendor_id = ?", (vendor_id,))
         c.execute("DELETE FROM lecture_attendance WHERE vendor_id = ?", (vendor_id,))
