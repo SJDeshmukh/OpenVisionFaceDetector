@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Users, ClipboardList, Video, FileText, Settings,
   Shield, Bell, LogOut, CalendarClock, DollarSign, Activity,
-  Menu, X, FileCheck, Zap, ChevronRight, Building2, GraduationCap, UserCog, BookOpen, MessageCircle, Beaker, DoorOpen
+  Menu, X, FileCheck, Zap, ChevronRight, Building2, BedDouble, GraduationCap, UserCog, BookOpen, MessageCircle, Beaker, DoorOpen
 } from 'lucide-react';
 import { Image as ImageIcon } from 'lucide-react';
 import BrandLogo from './BrandLogo';
@@ -232,15 +232,22 @@ export const Sidebar = ({ isOpen, onClose }) => {
     }
   } else {
     const isStudent = usesStudentRecords(user?.vertical);
+    const hasHostelOccupancy = Boolean(user?.features?.includes('hostel_allocation'));
     navItems = isStudent
       ? [
           { name: 'Attendance',       path: '/attendance',       icon: ClipboardList },
+          ...(hasHostelOccupancy
+            ? [{ name: 'Occupancy Selection', path: '/occupancy-selection', icon: BedDouble }]
+            : []),
           ...(!isTuitionVertical(user?.vertical) && user?.features?.includes('leave_management')
             ? [{ name: 'Leave Management', path: '/leave-management', icon: FileCheck }]
             : []),
         ]
       : [
           { name: 'Attendance',       path: '/attendance',       icon: ClipboardList },
+          ...(hasHostelOccupancy
+            ? [{ name: 'Occupancy Selection', path: '/occupancy-selection', icon: BedDouble }]
+            : []),
           ...(user?.features?.includes('leave_management') ? [{ name: 'Leave Management', path: '/leave-management', icon: FileCheck }] : []),
         ];
   }

@@ -1,4 +1,5 @@
 import SearchableSelect from "../components/SearchableSelect";
+import TuitionPromotionPanel from "../components/TuitionPromotionPanel";
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
@@ -38,6 +39,7 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
   const [showAcademicSetup, setShowAcademicSetup] = useState(Boolean(embedded));
   const [listSessionFilter, setListSessionFilter] = useState('');
   const [listProgramFilter, setListProgramFilter] = useState('');
+  const [showTuitionPromotionModal, setShowTuitionPromotionModal] = useState(false);
 
   const notifyConfigurationChanged = () => {
     if (typeof onConfigurationChanged === 'function') onConfigurationChanged();
@@ -564,7 +566,51 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
                   </aside>
                 </div>
               </section>
-              {academicConfig.sessions.length >= 2 && <div className="flex items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4"><div><h3 className="font-semibold text-indigo-900">Promotion and program completion</h3><p className="text-xs text-indigo-700">Promotions now use a review queue so current enrollments remain unchanged until College Admin approval.</p></div><a href="/promotion-queue" className="whitespace-nowrap rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Open Promotion Queue</a></div>}
+              {isTuition ? (
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4">
+                  <div>
+                    <h3 className="font-semibold text-indigo-900">Dry-run promotion & rollback</h3>
+                    <p className="text-xs text-indigo-700">Preview year-by-year student promotion across programs, guard against duplicate rollovers, and roll back the latest batch if needed.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTuitionPromotionModal(true)}
+                    className="whitespace-nowrap rounded-lg bg-indigo-600 hover:bg-indigo-700 px-4 py-2 text-sm font-semibold text-white"
+                  >
+                    Open Year Promotion
+                  </button>
+                </div>
+              ) : academicConfig.sessions.length >= 2 && (
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4"><div><h3 className="font-semibold text-indigo-900">Promotion and program completion</h3><p className="text-xs text-indigo-700">Promotions now use a review queue so current enrollments remain unchanged until College Admin approval.</p></div><a href="/promotion-queue" className="whitespace-nowrap rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Open Promotion Queue</a></div>
+              )}
+              {isTuition && showTuitionPromotionModal && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+                  <div className="bg-white rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
+                    <div className="px-6 py-4 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between">
+                      <div>
+                        <h2 className="text-lg font-bold text-slate-800">Tuition Year Promotion</h2>
+                        <p className="text-xs text-slate-500">Preview, promote, and roll back student years across your configured programs.</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowTuitionPromotionModal(false)}
+                        className="p-2 rounded-lg text-slate-500 hover:bg-slate-200"
+                      >
+                        <X size={20} />
+                      </button>
+                    </div>
+                    <div className="p-6 overflow-y-auto flex-1">
+                      <TuitionPromotionPanel
+                        onChanged={() => {
+                          fetchAcademicConfig();
+                          fetchItems();
+                          notifyConfigurationChanged();
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -57,4 +57,4 @@ export const FEATURE_TO_SIDEBAR_MAP = {
 };
 
 // Items that are ALWAYS visible regardless of features (Base System)
-export const ALWAYS_VISIBLE_ITEMS = ['Dashboard', 'People', 'Settings', 'Attendance'];
+export const ALWAYS_VISIBLE_ITEMS = ['Dashboard', 'People', 'Settings', 'Attendance', 'Occupancy Selection'];

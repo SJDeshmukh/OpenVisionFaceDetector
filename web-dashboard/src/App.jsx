@@ -40,6 +40,7 @@ import FaceResetRequests from './pages/FaceResetRequests';
 import OwnerAdvances from './pages/OwnerAdvances';
 import HostelAlerts from './pages/HostelAlerts';
 import HostelAllocation from './pages/HostelAllocation';
+import OccupancySelection from './pages/OccupancySelection';
 import LectureParentNotifications from './pages/LectureParentNotifications';
 import PrivacyPolicy from './pages/PrivacyPolicy';
 import WeatherThemeManager from './components/WeatherThemeManager';
@@ -284,6 +285,7 @@ function App() {
                   regular student/user web routes. */}
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'rector', 'hod', 'user', 'student', 'staff']} />}>
                 <Route path="/attendance" element={<StaffNavigationRoute navKey="attendance"><Attendance /></StaffNavigationRoute>} />
+                <Route path="/occupancy-selection" element={<FeatureRoute anyOf={['hostel_allocation']}><OccupancySelection /></FeatureRoute>} />
                 <Route path="/leave-management" element={<StaffNavigationRoute navKey="leave_management"><FeatureRoute anyOf={['leave_management']}><LeaveManagement /></FeatureRoute></StaffNavigationRoute>} />
               </Route>
 

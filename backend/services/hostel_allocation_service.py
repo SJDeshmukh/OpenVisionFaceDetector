@@ -59,17 +59,42 @@ def ensure_tables(conn):
         c = conn.cursor()
         pk = "SERIAL PRIMARY KEY" if pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
         ts = "TIMESTAMP" if pg else "DATETIME"
-        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_buildings (id {pk}, vendor_id INTEGER NOT NULL, name TEXT NOT NULL, code TEXT, sort_order INTEGER NOT NULL DEFAULT 0, eligibility_rules TEXT NOT NULL DEFAULT '{{}}', created_at {ts} DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, name))")
-        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_floors (id {pk}, vendor_id INTEGER NOT NULL, building_id INTEGER NOT NULL, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, eligibility_rules TEXT NOT NULL DEFAULT '{{}}', created_at {ts} DEFAULT CURRENT_TIMESTAMP, UNIQUE(building_id, name))")
-        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_rooms (id {pk}, vendor_id INTEGER NOT NULL, floor_id INTEGER NOT NULL, room_number TEXT NOT NULL, room_type TEXT NOT NULL DEFAULT 'Standard', position_index INTEGER NOT NULL DEFAULT 0, eligibility_rules TEXT NOT NULL DEFAULT '{{}}', created_at {ts} DEFAULT CURRENT_TIMESTAMP, UNIQUE(floor_id, room_number))")
+        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_buildings (id {pk}, vendor_id INTEGER NOT NULL, name TEXT NOT NULL, code TEXT, sort_order INTEGER NOT NULL DEFAULT 0, eligibility_rules TEXT NOT NULL DEFAULT '{{}}', assigned_branches TEXT NOT NULL DEFAULT '[]', created_at {ts} DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, name))")
+        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_floors (id {pk}, vendor_id INTEGER NOT NULL, building_id INTEGER NOT NULL, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, eligibility_rules TEXT NOT NULL DEFAULT '{{}}', assigned_branches TEXT NOT NULL DEFAULT '[]', created_at {ts} DEFAULT CURRENT_TIMESTAMP, UNIQUE(building_id, name))")
+        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_rooms (id {pk}, vendor_id INTEGER NOT NULL, floor_id INTEGER NOT NULL, room_number TEXT NOT NULL, room_type TEXT NOT NULL DEFAULT 'Standard', position_index INTEGER NOT NULL DEFAULT 0, eligibility_rules TEXT NOT NULL DEFAULT '{{}}', assigned_branches TEXT NOT NULL DEFAULT '[]', created_at {ts} DEFAULT CURRENT_TIMESTAMP, UNIQUE(floor_id, room_number))")
         c.execute(f"CREATE TABLE IF NOT EXISTS hostel_beds (id {pk}, vendor_id INTEGER NOT NULL, room_id INTEGER NOT NULL, bed_label TEXT NOT NULL, position_index INTEGER NOT NULL DEFAULT 0, availability_status TEXT NOT NULL DEFAULT 'available', unavailable_reason TEXT, unavailable_note TEXT, unavailable_from DATE, expected_reopening_date DATE, reservation_expires_at {ts}, reserved_for_person_id INTEGER, reservation_note TEXT, updated_at {ts} DEFAULT CURRENT_TIMESTAMP, UNIQUE(room_id, bed_label))")
-        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_allocations (id {pk}, vendor_id INTEGER NOT NULL, person_id INTEGER NOT NULL, bed_id INTEGER NOT NULL, allocated_at {ts} DEFAULT CURRENT_TIMESTAMP, allocated_by TEXT, UNIQUE(vendor_id, person_id), UNIQUE(bed_id))")
-        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_allocation_history (id {pk}, vendor_id INTEGER NOT NULL, person_id INTEGER NOT NULL, action TEXT NOT NULL, previous_bed_id INTEGER, new_bed_id INTEGER, actor_username TEXT, reason TEXT, override_reason TEXT, created_at {ts} DEFAULT CURRENT_TIMESTAMP)")
+        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_allocations (id {pk}, vendor_id INTEGER NOT NULL, person_id INTEGER NOT NULL, bed_id INTEGER NOT NULL, academic_year TEXT, cycle_id INTEGER, allocation_source TEXT NOT NULL DEFAULT 'manual', allocated_at {ts} DEFAULT CURRENT_TIMESTAMP, allocated_by TEXT, UNIQUE(vendor_id, person_id), UNIQUE(bed_id))")
+        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_allocation_history (id {pk}, vendor_id INTEGER NOT NULL, person_id INTEGER NOT NULL, action TEXT NOT NULL, previous_bed_id INTEGER, new_bed_id INTEGER, actor_username TEXT, reason TEXT, override_reason TEXT, academic_year TEXT, created_at {ts} DEFAULT CURRENT_TIMESTAMP)")
         c.execute(f"CREATE TABLE IF NOT EXISTS hostel_staff_permissions (id {pk}, vendor_id INTEGER NOT NULL, username TEXT NOT NULL, building_id INTEGER, access_role TEXT NOT NULL DEFAULT 'viewer', can_export INTEGER NOT NULL DEFAULT 0, can_override_eligibility INTEGER NOT NULL DEFAULT 0, can_view_resident_details INTEGER NOT NULL DEFAULT 0, created_at {ts} DEFAULT CURRENT_TIMESTAMP, updated_at {ts} DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, username, building_id))")
+        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_occupancy_cycles (id {pk}, vendor_id INTEGER NOT NULL, academic_year TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 0, selection_enabled INTEGER NOT NULL DEFAULT 0, opens_at {ts}, closes_at {ts}, hold_duration_seconds INTEGER NOT NULL DEFAULT 300, announcement_sent_at {ts}, status TEXT NOT NULL DEFAULT 'draft', created_by TEXT, created_at {ts} DEFAULT CURRENT_TIMESTAMP, updated_at {ts} DEFAULT CURRENT_TIMESTAMP, UNIQUE(vendor_id, academic_year))")
+        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_allocation_archive (id {pk}, vendor_id INTEGER NOT NULL, cycle_id INTEGER, academic_year TEXT NOT NULL, person_id INTEGER NOT NULL, student_name TEXT, student_id_code TEXT, branch TEXT, building_name TEXT, floor_name TEXT, room_number TEXT, bed_label TEXT, bed_id INTEGER, allocated_at {ts}, allocated_by TEXT, allocation_source TEXT, archived_at {ts} DEFAULT CURRENT_TIMESTAMP, archived_by TEXT, archive_reason TEXT)")
+        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_allocation_requests (id {pk}, vendor_id INTEGER NOT NULL, cycle_id INTEGER, academic_year TEXT, person_id INTEGER NOT NULL, branch TEXT, bed_id INTEGER, status TEXT NOT NULL DEFAULT 'queued', queue_position INTEGER, failure_reason TEXT, request_source TEXT NOT NULL DEFAULT 'student_fcfs', created_at {ts} DEFAULT CURRENT_TIMESTAMP, processed_at {ts})")
+        c.execute(f"CREATE TABLE IF NOT EXISTS hostel_notification_logs (id {pk}, vendor_id INTEGER NOT NULL, cycle_id INTEGER, person_id INTEGER, event_type TEXT NOT NULL, recipient_phone TEXT, message_body TEXT, status TEXT NOT NULL DEFAULT 'queued', error TEXT, created_at {ts} DEFAULT CURRENT_TIMESTAMP, sent_at {ts})")
+        for table_name, col_def in (
+            ("hostel_buildings", "assigned_branches TEXT NOT NULL DEFAULT '[]'"),
+            ("hostel_floors", "assigned_branches TEXT NOT NULL DEFAULT '[]'"),
+            ("hostel_rooms", "assigned_branches TEXT NOT NULL DEFAULT '[]'"),
+            ("hostel_allocations", "academic_year TEXT"),
+            ("hostel_allocations", "cycle_id INTEGER"),
+            ("hostel_allocations", "allocation_source TEXT NOT NULL DEFAULT 'manual'"),
+            ("hostel_allocation_history", "academic_year TEXT"),
+        ):
+            try:
+                if pg:
+                    c.execute(f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS {col_def}")
+                else:
+                    c.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_def}")
+            except Exception:
+                if pg:
+                    conn.rollback()
         c.execute("CREATE INDEX IF NOT EXISTS idx_hostel_floors_vendor_building ON hostel_floors(vendor_id, building_id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_hostel_rooms_vendor_floor ON hostel_rooms(vendor_id, floor_id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_hostel_beds_vendor_room ON hostel_beds(vendor_id, room_id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_hostel_history_vendor_id ON hostel_allocation_history(vendor_id, id)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hostel_cycles_vendor ON hostel_occupancy_cycles(vendor_id, is_active)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hostel_archive_vendor_year ON hostel_allocation_archive(vendor_id, academic_year)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hostel_requests_vendor_cycle ON hostel_allocation_requests(vendor_id, cycle_id, status)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hostel_notif_vendor_event ON hostel_notification_logs(vendor_id, event_type, created_at)")
         conn.commit()
         if pg:
             _PG_SCHEMA_READY = True
@@ -279,42 +304,71 @@ def _get_resident_presence_map(conn, c, vendor_id, person_ids):
     return presence_map
 
 
+def _dump_list(value):
+    if isinstance(value, str):
+        items = [part.strip() for part in value.split(",") if part.strip()]
+    elif isinstance(value, (list, tuple, set)):
+        items = [str(item).strip() for item in value if str(item).strip()]
+    else:
+        items = []
+    # Deduplicate case-insensitively while preserving display casing
+    seen = set()
+    unique = []
+    for item in items:
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(item)
+    return json.dumps(unique, separators=(",", ":"))
+
+
+def _effective_branches(parent_branches, own_branches):
+    if own_branches:
+        return list(own_branches)
+    return list(parent_branches or [])
+
+
 def get_state(conn, vendor_id, access):
     c = conn.cursor()
     scope = access.get("building_ids")
-    c.execute("SELECT id, name, code, sort_order, eligibility_rules FROM hostel_buildings WHERE vendor_id = ? ORDER BY sort_order, name", (vendor_id,))
-    buildings = [_row(row, ("id", "name", "code", "sort_order", "eligibility_rules")) for row in (c.fetchall() or [])]
+    c.execute("SELECT id, name, code, sort_order, eligibility_rules, assigned_branches FROM hostel_buildings WHERE vendor_id = ? ORDER BY sort_order, name", (vendor_id,))
+    buildings = [_row(row, ("id", "name", "code", "sort_order", "eligibility_rules", "assigned_branches")) for row in (c.fetchall() or [])]
     if scope is not None:
         buildings = [item for item in buildings if int(item["id"]) in scope]
     building_by_id = {int(item["id"]): item for item in buildings}
     for building in buildings:
         building["eligibility_rules"] = _json(building.get("eligibility_rules"), {})
+        building["assigned_branches"] = _json(building.get("assigned_branches"), [])
         building["floors"] = []
 
     # Load each hierarchy level once. The previous implementation queried once
     # per building, floor, and room, which made a simple allocation increasingly
     # slow as the hostel grew.
-    c.execute("SELECT id, building_id, name, sort_order, eligibility_rules FROM hostel_floors WHERE vendor_id = ? ORDER BY building_id, sort_order, name", (vendor_id,))
+    c.execute("SELECT id, building_id, name, sort_order, eligibility_rules, assigned_branches FROM hostel_floors WHERE vendor_id = ? ORDER BY building_id, sort_order, name", (vendor_id,))
     floor_by_id = {}
     for raw in c.fetchall() or []:
-        floor = _row(raw, ("id", "building_id", "name", "sort_order", "eligibility_rules"))
+        floor = _row(raw, ("id", "building_id", "name", "sort_order", "eligibility_rules", "assigned_branches"))
         building = building_by_id.get(int(floor["building_id"]))
         if not building:
             continue
         floor["eligibility_rules"] = _json(floor.get("eligibility_rules"), {})
+        floor["assigned_branches"] = _json(floor.get("assigned_branches"), [])
+        floor["effective_branches"] = _effective_branches(building["assigned_branches"], floor["assigned_branches"])
         floor["rooms"] = []
         building["floors"].append(floor)
         floor_by_id[int(floor["id"])] = floor
 
-    c.execute("SELECT id, floor_id, room_number, room_type, position_index, eligibility_rules FROM hostel_rooms WHERE vendor_id = ? ORDER BY floor_id, position_index, room_number", (vendor_id,))
+    c.execute("SELECT id, floor_id, room_number, room_type, position_index, eligibility_rules, assigned_branches FROM hostel_rooms WHERE vendor_id = ? ORDER BY floor_id, position_index, room_number", (vendor_id,))
     room_by_id = {}
     for raw in c.fetchall() or []:
-        room = _row(raw, ("id", "floor_id", "room_number", "room_type", "position_index", "eligibility_rules"))
+        room = _row(raw, ("id", "floor_id", "room_number", "room_type", "position_index", "eligibility_rules", "assigned_branches"))
         floor = floor_by_id.get(int(room["floor_id"]))
         if not floor:
             continue
         building = building_by_id[int(floor["building_id"])]
         room["eligibility_rules"] = _json(room.get("eligibility_rules"), {})
+        room["assigned_branches"] = _json(room.get("assigned_branches"), [])
+        room["effective_branches"] = _effective_branches(floor["effective_branches"], room["assigned_branches"])
         room["effective_eligibility"] = _merge_rules(building["eligibility_rules"], floor["eligibility_rules"], room["eligibility_rules"])
         room["beds"] = []
         floor["rooms"].append(room)
@@ -328,6 +382,7 @@ def get_state(conn, vendor_id, access):
                         b.reservation_expires_at AS reservation_expires_at,
                         b.reserved_for_person_id AS reserved_for_person_id, b.reservation_note AS reservation_note,
                         a.id AS allocation_id, a.person_id AS person_id,
+                        a.academic_year AS academic_year, a.allocation_source AS allocation_source,
                         a.allocated_at AS allocated_at, a.allocated_by AS allocated_by,
                         f.name AS person_name, f.display_id AS display_id, f.phone AS phone,
                         f.department AS department, f.custom_data AS custom_data
@@ -335,7 +390,7 @@ def get_state(conn, vendor_id, access):
                  LEFT JOIN hostel_allocations a ON a.bed_id = b.id AND a.vendor_id = b.vendor_id
                  LEFT JOIN faces f ON f.id = a.person_id AND f.vendor_id = b.vendor_id
                  WHERE b.vendor_id = ? ORDER BY b.room_id, b.position_index, b.id""", (vendor_id,))
-    bed_columns = ("room_id", "id", "bed_label", "position_index", "availability_status", "unavailable_reason", "unavailable_note", "unavailable_from", "expected_reopening_date", "reservation_expires_at", "reserved_for_person_id", "reservation_note", "allocation_id", "person_id", "allocated_at", "allocated_by", "person_name", "display_id", "phone", "department", "custom_data")
+    bed_columns = ("room_id", "id", "bed_label", "position_index", "availability_status", "unavailable_reason", "unavailable_note", "unavailable_from", "expected_reopening_date", "reservation_expires_at", "reserved_for_person_id", "reservation_note", "allocation_id", "person_id", "academic_year", "allocation_source", "allocated_at", "allocated_by", "person_name", "display_id", "phone", "department", "custom_data")
     raw_beds = c.fetchall() or []
     beds_data = [_row(raw, bed_columns) for raw in raw_beds]
     allocated_pids = [int(b["person_id"]) for b in beds_data if b.get("person_id") is not None]
@@ -544,10 +599,18 @@ def allocate(conn, vendor_id, person_id, bed_id, actor, access, reason=None, ove
             previous_context = _bed_context(c, vendor_id, previous_bed, lock=pg)
             require_permission(access, "can_allocate", previous_context["building_id"])
             c.execute("DELETE FROM hostel_allocations WHERE id = ?", (current["id"],))
-        c.execute("INSERT INTO hostel_allocations (vendor_id, person_id, bed_id, allocated_by) VALUES (?, ?, ?, ?)", (vendor_id, person_id, bed_id, actor))
+        c.execute("SELECT id, academic_year FROM hostel_occupancy_cycles WHERE vendor_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1", (vendor_id,))
+        active_cycle = c.fetchone()
+        cycle_id = (active_cycle["id"] if hasattr(active_cycle, "keys") else active_cycle[0]) if active_cycle else None
+        cycle_year = (active_cycle["academic_year"] if hasattr(active_cycle, "keys") else active_cycle[1]) if active_cycle else None
+        c.execute(
+            "INSERT INTO hostel_allocations (vendor_id, person_id, bed_id, academic_year, cycle_id, allocation_source, allocated_by) VALUES (?, ?, ?, ?, ?, 'manual', ?)",
+            (vendor_id, person_id, bed_id, cycle_year, cycle_id, actor),
+        )
+        c.execute("UPDATE hostel_beds SET reservation_expires_at=NULL, reserved_for_person_id=NULL, reservation_note=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=? AND vendor_id=?", (bed_id, vendor_id))
         action = "transferred" if previous_bed else "assigned"
-        c.execute("INSERT INTO hostel_allocation_history (vendor_id, person_id, action, previous_bed_id, new_bed_id, actor_username, reason, override_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (vendor_id, person_id, action, previous_bed, bed_id, actor, str(reason or "").strip() or None, str(override_reason or "").strip() or None))
-        history_id = c.lastrowid; conn.commit(); return {"history_id": history_id, "action": action, "eligibility_overridden": bool(eligibility)}
+        c.execute("INSERT INTO hostel_allocation_history (vendor_id, person_id, action, previous_bed_id, new_bed_id, actor_username, reason, override_reason, academic_year) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (vendor_id, person_id, action, previous_bed, bed_id, actor, str(reason or "").strip() or None, str(override_reason or "").strip() or None, cycle_year))
+        history_id = c.lastrowid; conn.commit(); return {"history_id": history_id, "action": action, "eligibility_overridden": bool(eligibility), "academic_year": cycle_year}
     except Exception:
         conn.rollback(); raise
 
@@ -724,6 +787,9 @@ def update_room(conn, vendor_id, room_id, data, access):
     if "eligibility_rules" in data:
         require_permission(access, "can_manage_eligibility", building_id)
         fields.append("eligibility_rules=?"); params.append(_dump(data["eligibility_rules"]))
+    if "assigned_branches" in data:
+        require_permission(access, "can_manage_eligibility", building_id)
+        fields.append("assigned_branches=?"); params.append(_dump_list(data["assigned_branches"]))
     if fields: params.extend([room_id, vendor_id]); c.execute(f"UPDATE hostel_rooms SET {', '.join(fields)} WHERE id=? AND vendor_id=?", params)
     if "capacity" in data:
         capacity = max(1, min(int(data["capacity"]), 20)); c.execute("SELECT id FROM hostel_beds WHERE room_id=? ORDER BY position_index,id", (room_id,)); beds = [r[0] for r in c.fetchall() or []]
@@ -758,6 +824,9 @@ def update_building(conn, vendor_id, building_id, data, access):
     if "eligibility_rules" in data:
         require_permission(access, "can_manage_eligibility", building_id)
         fields.append("eligibility_rules=?"); params.append(_dump(data["eligibility_rules"]))
+    if "assigned_branches" in data:
+        require_permission(access, "can_manage_eligibility", building_id)
+        fields.append("assigned_branches=?"); params.append(_dump_list(data["assigned_branches"]))
     if fields:
         params.extend([building_id, vendor_id]); c.execute(f"UPDATE hostel_buildings SET {', '.join(fields)} WHERE id=? AND vendor_id=?", params)
     conn.commit()
@@ -772,6 +841,9 @@ def update_floor(conn, vendor_id, floor_id, data, access):
     if "eligibility_rules" in data:
         require_permission(access, "can_manage_eligibility", row[0])
         fields.append("eligibility_rules=?"); params.append(_dump(data["eligibility_rules"]))
+    if "assigned_branches" in data:
+        require_permission(access, "can_manage_eligibility", row[0])
+        fields.append("assigned_branches=?"); params.append(_dump_list(data["assigned_branches"]))
     if fields:
         params.extend([floor_id, vendor_id]); c.execute(f"UPDATE hostel_floors SET {', '.join(fields)} WHERE id=? AND vendor_id=?", params)
     conn.commit()

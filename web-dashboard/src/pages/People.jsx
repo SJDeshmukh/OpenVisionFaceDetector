@@ -1,4 +1,6 @@
 import SearchableSelect from "../components/SearchableSelect";
+import HostelBranchPromotionPanel from "../components/HostelBranchPromotionPanel";
+import TuitionPromotionPanel from "../components/TuitionPromotionPanel";
 import InternationalPhoneInput, { isValidInternationalPhone, toInternationalPhone } from '../components/InternationalPhoneInput';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -29,12 +31,13 @@ import {
   AlertOctagon,
   CheckCircle2,
   Calendar,
-  Eye
+  Eye,
+  GitBranch
 } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
 import { API_URL, BASE_URL } from '../config';
 import { motion, AnimatePresence } from 'framer-motion';
-import { getBusinessTerminology, localizeBusinessLabel, usesStudentRecords, isHostelVertical, isClassroomVertical } from '../lib/businessTerminology';
+import { getBusinessTerminology, localizeBusinessLabel, usesStudentRecords, isHostelVertical, isTuitionVertical, isClassroomVertical } from '../lib/businessTerminology';
 import { confirmDialog } from '../lib/dialogService';
 
 const Toast = ({ message, type, onClose }) => (
@@ -198,6 +201,8 @@ const People = () => {
   const terminology = useMemo(() => getBusinessTerminology(user?.vertical), [user?.vertical]);
   const schoolFlow = usesStudentRecords(user?.vertical);
   const isHostel = useMemo(() => isHostelVertical(user?.vertical), [user?.vertical]);
+  const isTuition = useMemo(() => isTuitionVertical(user?.vertical), [user?.vertical]);
+  const supportsBranchYearFlow = isHostel || isTuition;
   const academicImportEnabled = terminology.academic || (isHostel && user?.features?.includes('academic_management'));
   const requiresClassroomAllocation = useMemo(() => isClassroomVertical(user?.vertical), [user?.vertical]);
   const personLabel = terminology.person;
@@ -284,6 +289,16 @@ const People = () => {
   });
   const [bulkStatusSubmitting, setBulkStatusSubmitting] = useState(false);
   const [bulkDeleteSubmitting, setBulkDeleteSubmitting] = useState(false);
+
+  // TapInX (Hostel) Branch-Wise & Year-Wise Management States
+  const [configuredBranches, setConfiguredBranches] = useState([]);
+  const [isBranchPromoModalOpen, setIsBranchPromoModalOpen] = useState(false);
+  const [bulkImportBranch, setBulkImportBranch] = useState('');
+  const [bulkImportYear, setBulkImportYear] = useState('');
+  const [selectedYearFilter, setSelectedYearFilter] = useState('all');
+  const [isBulkBranchYearModalOpen, setIsBulkBranchYearModalOpen] = useState(false);
+  const [bulkBranchYearForm, setBulkBranchYearForm] = useState({ branch: '', academic_year: '' });
+  const [bulkBranchYearSubmitting, setBulkBranchYearSubmitting] = useState(false);
 
   // Column-level and Batch Filters
   const [selectedBatchFilter, setSelectedBatchFilter] = useState('all');
@@ -646,6 +661,9 @@ const People = () => {
       fetchUsers();
       fetchShifts();
       fetchConfig();
+      if (supportsBranchYearFlow) {
+        fetchConfiguredBranches();
+      }
 
       if (socket) {
         const handleConnect = () => {
@@ -704,6 +722,53 @@ const People = () => {
       }
     }
   }, [user, socket]);
+
+  const fetchConfiguredBranches = async () => {
+    try {
+      const endpoint = isTuition
+        ? `${API_URL}/academic/tuition/programs-summary`
+        : `${API_URL}/hostel-management/configured-branches`;
+      const res = await axios.get(endpoint);
+      const list = isTuition ? (res.data?.programs || []) : (res.data?.branches || []);
+      setConfiguredBranches(list);
+    } catch (err) {
+      console.error('Error fetching configured branches/programs:', err);
+    }
+  };
+
+  const handleBulkBranchYearSubmit = async (e) => {
+    e.preventDefault();
+    if (selectedPersonIds.length === 0) return;
+    if (!bulkBranchYearForm.branch && !bulkBranchYearForm.academic_year) {
+      addToast('Select a branch/program or academic year to update', 'error');
+      return;
+    }
+    setBulkBranchYearSubmitting(true);
+    try {
+      const endpoint = isTuition
+        ? `${API_URL}/academic/tuition/students/bulk-update`
+        : `${API_URL}/hostel-management/students/bulk-update`;
+      const matchedProgram = isTuition
+        ? configuredBranches.find(b => String(b.code || b.name || '').toLowerCase() === String(bulkBranchYearForm.branch || '').toLowerCase())
+        : null;
+      const payload = {
+        person_ids: selectedPersonIds,
+        branch: bulkBranchYearForm.branch || undefined,
+        ...(isTuition && matchedProgram ? { program_id: matchedProgram.id } : {}),
+        academic_year: bulkBranchYearForm.academic_year || undefined,
+      };
+      const res = await axios.post(endpoint, payload);
+      addToast(`Updated ${res.data?.updated_count ?? selectedPersonIds.length} ${personLabel.toLowerCase()}(s)`);
+      setIsBulkBranchYearModalOpen(false);
+      setBulkBranchYearForm({ branch: '', academic_year: '' });
+      setSelectedPersonIds([]);
+      await Promise.all([fetchUsers(), fetchConfiguredBranches()]);
+    } catch (err) {
+      addToast(err?.response?.data?.error || err?.message || 'Bulk update failed', 'error');
+    } finally {
+      setBulkBranchYearSubmitting(false);
+    }
+  };
 
   const fetchUsers = async () => {
     try {
@@ -1436,6 +1501,10 @@ const People = () => {
       formData.append('division', selectedBulkClass.division);
       formData.append('branch', selectedBulkClass.branch);
     }
+    if (supportsBranchYearFlow) {
+      if (bulkImportBranch) formData.append('branch', bulkImportBranch);
+      if (bulkImportYear) formData.append('academic_year', bulkImportYear);
+    }
     setBulkImportProgress('uploading');
     setBulkImportError(null);
     try {
@@ -1457,8 +1526,11 @@ const People = () => {
         setBulkImportProgress(null);
         setBulkImportPhase('cards');
         setSelectedBulkClass(null);
+        setBulkImportBranch('');
+        setBulkImportYear('');
         fetchUsers();
         fetchConfig();
+        if (supportsBranchYearFlow) fetchConfiguredBranches();
       }, 2000);
     } catch (err) {
       const payload = err.response?.data;
@@ -1680,19 +1752,55 @@ const People = () => {
     return '-';
   };
 
-  // Extract unique departments
+  // Extract unique departments (include configured hostel branches for TapInX)
   const uniqueDepartments = useMemo(() => {
     const set = new Set();
     (vendorDepartments || []).forEach(d => {
       const name = typeof d === 'string' ? d : d?.name;
       if (name && typeof name === 'string' && name.trim()) set.add(name.trim());
     });
+    if (supportsBranchYearFlow) {
+      (configuredBranches || []).forEach(b => {
+        const label = isTuition ? (b?.code || b?.name) : b?.name;
+        if (label && String(label).trim()) set.add(String(label).trim());
+      });
+    }
     users.forEach(u => {
       const dept = u.department || u.custom_data?.department || u.custom_data?.branch;
       if (dept && typeof dept === 'string' && dept.trim()) set.add(dept.trim());
     });
     return Array.from(set).sort();
-  }, [vendorDepartments, users]);
+  }, [vendorDepartments, configuredBranches, supportsBranchYearFlow, isTuition, users]);
+
+  const hostelYearOptions = useMemo(() => {
+    const maxDur = (configuredBranches || []).reduce(
+      (max, b) => Math.max(max, Number(b?.duration_years) || 0),
+      4,
+    );
+    const years = new Set(Array.from({ length: maxDur }, (_, i) => String(i + 1)));
+    users.forEach(u => {
+      const raw = u.custom_data?.academic_year ?? u.custom_data?.year ?? u.custom_data?.class_year ?? u.custom_data?.year_of_study;
+      if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+        const m = String(raw).match(/(\d+)/);
+        if (m) years.add(m[1]);
+      }
+    });
+    return Array.from(years).sort((a, b) => Number(a) - Number(b));
+  }, [configuredBranches, users]);
+
+  const selectedBulkImportBranchObj = useMemo(() => (
+    configuredBranches.find(b => {
+      const key = String(bulkImportBranch || '').toLowerCase();
+      return String(b.name || '').toLowerCase() === key || String(b.code || '').toLowerCase() === key;
+    }) || null
+  ), [configuredBranches, bulkImportBranch]);
+
+  const selectedBulkUpdateBranchObj = useMemo(() => (
+    configuredBranches.find(b => {
+      const key = String(bulkBranchYearForm.branch || '').toLowerCase();
+      return String(b.name || '').toLowerCase() === key || String(b.code || '').toLowerCase() === key;
+    }) || null
+  ), [configuredBranches, bulkBranchYearForm.branch]);
 
   // Extract unique groups / rooms / classes
   const uniqueGroups = useMemo(() => {
@@ -1717,12 +1825,13 @@ const People = () => {
     return Array.from(set).sort();
   }, [users]);
 
-  const isAnyFilterActive = selectedDeptFilter !== 'all' || selectedGroupFilter !== 'all' || selectedBatchFilter !== 'all' || faceFilter !== 'all' || parentFilter !== 'all' || Object.values(columnFilters).some(v => Boolean(v)) || Boolean(searchTerm);
+  const isAnyFilterActive = selectedDeptFilter !== 'all' || selectedGroupFilter !== 'all' || selectedBatchFilter !== 'all' || selectedYearFilter !== 'all' || faceFilter !== 'all' || parentFilter !== 'all' || Object.values(columnFilters).some(v => Boolean(v)) || Boolean(searchTerm);
 
   const handleClearFilters = () => {
     setSelectedDeptFilter('all');
     setSelectedGroupFilter('all');
     setSelectedBatchFilter('all');
+    setSelectedYearFilter('all');
     setFaceFilter('all');
     setParentFilter('all');
     setColumnFilters({});
@@ -1794,8 +1903,19 @@ const People = () => {
     // Filter by Batch / Year
     if (selectedBatchFilter !== 'all') {
       result = result.filter(u => {
-        const b = String(u.batch || u.custom_data?.batch || u.custom_data?.admission_year || u.custom_data?.class_year || u.year_of_study || '').trim().toLowerCase();
+        const b = String(u.batch || u.custom_data?.batch || u.custom_data?.admission_year || u.custom_data?.class_year || u.custom_data?.academic_year || u.custom_data?.year || u.year_of_study || '').trim().toLowerCase();
         return b === selectedBatchFilter.trim().toLowerCase();
+      });
+    }
+
+    // Filter by Academic Year (TapInX Hostel & Tuition Bulk Attendance)
+    if (supportsBranchYearFlow && selectedYearFilter !== 'all') {
+      result = result.filter(u => {
+        const raw = u.custom_data?.academic_year ?? u.custom_data?.year ?? u.custom_data?.class_year ?? u.custom_data?.year_of_study;
+        const text = raw === undefined || raw === null ? '' : String(raw).trim();
+        if (selectedYearFilter === 'none') return text === '';
+        const match = text.match(/(\d+)/);
+        return match ? match[1] === selectedYearFilter : false;
       });
     }
 
@@ -1857,7 +1977,7 @@ const People = () => {
       return false;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [users, searchTerm, selectedClassForView, statusFilter, isHostel, selectedDeptFilter, selectedGroupFilter, selectedBatchFilter, faceFilter, parentFilter, columnFilters, registrationColumns]);
+  }, [users, searchTerm, selectedClassForView, statusFilter, isHostel, selectedDeptFilter, selectedGroupFilter, selectedBatchFilter, selectedYearFilter, faceFilter, parentFilter, columnFilters, registrationColumns]);
 
   const peoplePerPage = 25;
   const totalPages = Math.max(1, Math.ceil(filteredUsers.length / peoplePerPage));
@@ -1867,7 +1987,7 @@ const People = () => {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, selectedClassForView, statusFilter, selectedDeptFilter, selectedGroupFilter, selectedBatchFilter, faceFilter, parentFilter, columnFilters]);
+  }, [searchTerm, selectedClassForView, statusFilter, selectedDeptFilter, selectedGroupFilter, selectedBatchFilter, selectedYearFilter, faceFilter, parentFilter, columnFilters]);
 
   useEffect(() => {
     if (currentPage > totalPages) setCurrentPage(totalPages);
@@ -1982,6 +2102,15 @@ const People = () => {
                 >
                   <Plus size={18} /> Add {personLabel}
                 </button>
+                {supportsBranchYearFlow && ['super_admin', 'vendor_admin', 'admin', 'owner', 'rector'].includes(user?.role) && (
+                  <button
+                    onClick={() => setIsBranchPromoModalOpen(true)}
+                    className="flex items-center gap-2 bg-indigo-50 border border-indigo-200 text-indigo-700 px-4 py-2 rounded-lg hover:bg-indigo-100 font-medium transition-all shadow-sm"
+                    title="Preview year promotion with safeguards and rollback"
+                  >
+                    <GitBranch size={18} /> {isTuition ? 'Year Promotion' : 'Branches & Promotion'}
+                  </button>
+                )}
                 {canManageRegistrationFields && (
                   <button
                     onClick={openFieldManager}
@@ -2321,6 +2450,23 @@ const People = () => {
                   </div>
                 )}
 
+                {/* Academic Year Filter (TapInX Hostel & Tuition Bulk Attendance) */}
+                {supportsBranchYearFlow && (
+                  <div className="flex items-center">
+                    <SearchableSelect
+                      value={selectedYearFilter}
+                      onChange={(e) => setSelectedYearFilter(e.target.value)}
+                      className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all cursor-pointer"
+                    >
+                      <option value="all">All Academic Years</option>
+                      {hostelYearOptions.map(yr => (
+                        <option key={yr} value={yr}>Year {yr}</option>
+                      ))}
+                      <option value="none">Completed / No Year</option>
+                    </SearchableSelect>
+                  </div>
+                )}
+
                 {/* Face Registration Status Filter */}
                 <div className="flex items-center">
                   <SearchableSelect
@@ -2383,7 +2529,7 @@ const People = () => {
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-xs uppercase tracking-wider">
-                        {isHostel && user?.role !== 'faculty' && (
+                        {supportsBranchYearFlow && user?.role !== 'faculty' && (
                           <th className="w-10 px-4 py-4 text-center">
                             <input
                               type="checkbox"
@@ -2444,16 +2590,16 @@ const People = () => {
                     <tbody className="divide-y divide-slate-100">
                       {loading ? (
                         <tr>
-                          <td colSpan={tableColumns.length + 1 + (isHostel ? 1 : 0) + (user?.role !== 'faculty' ? 1 : 0) + (isHostel && user?.role !== 'faculty' ? 1 : 0)} className="px-6 py-8 text-center text-slate-400 italic">Loading {peopleLabel.toLowerCase()}...</td>
+                          <td colSpan={tableColumns.length + 1 + (isHostel ? 1 : 0) + (user?.role !== 'faculty' ? 1 : 0) + (supportsBranchYearFlow && user?.role !== 'faculty' ? 1 : 0)} className="px-6 py-8 text-center text-slate-400 italic">Loading {peopleLabel.toLowerCase()}...</td>
                         </tr>
                       ) : filteredUsers.length === 0 ? (
                         <tr>
-                          <td colSpan={tableColumns.length + 1 + (isHostel ? 1 : 0) + (user?.role !== 'faculty' ? 1 : 0) + (isHostel && user?.role !== 'faculty' ? 1 : 0)} className="px-6 py-8 text-center text-slate-400">No records found.</td>
+                          <td colSpan={tableColumns.length + 1 + (isHostel ? 1 : 0) + (user?.role !== 'faculty' ? 1 : 0) + (supportsBranchYearFlow && user?.role !== 'faculty' ? 1 : 0)} className="px-6 py-8 text-center text-slate-400">No records found.</td>
                         </tr>
                       ) : (
                         paginatedUsers.map((person, idx) => (
-                          <tr key={person.id || person.person_id || idx} className={`hover:bg-slate-50/60 transition-colors ${isHostel && selectedPersonIds.includes(person.id) ? 'bg-blue-50/40' : ''}`}>
-                            {isHostel && user?.role !== 'faculty' && (
+                          <tr key={person.id || person.person_id || idx} className={`hover:bg-slate-50/60 transition-colors ${supportsBranchYearFlow && selectedPersonIds.includes(person.id) ? 'bg-blue-50/40' : ''}`}>
+                            {supportsBranchYearFlow && user?.role !== 'faculty' && (
                               <td className="w-10 px-4 py-4 text-center" onClick={(e) => e.stopPropagation()}>
                                 <input
                                   type="checkbox"
@@ -3115,6 +3261,8 @@ const People = () => {
                   setBulkMappingRequest(null);
                   setBulkImportPhase(requiresClassroomAllocation ? 'cards' : 'upload');
                   setSelectedBulkClass(null);
+                  setBulkImportBranch('');
+                  setBulkImportYear('');
                 }}
                 className="p-2 hover:bg-slate-200 rounded-lg transition-colors"
               >
@@ -3173,12 +3321,73 @@ const People = () => {
                     <Upload size={32} />
                   </div>
                   <h3 className="text-lg font-semibold text-slate-800 mb-2">Upload {selectedBulkClass ? `${selectedBulkClass.class_year} - ${selectedBulkClass.branch}` : 'Registration'} File</h3>
-                  <p className="text-slate-500 text-sm mb-6 leading-relaxed">
+                  <p className="text-slate-500 text-sm mb-5 leading-relaxed">
                     {selectedBulkClass
                       ? `Select the Excel/CSV file for ${peopleLabel.toLowerCase()} of ${selectedBulkClass.class_year} ${selectedBulkClass.division}.`
                       : `Upload a CSV or Excel file containing your ${peopleLabel.toLowerCase()} data. Headers will be reviewed and mapped before importing.`
                     }
                   </p>
+
+                  {supportsBranchYearFlow && (
+                    <div className="text-left mb-5 p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-3">
+                      <div className="text-xs font-bold text-indigo-900">
+                        Default {isTuition ? 'Program / Branch' : 'Branch'} & Academic Year (Overrides Excel)
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">{isTuition ? 'Program / Branch' : 'Branch'}</label>
+                          {configuredBranches.length > 0 ? (
+                            <SearchableSelect
+                              value={bulkImportBranch}
+                              onChange={(e) => {
+                                setBulkImportBranch(e.target.value);
+                                setBulkImportYear('');
+                              }}
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                            >
+                              <option value="">Use Excel column</option>
+                              {configuredBranches.map(b => {
+                                const val = isTuition ? (b.code || b.name) : b.name;
+                                const lbl = isTuition && b.code ? `${b.code} · ${b.name}` : b.name;
+                                return (
+                                  <option key={b.id} value={val}>
+                                    {lbl} ({b.duration_years} yrs)
+                                  </option>
+                                );
+                              })}
+                            </SearchableSelect>
+                          ) : (
+                            <input
+                              type="text"
+                              value={bulkImportBranch}
+                              onChange={(e) => setBulkImportBranch(e.target.value)}
+                              placeholder={isTuition ? 'Optional (add in Batches)' : 'Optional (configure in Branches)'}
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                            />
+                          )}
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">Academic Year</label>
+                          <SearchableSelect
+                            value={bulkImportYear}
+                            onChange={(e) => setBulkImportYear(e.target.value)}
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                          >
+                            <option value="">Use Excel column</option>
+                            {Array.from(
+                              { length: Number(selectedBulkImportBranchObj?.duration_years) || 6 },
+                              (_, idx) => idx + 1
+                            ).map(yr => (
+                              <option key={yr} value={String(yr)}>Year {yr}</option>
+                            ))}
+                          </SearchableSelect>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-indigo-700 leading-snug">
+                        Selected {isTuition ? 'Program/Branch' : 'Branch'} and Year take priority and overwrite any corresponding values in the Excel file.
+                      </p>
+                    </div>
+                  )}
 
                   <div className="flex flex-col gap-3">
                     <label className="flex items-center justify-center gap-2 w-full py-3 px-4 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-all cursor-pointer font-medium shadow-lg shadow-blue-500/30">
@@ -3881,8 +4090,8 @@ const People = () => {
         </div>
       )}
 
-      {/* Floating Bulk Lifecycle Action Bar (Hostel / Resident flow only) */}
-      {isHostel && selectedPersonIds.length > 0 && user?.role !== 'faculty' && (
+      {/* Floating Bulk Action Bar (TapInX Hostel & Tuition Bulk Attendance) */}
+      {supportsBranchYearFlow && selectedPersonIds.length > 0 && user?.role !== 'faculty' && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 backdrop-blur-md text-white px-5 py-3 rounded-2xl shadow-2xl border border-slate-700/70 flex flex-wrap items-center justify-center gap-3 animate-in slide-in-from-bottom-5 duration-200">
           <div className="flex items-center gap-2 pr-3 border-r border-slate-700">
             <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-bold flex items-center justify-center shadow-inner">
@@ -3902,55 +4111,70 @@ const People = () => {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => handleOpenBulkStatusModal('graduated')}
+              onClick={() => {
+                setBulkBranchYearForm({ branch: '', academic_year: '' });
+                setIsBulkBranchYearModalOpen(true);
+              }}
               disabled={bulkDeleteSubmitting}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-indigo-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-blue-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <GraduationCap size={15} />
-              <span>Mark Program Completed</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleOpenBulkStatusModal('left_college')}
-              disabled={bulkDeleteSubmitting}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-orange-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <LogOut size={15} />
-              <span>Mark Left College</span>
+              <GitBranch size={15} />
+              <span>{isTuition ? 'Update Program / Year' : 'Update Branch / Year'}</span>
             </button>
 
             {isHostel && (
-              <button
-                type="button"
-                onClick={() => handleOpenBulkStatusModal('left_hostel')}
-                disabled={bulkDeleteSubmitting}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-amber-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Home size={15} />
-                <span>Mark Left Hostel</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleOpenBulkStatusModal('graduated')}
+                  disabled={bulkDeleteSubmitting}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-indigo-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <GraduationCap size={15} />
+                  <span>Mark Program Completed</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenBulkStatusModal('left_college')}
+                  disabled={bulkDeleteSubmitting}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-orange-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <LogOut size={15} />
+                  <span>Mark Left College</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenBulkStatusModal('left_hostel')}
+                  disabled={bulkDeleteSubmitting}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-amber-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Home size={15} />
+                  <span>Mark Left Hostel</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenBulkStatusModal('suspended')}
+                  disabled={bulkDeleteSubmitting}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-rose-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <AlertOctagon size={15} />
+                  <span>Suspend</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenBulkStatusModal('active')}
+                  disabled={bulkDeleteSubmitting}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-emerald-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <CheckCircle2 size={15} />
+                  <span>Reactivate</span>
+                </button>
+              </>
             )}
-
-            <button
-              type="button"
-              onClick={() => handleOpenBulkStatusModal('suspended')}
-              disabled={bulkDeleteSubmitting}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-rose-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <AlertOctagon size={15} />
-              <span>Suspend</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleOpenBulkStatusModal('active')}
-              disabled={bulkDeleteSubmitting}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-emerald-900/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <CheckCircle2 size={15} />
-              <span>Reactivate</span>
-            </button>
 
             <button
               type="button"
@@ -4364,6 +4588,143 @@ const People = () => {
                 Close
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Branches / Programs & Automatic Year Promotion Modal */}
+      {supportsBranchYearFlow && isBranchPromoModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                  <GitBranch size={18} className="text-indigo-600" />
+                  {isTuition ? 'Tuition Year Promotion' : 'Branches & Automatic Year Promotion'}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {isTuition
+                    ? 'Preview promotions across configured programs with duplicate-cycle protection and rollback.'
+                    : 'Configure branch durations, preview promotions with safeguards, or roll back the latest batch.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBranchPromoModalOpen(false)}
+                className="p-2 rounded-lg text-slate-500 hover:bg-slate-200 transition-colors"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="p-6 overflow-y-auto flex-1">
+              {isTuition ? (
+                <TuitionPromotionPanel
+                  showToast={addToast}
+                  onChanged={() => {
+                    fetchConfiguredBranches();
+                    fetchUsers();
+                  }}
+                />
+              ) : (
+                <HostelBranchPromotionPanel
+                  showToast={addToast}
+                  onChanged={() => {
+                    fetchConfiguredBranches();
+                    fetchUsers();
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Update Branch/Program & Academic Year Modal */}
+      {supportsBranchYearFlow && isBulkBranchYearModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-800">
+                Update {isTuition ? 'Program / Year' : 'Branch / Year'} ({selectedPersonIds.length} Selected)
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsBulkBranchYearModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 transition-colors"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleBulkBranchYearSubmit} className="p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 uppercase tracking-wide mb-1">
+                  {isTuition ? 'Program / Branch' : 'Branch'}
+                </label>
+                {configuredBranches.length > 0 ? (
+                  <SearchableSelect
+                    value={bulkBranchYearForm.branch}
+                    onChange={(e) => setBulkBranchYearForm(prev => ({ ...prev, branch: e.target.value, academic_year: '' }))}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  >
+                    <option value="">Keep current {isTuition ? 'program' : 'branch'}</option>
+                    {configuredBranches.map(b => {
+                      const val = isTuition ? (b.code || b.name) : b.name;
+                      const lbl = isTuition && b.code ? `${b.code} · ${b.name}` : b.name;
+                      return (
+                        <option key={b.id} value={val}>
+                          {lbl} ({b.duration_years} yrs)
+                        </option>
+                      );
+                    })}
+                  </SearchableSelect>
+                ) : (
+                  <input
+                    type="text"
+                    value={bulkBranchYearForm.branch}
+                    onChange={(e) => setBulkBranchYearForm(prev => ({ ...prev, branch: e.target.value }))}
+                    placeholder={`Leave blank to keep current ${isTuition ? 'program' : 'branch'}`}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  />
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 uppercase tracking-wide mb-1">
+                  Academic Year
+                </label>
+                <SearchableSelect
+                  value={bulkBranchYearForm.academic_year}
+                  onChange={(e) => setBulkBranchYearForm(prev => ({ ...prev, academic_year: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                >
+                  <option value="">Keep current year</option>
+                  {Array.from(
+                    { length: Number(selectedBulkUpdateBranchObj?.duration_years) || 6 },
+                    (_, idx) => idx + 1
+                  ).map(yr => (
+                    <option key={yr} value={String(yr)}>Year {yr}</option>
+                  ))}
+                  <option value="CLEAR">Clear Year (Set to NULL / Completed)</option>
+                </SearchableSelect>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsBulkBranchYearModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold bg-white border border-slate-200 text-slate-700 rounded-xl hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={bulkBranchYearSubmitting || (!bulkBranchYearForm.branch && !bulkBranchYearForm.academic_year)}
+                  className="px-4 py-2 text-xs font-bold bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {bulkBranchYearSubmitting ? 'Updating...' : 'Apply Update'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

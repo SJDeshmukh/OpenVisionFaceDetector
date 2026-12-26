@@ -16,6 +16,17 @@ from services.hostel_allocation_service import (
     ensure_tables, get_state, remove_allocation, reorder_rooms, require_permission,
     undo_allocation_change, update_bed, update_building, update_floor, update_room,
 )
+from services.hostel_occupancy_service import (
+    announce_cycle_async, confirm_bed_fcfs, get_active_cycle, get_branch_options,
+    get_occupancy_dashboard, get_student_history, get_student_overview,
+    hold_bed_for_student, list_cycles, notify_allocation_event_async,
+    release_student_hold, reset_hostel_occupancy, save_cycle,
+)
+from services.hostel_branch_service import (
+    bulk_update_students_branch_year, create_branch, delete_branch,
+    execute_promotion, list_branches, list_promotion_batches,
+    preview_promotion, undo_promotion_batch, update_branch,
+)
 from utils import get_db_connection, log_audit, vendor_has_feature
 
 
@@ -270,7 +281,34 @@ def allocation_create():
         payload = request.get_json(silent=True) or {}
         try:
             result = allocate(conn, vendor_id, int(payload.get("person_id")), int(payload.get("bed_id")), getattr(g, "hostel_actor", getattr(g, "username", "unknown")), access, payload.get("reason"), bool(payload.get("override")), payload.get("override_reason"))
-            log_audit("hostel_resident_" + result["action"], {"person_id": payload.get("person_id"), "bed_id": payload.get("bed_id"), "reason": payload.get("reason"), "override": result["eligibility_overridden"]}, target_vendor_id=vendor_id)
+            log_audit("hostel_resident_" + result["action"], {"person_id": payload.get("person_id"), "bed_id": payload.get("bed_id"), "reason": payload.get("reason"), "override": result["eligibility_overridden"], "academic_year": result.get("academic_year")}, target_vendor_id=vendor_id)
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """SELECT bg.name, fl.name, r.room_number, b.bed_label
+                         FROM hostel_beds b JOIN hostel_rooms r ON r.id = b.room_id
+                         JOIN hostel_floors fl ON fl.id = r.floor_id
+                         JOIN hostel_buildings bg ON bg.id = fl.building_id
+                        WHERE b.id = ? AND b.vendor_id = ?""",
+                    (int(payload.get("bed_id")), vendor_id),
+                )
+                loc_row = c.fetchone()
+                if loc_row:
+                    notify_allocation_event_async(
+                        vendor_id,
+                        int(payload.get("person_id")),
+                        "allocation_confirmed" if result["action"] == "assigned" else "admin_changed",
+                        {
+                            "academic_year": result.get("academic_year"),
+                            "action": result["action"],
+                            "building_name": loc_row[0],
+                            "floor_name": loc_row[1],
+                            "room_number": loc_row[2],
+                            "bed_label": loc_row[3],
+                        },
+                    )
+            except Exception:
+                logger.debug("Manual allocation WhatsApp dispatch skipped", exc_info=True)
             return _success(conn, vendor_id, access, result)
         finally: conn.close()
     except (TypeError, ValueError) as exc:
@@ -287,6 +325,10 @@ def allocation_remove(person_id):
         try:
             history_id = remove_allocation(conn, vendor_id, person_id, getattr(g, "hostel_actor", getattr(g, "username", "unknown")), access, (request.get_json(silent=True) or {}).get("reason"))
             log_audit("hostel_resident_removed", {"person_id": person_id}, target_vendor_id=vendor_id)
+            try:
+                notify_allocation_event_async(vendor_id, person_id, "admin_changed", {"action": "removed"})
+            except Exception:
+                logger.debug("Removal WhatsApp dispatch skipped", exc_info=True)
             return _success(conn, vendor_id, access, {"history_id": history_id})
         finally: conn.close()
     except Exception as exc: return _error(exc)
@@ -381,5 +423,345 @@ def export_csv(kind):
                 rows = [(item.get("created_at"), item.get("resident_name"), item.get("person_id"), item.get("action"), item.get("previous_bed_id"), item.get("new_bed_id"), item.get("actor_username"), item.get("reason"), item.get("override_reason")) for item in history]
                 return _csv_response("hostel-allocation-history.csv", ("Timestamp", "Resident", "Resident ID", "Action", "Previous Bed", "New Bed", "Actor", "Reason", "Override Reason"), rows)
             raise HostelAllocationError("Export type must be current or history", 404)
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+# ---------------------------------------------------------------------------
+# Smart Hostel Occupancy: Cycles, Reset, Dashboard, Reports, Notifications
+# ---------------------------------------------------------------------------
+
+@hostel_management_bp.route("/hostel-management/branches", methods=["GET"])
+def branches_list():
+    try:
+        vendor_id, _access, conn, error = _context()
+        if error: return error
+        try:
+            return jsonify({"success": True, "branches": get_branch_options(conn, vendor_id)})
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-management/dashboard", methods=["GET"])
+def occupancy_dashboard_get():
+    try:
+        vendor_id, _access, conn, error = _context()
+        if error: return error
+        academic_year = request.args.get("academic_year") or None
+        try:
+            return jsonify({"success": True, **get_occupancy_dashboard(conn, vendor_id, academic_year=academic_year)})
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-management/cycles", methods=["GET", "POST"])
+def cycles_manage():
+    try:
+        vendor_id, _access, conn, error = _context("can_manage_buildings" if request.method == "POST" else None)
+        if error: return error
+        try:
+            if request.method == "GET":
+                return jsonify({"success": True, "cycles": list_cycles(conn, vendor_id), "active_cycle": get_active_cycle(conn, vendor_id)})
+            payload = request.get_json(silent=True) or {}
+            cycle = save_cycle(conn, vendor_id, payload, getattr(g, "hostel_actor", getattr(g, "username", "admin")))
+            log_audit("hostel_cycle_created", {"cycle_id": cycle.get("id"), "academic_year": cycle.get("academic_year")}, target_vendor_id=vendor_id)
+            return jsonify({"success": True, "cycle": cycle, "cycles": list_cycles(conn, vendor_id)}), 201
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-management/cycles/<int:cycle_id>", methods=["PUT"])
+def cycle_update(cycle_id):
+    try:
+        vendor_id, _access, conn, error = _context("can_manage_buildings")
+        if error: return error
+        try:
+            payload = request.get_json(silent=True) or {}
+            cycle = save_cycle(conn, vendor_id, payload, getattr(g, "hostel_actor", getattr(g, "username", "admin")), cycle_id=cycle_id)
+            log_audit("hostel_cycle_updated", {"cycle_id": cycle_id, "academic_year": cycle.get("academic_year"), "selection_enabled": cycle.get("selection_enabled")}, target_vendor_id=vendor_id)
+            return jsonify({"success": True, "cycle": cycle, "cycles": list_cycles(conn, vendor_id)})
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-management/cycles/reset", methods=["POST"])
+def cycle_reset():
+    try:
+        vendor_id, _access, conn, error = _context("can_manage_buildings")
+        if error: return error
+        try:
+            payload = request.get_json(silent=True) or {}
+            result = reset_hostel_occupancy(conn, vendor_id, payload, getattr(g, "hostel_actor", getattr(g, "username", "admin")))
+            log_audit("hostel_occupancy_reset", {"archived_count": result["archived_count"], "previous_academic_year": result["previous_academic_year"], "new_academic_year": (result.get("cycle") or {}).get("academic_year")}, target_vendor_id=vendor_id)
+            return jsonify({"success": True, **result, "cycles": list_cycles(conn, vendor_id)})
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-management/notifications/announce", methods=["POST"])
+def notifications_announce():
+    try:
+        vendor_id, _access, conn, error = _context("can_manage_buildings")
+        if error: return error
+        try:
+            payload = request.get_json(silent=True) or {}
+            event_type = str(payload.get("event_type") or "window_announcement").strip().lower()
+            if event_type not in {"window_announcement", "window_opened", "deadline_reminder"}:
+                raise HostelAllocationError("Invalid announcement event type")
+            cycle = get_active_cycle(conn, vendor_id)
+            if not cycle:
+                raise HostelAllocationError("Configure an active academic year cycle first", 400, "NO_ACTIVE_CYCLE")
+            dispatch = announce_cycle_async(vendor_id, cycle, event_type=event_type, custom_message=payload.get("message") or None)
+            log_audit("hostel_notification_broadcast", {"event_type": event_type, "cycle_id": cycle.get("id")}, target_vendor_id=vendor_id)
+            return jsonify({"success": True, "cycle": cycle, **dispatch})
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-management/reports/<report_type>.csv", methods=["GET"])
+def report_csv(report_type):
+    try:
+        vendor_id, _access, conn, error = _context("can_export")
+        if error: return error
+        try:
+            academic_year = request.args.get("academic_year") or None
+            dashboard = get_occupancy_dashboard(conn, vendor_id, academic_year=academic_year)
+            if report_type == "branch":
+                rows = [(r["branch"], r["total"], r["occupied"], r["available"], r["reserved"], r["unavailable"]) for r in dashboard["branch_stats"]]
+                return _csv_response("hostel-branch-occupancy.csv", ("Branch", "Total Beds", "Occupied", "Vacant", "Reserved", "Unavailable"), rows)
+            if report_type == "room":
+                rows = [(r["building_name"], r["floor_name"], r["room_number"], r["room_type"], ", ".join(r["branches"]), r["total"], r["occupied"], r["available"], r["reserved"], r["unavailable"]) for r in dashboard["room_stats"]]
+                return _csv_response("hostel-room-occupancy.csv", ("Building", "Floor", "Room", "Type", "Assigned Branches", "Total", "Occupied", "Vacant", "Reserved", "Unavailable"), rows)
+            if report_type == "student":
+                rows = [(r["student_name"], r["resident_id"], r["branch"], r["building_name"], r["floor_name"], r["room_number"], r["bed_label"], r["academic_year"], r["allocation_source"], r["allocated_at"], r["allocated_by"]) for r in dashboard["student_allocations"]]
+                return _csv_response("hostel-student-allocations.csv", ("Student", "Resident ID", "Branch", "Building", "Floor", "Room", "Bed", "Academic Year", "Source", "Allocated At", "Allocated By"), rows)
+            if report_type == "requests":
+                rows = [(r["queue_position"], r["academic_year"], r["student_name"], r["branch"], r["room_number"], r["bed_label"], r["status"], r["failure_reason"], r["created_at"], r["processed_at"]) for r in dashboard["requests"]]
+                return _csv_response("hostel-allocation-requests.csv", ("Queue #", "Academic Year", "Student", "Branch", "Room", "Bed", "Status", "Failure Reason", "Requested At", "Processed At"), rows)
+            if report_type == "archive":
+                rows = [(r["academic_year"], r["student_name"], r["student_id_code"], r["branch"], r["building_name"], r["floor_name"], r["room_number"], r["bed_label"], r["allocation_source"], r["allocated_at"], r["archived_at"], r["archived_by"], r["archive_reason"]) for r in dashboard["archives"]]
+                return _csv_response("hostel-allocation-archive.csv", ("Academic Year", "Student", "Resident ID", "Branch", "Building", "Floor", "Room", "Bed", "Source", "Allocated At", "Archived At", "Archived By", "Reason"), rows)
+            raise HostelAllocationError("Unknown report type", 404)
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+# ---------------------------------------------------------------------------
+# Student Self-Service FCFS Occupancy Selection Endpoints
+# ---------------------------------------------------------------------------
+
+def _student_context():
+    vendor_id, error = authenticate_vendor_access()
+    if error:
+        return None, None, None, None, error
+    if not vendor_id:
+        return None, None, None, None, (jsonify({"error": "Vendor context is required"}), 400)
+    if getattr(g, "user_role", None) != "super_admin" and not vendor_has_feature(vendor_id, FEATURE_NAME):
+        return None, None, None, None, (jsonify({"error": "Hostel Occupancy Selection is not enabled for this institution", "code": "FEATURE_NOT_ENABLED"}), 403)
+    username = getattr(g, "username", "")
+    conn = get_db_connection()
+    try:
+        ensure_tables(conn)
+        c = conn.cursor()
+        c.execute("SELECT person_id, role FROM system_users WHERE vendor_id = ? AND username = ? LIMIT 1", (vendor_id, username))
+        row = c.fetchone()
+        person_id = (row["person_id"] if hasattr(row, "keys") else row[0]) if row else None
+        if not person_id:
+            conn.close()
+            return None, None, None, None, (jsonify({"error": "No student/resident profile is linked to this login.", "code": "NO_STUDENT_PROFILE"}), 403)
+        return vendor_id, int(person_id), username, conn, None
+    except Exception:
+        conn.close()
+        raise
+
+
+@hostel_management_bp.route("/hostel-occupancy/student/overview", methods=["GET"])
+def student_occupancy_overview():
+    try:
+        vendor_id, person_id, _actor, conn, error = _student_context()
+        if error: return error
+        try:
+            return jsonify({"success": True, **get_student_overview(conn, vendor_id, person_id)})
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-occupancy/student/hold", methods=["POST", "DELETE"])
+def student_occupancy_hold():
+    try:
+        vendor_id, person_id, _actor, conn, error = _student_context()
+        if error: return error
+        try:
+            if request.method == "DELETE":
+                payload = request.get_json(silent=True) or {}
+                released = release_student_hold(conn, vendor_id, person_id, payload.get("bed_id"))
+                return jsonify({"success": True, "released": released})
+            payload = request.get_json(silent=True) or {}
+            bed_id = payload.get("bed_id")
+            if not bed_id:
+                raise HostelAllocationError("bed_id is required")
+            hold = hold_bed_for_student(conn, vendor_id, person_id, int(bed_id))
+            return jsonify({"success": True, "hold": hold})
+        finally: conn.close()
+    except (TypeError, ValueError) as exc:
+        if isinstance(exc, HostelAllocationError): return _error(exc)
+        return jsonify({"error": "A valid bed_id is required"}), 400
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-occupancy/student/confirm", methods=["POST"])
+def student_occupancy_confirm():
+    try:
+        vendor_id, person_id, actor, conn, error = _student_context()
+        if error: return error
+        try:
+            payload = request.get_json(silent=True) or {}
+            bed_id = payload.get("bed_id")
+            if not bed_id:
+                raise HostelAllocationError("bed_id is required")
+            result = confirm_bed_fcfs(conn, vendor_id, person_id, int(bed_id), actor)
+            log_audit("hostel_student_fcfs_confirmed", {"person_id": person_id, "bed_id": int(bed_id), "academic_year": result.get("academic_year"), "queue_position": result.get("queue_position")}, target_vendor_id=vendor_id)
+            return jsonify({"success": True, **result})
+        finally: conn.close()
+    except (TypeError, ValueError) as exc:
+        if isinstance(exc, HostelAllocationError): return _error(exc)
+        return jsonify({"error": "A valid bed_id is required"}), 400
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-occupancy/student/history", methods=["GET"])
+def student_occupancy_history():
+    try:
+        vendor_id, person_id, _actor, conn, error = _student_context()
+        if error: return error
+        try:
+            return jsonify({"success": True, **get_student_history(conn, vendor_id, person_id)})
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+# ---------------------------------------------------------------------------
+# TapInX Hostel Branch Configuration, Bulk Update & Year Promotion
+# ---------------------------------------------------------------------------
+
+def _hostel_admin_context(require_write=False):
+    vendor_id, error = authenticate_vendor_access()
+    if error:
+        return None, None, error
+    if not vendor_id:
+        return None, None, (jsonify({"error": "Vendor context is required"}), 400)
+    if require_write and str(getattr(g, "user_role", "")).lower() not in {"super_admin", "vendor_admin", "admin", "owner", "rector"}:
+        return None, None, (jsonify({"error": "Administrator access is required"}), 403)
+    conn = get_db_connection()
+    return vendor_id, conn, None
+
+
+@hostel_management_bp.route("/hostel-management/configured-branches", methods=["GET", "POST"])
+def configured_branches_manage():
+    try:
+        vendor_id, conn, error = _hostel_admin_context(require_write=(request.method == "POST"))
+        if error: return error
+        try:
+            if request.method == "GET":
+                return jsonify({"success": True, "branches": list_branches(conn, vendor_id)})
+            payload = request.get_json(silent=True) or {}
+            branch = create_branch(conn, vendor_id, payload)
+            log_audit("hostel_branch_created", {"branch_id": branch.get("id"), "name": branch.get("name"), "duration_years": branch.get("duration_years")}, target_vendor_id=vendor_id)
+            return jsonify({"success": True, "branch": branch, "branches": list_branches(conn, vendor_id)}), 201
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-management/configured-branches/<int:branch_id>", methods=["PUT", "DELETE"])
+def configured_branch_mutate(branch_id):
+    try:
+        vendor_id, conn, error = _hostel_admin_context(require_write=True)
+        if error: return error
+        try:
+            if request.method == "DELETE":
+                delete_branch(conn, vendor_id, branch_id)
+                log_audit("hostel_branch_deleted", {"branch_id": branch_id}, target_vendor_id=vendor_id)
+                return jsonify({"success": True, "branches": list_branches(conn, vendor_id)})
+            branch = update_branch(conn, vendor_id, branch_id, request.get_json(silent=True) or {})
+            log_audit("hostel_branch_updated", {"branch_id": branch_id, "name": branch.get("name"), "duration_years": branch.get("duration_years")}, target_vendor_id=vendor_id)
+            return jsonify({"success": True, "branch": branch, "branches": list_branches(conn, vendor_id)})
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-management/students/bulk-update", methods=["POST"])
+def students_bulk_update_branch_year():
+    try:
+        vendor_id, conn, error = _hostel_admin_context(require_write=True)
+        if error: return error
+        try:
+            payload = request.get_json(silent=True) or {}
+            result = bulk_update_students_branch_year(
+                conn,
+                vendor_id,
+                payload.get("person_ids") or [],
+                branch=payload.get("branch"),
+                academic_year=payload.get("academic_year"),
+            )
+            log_audit("hostel_students_bulk_updated", {"count": result["updated_count"], "branch": payload.get("branch"), "academic_year": payload.get("academic_year")}, target_vendor_id=vendor_id)
+            return jsonify({"success": True, **result})
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-management/promotions/preview", methods=["POST"])
+def promotions_preview_route():
+    try:
+        vendor_id, conn, error = _hostel_admin_context(require_write=True)
+        if error: return error
+        try:
+            payload = request.get_json(silent=True) or {}
+            preview = preview_promotion(conn, vendor_id, payload.get("academic_cycle"), branch=payload.get("branch"))
+            return jsonify({"success": True, **preview})
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-management/promotions/execute", methods=["POST"])
+def promotions_execute_route():
+    try:
+        vendor_id, conn, error = _hostel_admin_context(require_write=True)
+        if error: return error
+        try:
+            payload = request.get_json(silent=True) or {}
+            result = execute_promotion(
+                conn,
+                vendor_id,
+                payload.get("academic_cycle"),
+                branch=payload.get("branch"),
+                actor=getattr(g, "username", "admin"),
+                notes=payload.get("notes"),
+            )
+            log_audit("hostel_year_promotion_executed", result, target_vendor_id=vendor_id)
+            return jsonify({"success": True, **result, "batches": list_promotion_batches(conn, vendor_id)})
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-management/promotions/history", methods=["GET"])
+def promotions_history_route():
+    try:
+        vendor_id, conn, error = _hostel_admin_context(require_write=False)
+        if error: return error
+        try:
+            return jsonify({"success": True, "batches": list_promotion_batches(conn, vendor_id)})
+        finally: conn.close()
+    except Exception as exc: return _error(exc)
+
+
+@hostel_management_bp.route("/hostel-management/promotions/<int:batch_id>/undo", methods=["POST"])
+def promotions_undo_route(batch_id):
+    try:
+        vendor_id, conn, error = _hostel_admin_context(require_write=True)
+        if error: return error
+        try:
+            result = undo_promotion_batch(conn, vendor_id, batch_id, actor=getattr(g, "username", "admin"))
+            log_audit("hostel_year_promotion_reverted", result, target_vendor_id=vendor_id)
+            return jsonify({"success": True, **result, "batches": list_promotion_batches(conn, vendor_id)})
         finally: conn.close()
     except Exception as exc: return _error(exc)

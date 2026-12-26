@@ -250,9 +250,9 @@ def bulk_registration_upload():
             return jsonify({"error": "File is empty or invalid format"}), 400
         # Optional Class Scope from request (Class-Specific Upload)
         req_class_id = request.form.get('class_id')
-        req_class_year = None
+        req_class_year = (request.form.get('academic_year') or request.form.get('selected_year') or '').strip() or None
         req_division = None
-        req_branch = None
+        req_branch = (request.form.get('branch') or request.form.get('selected_branch') or '').strip() or None
         req_academic_payload = None
 
         # Field types, options, and requirement mappings from user review
@@ -337,6 +337,29 @@ def bulk_registration_upload():
                     "semester": class_row[6],
                     "division": class_row[1],
                 }
+
+        if vendor_vertical in ('hostel', 'tuition_bulk_attendance') and (req_branch or req_class_year):
+            from services.hostel_branch_service import _branch_map, _parse_year_int
+            if req_class_year:
+                parsed_yr = _parse_year_int(req_class_year)
+                if parsed_yr is None:
+                    return jsonify({"error": "Selected Academic Year must be a number between 1 and 12"}), 400
+                req_class_year = str(parsed_yr)
+                if req_branch:
+                    if vendor_vertical == 'hostel':
+                        b_info = _branch_map(conn, vendor_id).get(req_branch.casefold())
+                        if b_info and parsed_yr > int(b_info["duration_years"]):
+                            return jsonify({
+                                "error": f"Year {parsed_yr} exceeds {b_info['name']}'s configured duration ({b_info['duration_years']} years)"
+                            }), 400
+                    else:
+                        from services.tuition_promotion_service import _programs_lookup
+                        _, _, p_by_key = _programs_lookup(conn, vendor_id)
+                        p_info = p_by_key.get(req_branch.casefold())
+                        if p_info and parsed_yr > int(p_info.get("duration_years") or 1):
+                            return jsonify({
+                                "error": f"Year {parsed_yr} exceeds {p_info.get('name') or p_info.get('code')}'s configured duration ({p_info['duration_years']} years)"
+                            }), 400
 
         # Persist the uploaded identity under the business-appropriate key.
         # The legacy unsplit AttendX vertical retains its shared number key.
@@ -727,7 +750,12 @@ def bulk_registration_upload():
                 # Inject Class Scope if provided via Class Cards flow
                 if row_class_id: custom_dict['class_id'] = str(row_class_id)
                 if row_class_year:
-                    custom_dict['class_year'] = row_class_year
+                    custom_dict['class_year'] = str(row_class_year)
+                    if vendor_vertical in ('hostel', 'tuition_bulk_attendance'):
+                        custom_dict['academic_year'] = str(row_class_year)
+                        custom_dict['year'] = str(row_class_year)
+                    if vendor_vertical == 'tuition_bulk_attendance':
+                        custom_dict['year_of_study'] = str(row_class_year)
                     if not academic_lifecycle_requested:
                         observed_scope_fields.add('class_year')
                 if row_division:

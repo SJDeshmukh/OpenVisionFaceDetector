@@ -1827,3 +1827,178 @@ def promotions_execute():
         "error": "Direct promotion is disabled. Prepare and approve a Promotion Queue instead.",
         "code": "PROMOTION_QUEUE_REQUIRED",
     }), 409
+
+
+# ---------------------------------------------------------------------------
+# Tuition Bulk Attendance: Program-Wise Bulk Update, Preview, Promote & Undo
+# ---------------------------------------------------------------------------
+
+def _tuition_only_error(conn):
+    cursor = conn.cursor()
+    if vendor_vertical(cursor, g.vendor_id).strip().lower() != "tuition_bulk_attendance":
+        return jsonify({
+            "error": "This endpoint is available for Tuition Bulk Attendance vendors only.",
+            "code": "TUITION_ONLY",
+        }), 403
+    return None
+
+
+@academic_bp.route("/academic/tuition/programs-summary", methods=["GET"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def tuition_programs_summary():
+    if not getattr(g, "vendor_id", None):
+        return jsonify({"error": "Vendor context is required", "code": "FORBIDDEN"}), 403
+    from services.tuition_promotion_service import list_programs_with_counts
+    conn = get_db_connection()
+    try:
+        v_err = _tuition_only_error(conn)
+        if v_err:
+            return v_err
+        return jsonify({"success": True, "programs": list_programs_with_counts(conn, g.vendor_id)})
+    except Exception as exc:
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/tuition/students/bulk-update", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def tuition_students_bulk_update():
+    role_error = _manager_error()
+    if role_error:
+        return role_error
+    from services.tuition_promotion_service import bulk_update_students_program_year
+    conn = get_db_connection()
+    try:
+        v_err = _tuition_only_error(conn)
+        if v_err:
+            return v_err
+        payload = request.get_json(silent=True) or {}
+        result = bulk_update_students_program_year(
+            conn,
+            g.vendor_id,
+            payload.get("person_ids") or [],
+            program_id=payload.get("program_id"),
+            branch=payload.get("branch"),
+            academic_year=payload.get("academic_year"),
+        )
+        log_audit("tuition_students_bulk_updated", {
+            "count": result["updated_count"],
+            "program_id": payload.get("program_id"),
+            "branch": payload.get("branch"),
+            "academic_year": payload.get("academic_year"),
+        }, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, **result})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/tuition/promotions/preview", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def tuition_promotions_preview():
+    role_error = _manager_error()
+    if role_error:
+        return role_error
+    from services.tuition_promotion_service import preview_tuition_promotion
+    conn = get_db_connection()
+    try:
+        v_err = _tuition_only_error(conn)
+        if v_err:
+            return v_err
+        payload = request.get_json(silent=True) or {}
+        preview = preview_tuition_promotion(
+            conn,
+            g.vendor_id,
+            payload.get("academic_cycle"),
+            program_id=payload.get("program_id"),
+        )
+        return jsonify({"success": True, **preview})
+    except Exception as exc:
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/tuition/promotions/execute", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def tuition_promotions_execute():
+    role_error = _manager_error()
+    if role_error:
+        return role_error
+    from services.tuition_promotion_service import (
+        execute_tuition_promotion,
+        list_tuition_promotion_batches,
+    )
+    conn = get_db_connection()
+    try:
+        v_err = _tuition_only_error(conn)
+        if v_err:
+            return v_err
+        payload = request.get_json(silent=True) or {}
+        result = execute_tuition_promotion(
+            conn,
+            g.vendor_id,
+            payload.get("academic_cycle"),
+            program_id=payload.get("program_id"),
+            actor=getattr(g, "username", "admin"),
+            notes=payload.get("notes"),
+        )
+        log_audit("tuition_year_promotion_executed", result, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, **result, "batches": list_tuition_promotion_batches(conn, g.vendor_id)})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/tuition/promotions/history", methods=["GET"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def tuition_promotions_history():
+    if not getattr(g, "vendor_id", None):
+        return jsonify({"error": "Vendor context is required", "code": "FORBIDDEN"}), 403
+    from services.tuition_promotion_service import list_tuition_promotion_batches
+    conn = get_db_connection()
+    try:
+        v_err = _tuition_only_error(conn)
+        if v_err:
+            return v_err
+        return jsonify({"success": True, "batches": list_tuition_promotion_batches(conn, g.vendor_id)})
+    except Exception as exc:
+        return _error(exc)
+    finally:
+        conn.close()
+
+
+@academic_bp.route("/academic/tuition/promotions/<int:batch_id>/undo", methods=["POST"])
+@require_auth()
+@require_feature("academic_management", "classes")
+def tuition_promotions_undo(batch_id):
+    role_error = _manager_error()
+    if role_error:
+        return role_error
+    from services.tuition_promotion_service import (
+        list_tuition_promotion_batches,
+        undo_tuition_promotion_batch,
+    )
+    conn = get_db_connection()
+    try:
+        v_err = _tuition_only_error(conn)
+        if v_err:
+            return v_err
+        result = undo_tuition_promotion_batch(conn, g.vendor_id, batch_id, actor=getattr(g, "username", "admin"))
+        log_audit("tuition_year_promotion_reverted", result, target_vendor_id=g.vendor_id)
+        return jsonify({"success": True, **result, "batches": list_tuition_promotion_batches(conn, g.vendor_id)})
+    except Exception as exc:
+        conn.rollback()
+        return _error(exc)
+    finally:
+        conn.close()

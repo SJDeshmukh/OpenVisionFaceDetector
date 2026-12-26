@@ -928,7 +928,7 @@ def login():
                     l_h_status = str(l_row[1] or "not_applicable").lower()
                     l_enabled = l_row[2] if l_row[2] is not None else 1
                     l_reason = l_row[3] or ""
-                    if l_s_status in ("graduated", "left_college", "suspended") or l_enabled == 0:
+                    if l_s_status in ("left_college", "suspended") or l_enabled == 0:
                         status_str = l_s_status.replace("_", " ").title()
                         err_msg = f"Your student account is deactivated ({status_str}). Login is disabled."
                         if l_reason:
