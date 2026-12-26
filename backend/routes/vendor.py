@@ -1875,21 +1875,45 @@ def update_user(username):
     conn = get_db_connection()
     c = conn.cursor()
     try:
-        lookup_query = "SELECT role, person_id FROM system_users WHERE username = ?"
-        lookup_params = [username]
-        if vendor_id:
-            lookup_query += " AND vendor_id = ?"
-            lookup_params.append(vendor_id)
-        c.execute(lookup_query, tuple(lookup_params))
+        from services.tenant_identity_service import supports_login_email
+        has_login_email = supports_login_email(conn)
+        if has_login_email and vendor_id:
+            c.execute(
+                """SELECT role, person_id, username FROM system_users
+                    WHERE vendor_id = ?
+                      AND (LOWER(username) = LOWER(?)
+                           OR LOWER(COALESCE(NULLIF(login_email, ''), username)) = LOWER(?))
+                    LIMIT 1""",
+                (vendor_id, username, username),
+            )
+        else:
+            lookup_query = "SELECT role, person_id, username FROM system_users WHERE username = ?"
+            lookup_params = [username]
+            if vendor_id:
+                lookup_query += " AND vendor_id = ?"
+                lookup_params.append(vendor_id)
+            c.execute(lookup_query, tuple(lookup_params))
         existing_user = c.fetchone()
         if not existing_user:
             return jsonify({"error": "User not found or access denied"}), 404
+        existing_username = existing_user["username"] if hasattr(existing_user, "keys") else existing_user[2]
+        is_tenant_key = str(existing_username or "").startswith("tenant:")
 
-        if requested_email is not None and new_email != username:
-            c.execute(
-                "SELECT username FROM system_users WHERE LOWER(username) = LOWER(?) AND username <> ? LIMIT 1",
-                (new_email, username),
-            )
+        if requested_email is not None and new_email != existing_username:
+            if has_login_email and vendor_id:
+                c.execute(
+                    """SELECT username FROM system_users
+                        WHERE vendor_id = ?
+                          AND LOWER(COALESCE(NULLIF(login_email, ''), username)) = LOWER(?)
+                          AND username <> ?
+                        LIMIT 1""",
+                    (vendor_id, new_email, existing_username),
+                )
+            else:
+                c.execute(
+                    "SELECT username FROM system_users WHERE LOWER(username) = LOWER(?) AND username <> ? LIMIT 1",
+                    (new_email, existing_username),
+                )
             if c.fetchone():
                 return jsonify({"error": "This email address is already used by another account"}), 409
 
@@ -1899,8 +1923,17 @@ def update_user(username):
         updates = []
 
         if requested_email is not None:
-            updates.append("username = ?")
-            params.append(new_email)
+            if not is_tenant_key:
+                c.execute(
+                    "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND username <> ? LIMIT 1",
+                    (new_email, existing_username),
+                )
+                if not c.fetchone():
+                    updates.append("username = ?")
+                    params.append(new_email)
+            if has_login_email:
+                updates.append("login_email = ?")
+                params.append(new_email)
         
         if password:
             from services.auth_service import hash_password
@@ -1912,7 +1945,7 @@ def update_user(username):
             
         query += ", ".join(updates)
         query += " WHERE username = ?"
-        params.append(username)
+        params.append(existing_username)
         
         if vendor_id:
             query += " AND vendor_id = ?"
@@ -1920,11 +1953,11 @@ def update_user(username):
             
         c.execute(query, params)
         updated_count = c.rowcount
-        if updated_count > 0 and requested_email is not None and new_email != username:
-            c.execute("DELETE FROM active_sessions WHERE username = ?", (username,))
+        if updated_count > 0 and requested_email is not None and new_email != existing_username:
+            c.execute("DELETE FROM active_sessions WHERE username = ?", (existing_username,))
             c.execute(
-                "UPDATE vendors SET kiosk_username = ? WHERE id = ? AND kiosk_username = ?",
-                (new_email, vendor_id, username),
+                "UPDATE vendors SET kiosk_username = ? WHERE id = ? AND LOWER(kiosk_username) = LOWER(?)",
+                (new_email, vendor_id, existing_username),
             )
 
             person_id = existing_user["person_id"] if hasattr(existing_user, "keys") else existing_user[1]

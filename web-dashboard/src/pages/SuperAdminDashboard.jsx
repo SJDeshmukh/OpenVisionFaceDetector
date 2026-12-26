@@ -278,7 +278,7 @@ const SuperAdminDashboard = () => {
         { field: 'student_phone', label: 'Phone Number of Resident', type: 'text', required: true, options: [] },
         { field: 'parent_name', label: 'Parent / Guardian Name', type: 'text', required: false, options: [] },
         { field: 'parent_phone', label: 'Parent / Guardian WhatsApp Number', type: 'text', required: false, options: [] },
-        { field: 'class_id', label: 'Room/Block', type: 'class_select', required: true, options: [] }
+        { field: 'class_id', label: 'Room/Block', type: 'class_select', required: false, options: [] }
       ], default_features: ['reports', 'report_detailed', 'mobile_app', 'live_attendance', 'cameras', 'enable_attendance', 'checkin_checkout', 'hostel_allocation']
     },
     {
@@ -1489,6 +1489,7 @@ const SuperAdminDashboard = () => {
           admin_username: newVendor.admin_username,
           admin_password: newVendor.admin_password,
           ...(needsKioskLogin ? {
+            features: newVendor.features,
             user_username: newVendor.user_username,
             user_password: newVendor.user_password,
             kiosk_pin: newVendor.kiosk_pin || '8888',

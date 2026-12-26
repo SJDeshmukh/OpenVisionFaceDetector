@@ -1184,6 +1184,20 @@ def _init_pg_schema_on_conn(conn):
     # 2b. Explicitly classify system_users into kiosk accounts vs employee accounts
     run_migration("UPDATE system_users SET is_kiosk = 0 WHERE person_id IS NOT NULL", "Mark employee users as non-kiosk")
     run_migration("UPDATE system_users SET is_kiosk = 1 WHERE role = 'user' AND (person_id IS NULL OR person_id = 0)", "Mark vendor kiosk users")
+    run_migration("""
+        UPDATE system_users
+        SET login_email = LOWER(TRIM(username))
+        WHERE role = 'user'
+          AND (is_kiosk = 1 OR person_id IS NULL OR person_id = 0)
+          AND username LIKE '%@%'
+          AND (login_email IS NULL OR LOWER(TRIM(login_email)) <> LOWER(TRIM(username)))
+          AND NOT EXISTS (
+              SELECT 1 FROM system_users su2
+              WHERE su2.vendor_id = system_users.vendor_id
+                AND su2.username <> system_users.username
+                AND LOWER(TRIM(su2.login_email)) = LOWER(TRIM(system_users.username))
+          )
+    """, "Sync login_email with username for kiosk users")
 
     # Backfill vendors.kiosk_username if empty
     if is_pg:

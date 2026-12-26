@@ -195,6 +195,17 @@ def hydrate_registration_config(vendor_id, config, conn=None):
     cached_depts = None
     cached_shifts = None
     has_shift_field = False
+    vendor_vertical = ""
+    try:
+        vc = conn.cursor()
+        vc.execute("SELECT vertical FROM vendors WHERE id = ?", (vendor_id,))
+        vrow = vc.fetchone()
+        if vrow:
+            vendor_vertical = str(
+                (vrow["vertical"] if hasattr(vrow, "keys") else vrow[0]) or ""
+            ).strip().lower()
+    except Exception:
+        vendor_vertical = ""
 
     for field in updated_config:
         if not isinstance(field, dict):
@@ -205,6 +216,12 @@ def hydrate_registration_config(vendor_id, config, conn=None):
         new_field['type'] = str(new_field.get('type') or 'text').strip().lower() or 'text'
         source = new_field.get('options_source')
         field_name = str(new_field.get('field') or new_field.get('name') or '').strip()
+        if vendor_vertical == 'hostel' and (
+            field_name.lower() == 'class_id'
+            or canonical_registration_field(field_name) == 'class_id'
+        ):
+            # Room/Block allocation is managed separately on the Hostel Allocation map.
+            new_field['required'] = False
         is_shift_field = field_name.lower().replace('-', '_').replace(' ', '_') in {
             'shift', 'work_shift'
         }

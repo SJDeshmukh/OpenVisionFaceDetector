@@ -21,7 +21,7 @@ REGISTRATION_TEMPLATES = {
         {"field": "phone", "label": "Resident Mobile Number", "enabled": True},
         {"field": "parent_name", "label": "Parent / Guardian Name", "enabled": True},
         {"field": "parent_phone", "label": "Parent / Guardian WhatsApp Number", "enabled": True},
-        {"field": "class_id", "label": "Room / Block", "enabled": True, "required": True, "type": "class_select"},
+        {"field": "class_id", "label": "Room / Block", "enabled": True, "required": False, "type": "class_select"},
     ],
     "daily_wages": [
         {"field": "employee_id", "label": "Employee ID", "enabled": True},

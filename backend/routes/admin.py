@@ -1110,21 +1110,28 @@ def get_vendors():
     embedding_cols = get_table_columns(conn, "person_embeddings")
     has_kiosk_username_col = "kiosk_username" in vendor_cols
     has_is_kiosk_col = "is_kiosk" in sys_user_cols
+    has_login_email_col = "login_email" in sys_user_cols
 
     kiosk_filter = "(person_id IS NULL AND is_kiosk = 1)" if has_is_kiosk_col else "(person_id IS NULL)"
     kiosk_order = ""
+    user_col_expr = "COALESCE(NULLIF(login_email, ''), username)" if has_login_email_col else "username"
 
     if has_kiosk_username_col:
+        kiosk_match_expr = (
+            "(LOWER(username) = LOWER(v.kiosk_username) OR LOWER(COALESCE(NULLIF(login_email, ''), username)) = LOWER(v.kiosk_username))"
+            if has_login_email_col
+            else "LOWER(username) = LOWER(v.kiosk_username)"
+        )
         user_user_select = f"""COALESCE(
-            (SELECT username FROM system_users
+            (SELECT {user_col_expr} FROM system_users
              WHERE vendor_id = v.id
-               AND LOWER(username) = LOWER(v.kiosk_username)
+               AND {kiosk_match_expr}
                AND role = 'user' AND {kiosk_filter}
              LIMIT 1),
-            (SELECT username FROM system_users WHERE vendor_id = v.id AND role = 'user' AND {kiosk_filter} ORDER BY {kiosk_order}username ASC LIMIT 1)
+            (SELECT {user_col_expr} FROM system_users WHERE vendor_id = v.id AND role = 'user' AND {kiosk_filter} ORDER BY {kiosk_order}username ASC LIMIT 1)
         ) as user_username"""
     else:
-        user_user_select = f"""(SELECT username FROM system_users WHERE vendor_id = v.id AND role = 'user' AND {kiosk_filter} ORDER BY {kiosk_order}username ASC LIMIT 1) as user_username"""
+        user_user_select = f"""(SELECT {user_col_expr} FROM system_users WHERE vendor_id = v.id AND role = 'user' AND {kiosk_filter} ORDER BY {kiosk_order}username ASC LIMIT 1) as user_username"""
 
     query = f"""
         SELECT v.*, 
@@ -1985,7 +1992,7 @@ def create_vendor():
                     {"field": "student_id", "label": "Resident ID" if hostel_flow else "Student ID", "type": "text", "required": True, "options": []},
                     {"field": "email", "label": "Resident Email" if hostel_flow else "Student Email", "type": "email", "required": True, "options": []},
                     {"field": "phone", "label": "Resident Mobile Number" if hostel_flow else "Student Mobile Number", "type": "text", "required": True, "options": []},
-                    {"field": "class_id", "label": "Room/Block" if hostel_flow else "Class/Section", "type": "class_select", "required": True, "options": []}
+                    {"field": "class_id", "label": "Room/Block" if hostel_flow else "Class/Section", "type": "class_select", "required": not hostel_flow, "options": []}
                 ]
                 if hostel_flow:
                     default_fields[3:3] = [
@@ -2725,6 +2732,7 @@ def update_vendor_details(vendor_id):
         has_kiosk_username_col = "kiosk_username" in vendor_cols
         sys_user_cols = get_table_columns(conn, "system_users")
         has_is_kiosk_col = "is_kiosk" in sys_user_cols
+        has_login_email_col = "login_email" in sys_user_cols
 
         # 1. First check if vendor has an assigned kiosk_username
         existing_kiosk_username = None
@@ -2740,12 +2748,22 @@ def update_vendor_details(vendor_id):
         kiosk_user = None
         if existing_kiosk_username:
             exact_kiosk_filter = "AND is_kiosk = 1" if has_is_kiosk_col else ""
-            c.execute(
-                f"""SELECT username FROM system_users
-                    WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
-                      AND role = 'user' AND person_id IS NULL {exact_kiosk_filter}""",
-                (vendor_id, existing_kiosk_username),
-            )
+            if has_login_email_col:
+                c.execute(
+                    f"""SELECT username FROM system_users
+                        WHERE vendor_id = ?
+                          AND (LOWER(username) = LOWER(?)
+                               OR LOWER(COALESCE(NULLIF(login_email, ''), username)) = LOWER(?))
+                          AND role = 'user' AND person_id IS NULL {exact_kiosk_filter}""",
+                    (vendor_id, existing_kiosk_username, existing_kiosk_username),
+                )
+            else:
+                c.execute(
+                    f"""SELECT username FROM system_users
+                        WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
+                          AND role = 'user' AND person_id IS NULL {exact_kiosk_filter}""",
+                    (vendor_id, existing_kiosk_username),
+                )
             kiosk_user = c.fetchone()
 
         if not kiosk_user:
@@ -2769,7 +2787,9 @@ def update_vendor_details(vendor_id):
                     row[0] if not hasattr(row, "keys") else row["username"]
                     for row in (c.fetchall() or [])
                 ]
-                if any(match != current_kiosk_username for match in matching_users):
+                if any(match != current_kiosk_username for match in matching_users) or (
+                    has_login_email_col and tenant_email_exists(conn, vendor_id, user_username, exclude_username=current_kiosk_username)
+                ):
                     return jsonify({"error": "This User/Kiosk email is already registered"}), 409
 
             if kiosk_user:
@@ -2781,6 +2801,9 @@ def update_vendor_details(vendor_id):
                 if user_username and user_username != current_kiosk_username:
                     update_query += "username = ?, "
                     update_params.append(user_username)
+                if has_login_email_col and is_valid_login_email(target_username):
+                    update_query += "login_email = ?, "
+                    update_params.append(target_username)
                 if user_password:
                     update_query += "password = ?, password_plain = NULL, "
                     update_params.append(hash_password(user_password))
@@ -2797,11 +2820,17 @@ def update_vendor_details(vendor_id):
 
                 is_kiosk_field = ", is_kiosk" if has_is_kiosk_col else ""
                 is_kiosk_val = ", 1" if has_is_kiosk_col else ""
+                login_email_field = ", login_email" if has_login_email_col else ""
+                login_email_val = ", ?" if has_login_email_col else ""
                 kiosk_pin_init = str(data.get('kiosk_pin') or '8888').strip()
+                insert_params = [target_username]
+                if has_login_email_col:
+                    insert_params.append(target_username)
+                insert_params.extend([hash_password(user_password), vendor_id, kiosk_pin_init])
                 c.execute(f"""
-                    INSERT INTO system_users (username, password, password_plain, role, vendor_id, person_id, kiosk_pin{is_kiosk_field})
-                    VALUES (?, ?, NULL, 'user', ?, NULL, ?{is_kiosk_val})
-                """, (target_username, hash_password(user_password), vendor_id, kiosk_pin_init))
+                    INSERT INTO system_users (username{login_email_field}, password, password_plain, role, vendor_id, person_id, kiosk_pin{is_kiosk_field})
+                    VALUES (?{login_email_val}, ?, NULL, 'user', ?, NULL, ?{is_kiosk_val})
+                """, tuple(insert_params))
 
             if has_kiosk_username_col:
                 c.execute("UPDATE vendors SET kiosk_username = ? WHERE id = ?", (target_username, vendor_id))

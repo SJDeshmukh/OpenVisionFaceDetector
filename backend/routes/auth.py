@@ -499,8 +499,9 @@ def login():
                 """SELECT su.*, v.company_name, v.vertical
                      FROM system_users su LEFT JOIN vendors v ON v.id = su.vendor_id
                     WHERE LOWER(COALESCE(NULLIF(su.login_email, ''), su.username)) = LOWER(?)
+                       OR (LOWER(su.username) = LOWER(?) AND su.role = 'user' AND su.person_id IS NULL)
                     ORDER BY v.company_name, su.vendor_id""",
-                (login_identity,),
+                (login_identity, login_identity),
             )
             candidates = c.fetchall() or []
             candidate_dicts = [dict(row) if hasattr(row, "keys") else row for row in candidates]
@@ -939,9 +940,14 @@ def login():
         # Retain legacy password-change behavior outside the passwordless web
         # roles. A one-time email code never becomes a stored password.
         is_faculty = user.get('role') == 'faculty'
+        is_kiosk_account = (
+            str(user.get("role") or "").strip().lower() == "user"
+            and (bool(user.get("is_kiosk")) or user.get("person_id") in (None, "", 0, "0"))
+        )
         reset_requires_change = user.get('force_password_change') == 1
         if not passwordless_authenticated and (
-            reset_requires_change or ((is_student or is_faculty) and not has_set_password)
+            reset_requires_change
+            or ((is_student or is_faculty) and not is_kiosk_account and not has_set_password)
         ):
             user['force_password_change'] = True
             logger.info(f"Forcing password set for {username} role={user.get('role')} (first login or reset)")

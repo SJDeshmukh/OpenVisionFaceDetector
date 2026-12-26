@@ -1000,7 +1000,7 @@ def bulk_registration_upload():
             
             field_type = 'class_select' if f['name'] == 'class_id' else (f.get('type') or (existing_reg or {}).get('type') or 'text')
             field_options = f.get('options') if f.get('options') is not None else ((existing_reg or {}).get('options') or [])
-            field_required = True if f['name'] == 'class_id' else bool(f.get('required', (existing_reg or {}).get('required', False)))
+            field_required = True if (f['name'] == 'class_id' and is_classroom(vendor_vertical)) else bool(f.get('required', (existing_reg or {}).get('required', False)))
 
             reg_item = {
                 **(existing_reg or {}),

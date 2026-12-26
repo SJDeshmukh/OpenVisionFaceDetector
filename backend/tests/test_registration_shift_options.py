@@ -77,3 +77,22 @@ def test_shift_options_are_vendor_scoped_and_not_injected_when_empty():
     )
 
     assert [field["field"] for field in config] == ["name"]
+
+
+def test_hostel_class_id_is_never_required_when_hydrated():
+    conn = _connection()
+    conn.execute("CREATE TABLE vendors (id INTEGER PRIMARY KEY, vertical TEXT)")
+    conn.execute("INSERT INTO vendors (id, vertical) VALUES (12, 'hostel')")
+
+    config = hydrate_registration_config(
+        12,
+        [
+            {"field": "student_id", "label": "Resident ID", "required": True},
+            {"field": "class_id", "label": "Room / Block", "type": "class_select", "required": True},
+        ],
+        conn=conn,
+    )
+
+    by_field = {item["field"]: item for item in config}
+    assert by_field["student_id"]["required"] is True
+    assert by_field["class_id"]["required"] is False

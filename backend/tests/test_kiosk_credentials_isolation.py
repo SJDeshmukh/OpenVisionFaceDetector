@@ -353,3 +353,61 @@ def test_migration_backfill():
     c.execute("SELECT kiosk_username FROM vendors WHERE id = 1")
     assert c.fetchone()["kiosk_username"] == "user_1"
     conn.close()
+
+
+def test_kiosk_login_email_sync_and_lookup():
+    """Verify stale kiosk login_email rows heal cleanly and match login lookup."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE vendors (
+            id INTEGER PRIMARY KEY,
+            company_name TEXT,
+            vertical TEXT,
+            kiosk_username TEXT
+        );
+        CREATE TABLE system_users (
+            username TEXT PRIMARY KEY,
+            login_email TEXT,
+            password TEXT,
+            role TEXT,
+            vendor_id INTEGER,
+            person_id INTEGER,
+            is_kiosk INTEGER DEFAULT 0
+        );
+        INSERT INTO vendors (id, company_name, vertical, kiosk_username)
+        VALUES (1, 'KBT Hostel', 'hostel', 'newkiosk@hostel.com');
+        INSERT INTO system_users (username, login_email, password, role, vendor_id, person_id, is_kiosk)
+        VALUES ('newkiosk@hostel.com', 'oldkiosk@hostel.com', 'hash', 'user', 1, NULL, 1);
+    """)
+
+    rows = conn.execute(
+        """SELECT su.*, v.company_name, v.vertical
+             FROM system_users su LEFT JOIN vendors v ON v.id = su.vendor_id
+            WHERE LOWER(COALESCE(NULLIF(su.login_email, ''), su.username)) = LOWER(?)
+               OR (LOWER(su.username) = LOWER(?) AND su.role = 'user' AND su.person_id IS NULL)""",
+        ("newkiosk@hostel.com", "newkiosk@hostel.com"),
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["username"] == "newkiosk@hostel.com"
+
+    conn.execute(
+        """UPDATE system_users
+           SET login_email = LOWER(TRIM(username))
+           WHERE role = 'user'
+             AND (is_kiosk = 1 OR person_id IS NULL OR person_id = 0)
+             AND username LIKE '%@%'
+             AND (login_email IS NULL OR LOWER(TRIM(login_email)) <> LOWER(TRIM(username)))
+             AND NOT EXISTS (
+                 SELECT 1 FROM system_users su2
+                 WHERE su2.vendor_id = system_users.vendor_id
+                   AND su2.username <> system_users.username
+                   AND LOWER(TRIM(su2.login_email)) = LOWER(TRIM(system_users.username))
+             )"""
+    )
+    conn.commit()
+    healed = conn.execute(
+        "SELECT login_email FROM system_users WHERE username = 'newkiosk@hostel.com'"
+    ).fetchone()[0]
+    assert healed == "newkiosk@hostel.com"
+    conn.close()
