@@ -168,31 +168,88 @@ admin_bp = Blueprint('admin_bp', __name__)
 @admin_bp.route("/audit-logs", methods=["GET"])
 @super_admin_required
 def get_audit_logs():
-    from app import socketio, is_testing
-    from services.auth_service import authenticate_vendor_access
+    from datetime import date, timedelta
+    from utils import AUDIT_LOG_RETENTION_DAYS, audit_retention_cutoff, prune_expired_audit_logs
     conn = get_db_connection()
-    conn.row_factory = sqlite3.Row
-    c = conn.cursor()
-    
-    # Optional filtering
-    vendor_id = request.args.get('vendor_id')
-    limit = request.args.get('limit', 100)
-    
-    query = "SELECT * FROM audit_logs"
-    params = []
-    
-    if vendor_id:
-        query += " WHERE target_vendor_id = ?"
-        params.append(vendor_id)
-        
-    query += " ORDER BY timestamp DESC LIMIT ?"
-    params.append(limit)
-    
-    c.execute(query, params)
-    logs = [dict(row) for row in c.fetchall()]
-    conn.close()
-    
-    return jsonify({"logs": logs})
+    try:
+        if prune_expired_audit_logs(conn):
+            conn.commit()
+        c = conn.cursor()
+        cutoff = audit_retention_cutoff(AUDIT_LOG_RETENTION_DAYS)
+        vendor_id = str(request.args.get('vendor_id') or '').strip()
+        try:
+            limit = min(max(int(request.args.get('limit', 200)), 1), 500)
+        except (TypeError, ValueError):
+            limit = 200
+
+        query = """SELECT a.id, a.timestamp, a.actor_username, a.actor_role, a.target_vendor_id,
+                          a.action, a.module, a.status, a.details, a.before_values, a.after_values,
+                          a.previous_hash, a.event_hash, a.ip, v.company_name AS vendor_name
+                   FROM audit_logs a
+                   LEFT JOIN vendors v ON v.id = a.target_vendor_id
+                   WHERE a.timestamp >= ?"""
+        params = [cutoff]
+
+        if vendor_id and vendor_id.lower() != 'all':
+            query += " AND a.target_vendor_id = ?"
+            params.append(int(vendor_id))
+        else:
+            query += " AND a.target_vendor_id IS NOT NULL"
+
+        for key, column in (("role", "a.actor_role"), ("action", "a.action"), ("module", "a.module")):
+            val = str(request.args.get(key) or "").strip()
+            if val:
+                query += f" AND LOWER({column}) = LOWER(?)"
+                params.append(val)
+
+        status_val = str(request.args.get("status") or "").strip().lower()
+        if status_val in {"success", "failed"}:
+            query += " AND LOWER(COALESCE(a.status, 'success')) = ?"
+            params.append(status_val)
+
+        start_date = str(request.args.get("start_date") or "").strip()
+        end_date = str(request.args.get("end_date") or "").strip()
+        if start_date:
+            try:
+                query += " AND a.timestamp >= ?"
+                params.append(date.fromisoformat(start_date[:10]).isoformat())
+            except ValueError:
+                return jsonify({"error": "start_date must use YYYY-MM-DD"}), 400
+        if end_date:
+            try:
+                query += " AND a.timestamp < ?"
+                params.append((date.fromisoformat(end_date[:10]) + timedelta(days=1)).isoformat())
+            except ValueError:
+                return jsonify({"error": "end_date must use YYYY-MM-DD"}), 400
+
+        query += " ORDER BY a.timestamp DESC, a.id DESC LIMIT ?"
+        params.append(limit)
+        c.execute(query, params)
+        cols = [
+            "id", "timestamp", "actor_username", "actor_role", "target_vendor_id",
+            "action", "module", "status", "details", "before_values", "after_values",
+            "previous_hash", "event_hash", "ip", "vendor_name",
+        ]
+        logs = []
+        for row in c.fetchall() or []:
+            item = dict(row) if hasattr(row, "keys") else dict(zip(cols, row))
+            try:
+                item["details"] = json.loads(item.get("details") or "{}")
+            except (TypeError, ValueError):
+                item["details"] = {"message": "Details unavailable"}
+            for field in ("before_values", "after_values"):
+                try:
+                    item[field] = json.loads(item.get(field)) if item.get(field) else None
+                except (TypeError, ValueError):
+                    item[field] = None
+            ts = str(item.get("timestamp") or "").replace(" ", "T")
+            if ts and not ts.endswith("Z") and "+" not in ts[10:]:
+                ts += "Z"
+            item["timestamp"] = ts
+            logs.append(item)
+        return jsonify({"logs": logs, "retention_days": AUDIT_LOG_RETENTION_DAYS})
+    finally:
+        conn.close()
 
 @admin_bp.route("/impersonate", methods=["POST"])
 @super_admin_required

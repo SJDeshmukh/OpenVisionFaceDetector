@@ -993,6 +993,33 @@ def ensure_audit_logs_table(conn=None):
         if owns_connection:
             conn.close()
 
+AUDIT_LOG_RETENTION_DAYS = 10
+_LAST_AUDIT_PRUNE_AT = 0.0
+_AUDIT_PRUNE_INTERVAL_SECONDS = 3600
+
+
+def audit_retention_cutoff(retention_days=AUDIT_LOG_RETENTION_DAYS):
+    days = max(1, int(retention_days or AUDIT_LOG_RETENTION_DAYS))
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+
+def prune_expired_audit_logs(conn, retention_days=AUDIT_LOG_RETENTION_DAYS, force=False):
+    """Delete audit log rows older than the rolling retention window."""
+    global _LAST_AUDIT_PRUNE_AT
+    now_mono = time.monotonic()
+    if not force and (now_mono - _LAST_AUDIT_PRUNE_AT) < _AUDIT_PRUNE_INTERVAL_SECONDS:
+        return 0
+    cutoff = audit_retention_cutoff(retention_days)
+    try:
+        c = conn.cursor()
+        c.execute("DELETE FROM audit_logs WHERE timestamp < ?", (cutoff,))
+        deleted = c.rowcount or 0
+        _LAST_AUDIT_PRUNE_AT = now_mono
+        return deleted
+    except Exception:
+        return 0
+
+
 def log_audit(
     action, details=None, target_vendor_id=None, status="success", actor=None,
     module=None, before=None, after=None,
@@ -1089,6 +1116,7 @@ def log_audit(
                 previous_hash or None, event_hash, ip,
             ),
         )
+        prune_expired_audit_logs(conn)
         conn.commit()
         conn.close()
         conn = None

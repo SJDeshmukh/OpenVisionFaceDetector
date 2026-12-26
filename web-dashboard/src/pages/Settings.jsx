@@ -53,7 +53,11 @@ const Settings = () => {
   const hasPayrollFeature = ['payroll', 'report_payroll', 'payable_hours']
     .some(feature => enabledFeatures.includes(feature));
   const hasLeaveFeature = enabledFeatures.includes('leave_management');
-  const showAttendanceShiftRules = !hostelBusiness;
+  const hasShiftFeature = ['shifts', 'add_shift']
+    .some(feature => enabledFeatures.includes(feature));
+  const hasShiftOrWageFeature = hasShiftFeature || ['late_mark', 'payroll', 'payable_hours']
+    .some(feature => enabledFeatures.includes(feature));
+  const showAttendanceShiftRules = !hostelBusiness && hasShiftOrWageFeature;
   const showForgottenCheckoutPolicy = !terminology.studentRecords && hasPayrollFeature;
 
   // System Settings State
@@ -795,13 +799,15 @@ const Settings = () => {
         title="Attendance & Shift Rules"
         icon={CalendarClock}
         action={
-          <Link
-            to="/timetable"
-            className="flex items-center space-x-1.5 px-3 py-1.5 bg-blue-50 text-blue-600 hover:bg-blue-100 rounded-lg text-sm font-semibold transition-colors border border-blue-100 shadow-sm"
-          >
-            <CalendarClock size={16} />
-            <span>Manage in Timetable</span>
-          </Link>
+          hasShiftFeature ? (
+            <Link
+              to="/timetable"
+              className="flex items-center space-x-1.5 px-3 py-1.5 bg-blue-50 text-blue-600 hover:bg-blue-100 rounded-lg text-sm font-semibold transition-colors border border-blue-100 shadow-sm"
+            >
+              <CalendarClock size={16} />
+              <span>Manage in Timetable</span>
+            </Link>
+          ) : null
         }
       >
         {companyShifts && companyShifts.length > 0 ? (
@@ -870,7 +876,7 @@ const Settings = () => {
           </div>
         ) : (
           <div className="space-y-4">
-            <div className="p-4 bg-blue-50/70 border border-blue-100 rounded-xl flex items-center justify-between">
+            {hasShiftFeature && <div className="p-4 bg-blue-50/70 border border-blue-100 rounded-xl flex items-center justify-between">
               <div>
                 <p className="text-sm font-semibold text-blue-900">Want to use multi-shift schedules?</p>
                 <p className="text-xs text-blue-700 mt-0.5">Create shifts and assign staff in the Timetable tab for automatic attendance rules.</p>
@@ -882,7 +888,7 @@ const Settings = () => {
                 <span>Set Up Shifts</span>
                 <ArrowRight size={14} />
               </Link>
-            </div>
+            </div>}
 
             <div className={`grid grid-cols-1 ${hasLateMarkFeature ? 'sm:grid-cols-2' : ''} gap-5`}>
               <div>

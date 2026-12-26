@@ -1314,7 +1314,9 @@ def mark_lecture_attendance(lecture_id):
 
     now = client_now or datetime.now().isoformat()
     marked = 0
+    already_marked = 0
     skipped_class_mismatch = 0
+    newly_marked_entries = []
     for entry in entries:
         try:
             pid = int(entry.get('person_id'))
@@ -1335,10 +1337,15 @@ def mark_lecture_attendance(lecture_id):
             if status not in ('present', 'absent'):
                 status = 'present'
             c.execute(
-                "SELECT id FROM lecture_attendance WHERE lecture_id = ? AND person_id = ?",
+                "SELECT id, status FROM lecture_attendance WHERE lecture_id = ? AND person_id = ?",
                 (l_id, pid)
             )
-            if c.fetchone():
+            existing_row = c.fetchone()
+            if existing_row:
+                existing_status = (existing_row['status'] if hasattr(existing_row, 'keys') else existing_row[1]) or ''
+                if str(existing_status).strip().lower() == 'present' and status == 'present':
+                    already_marked += 1
+                    continue
                 c.execute(
                     "UPDATE lecture_attendance SET status = ?, marked_at = ? WHERE lecture_id = ? AND person_id = ?",
                     (status, now, l_id, pid)
@@ -1348,6 +1355,7 @@ def mark_lecture_attendance(lecture_id):
                     "INSERT INTO lecture_attendance (vendor_id, lecture_id, person_id, status, marked_at) VALUES (?, ?, ?, ?, ?)",
                     (vendor_id, l_id, pid, status, now)
                 )
+            newly_marked_entries.append(entry)
             
             # Sync to core attendance logs
             if status == 'present':
@@ -1417,7 +1425,7 @@ def mark_lecture_attendance(lecture_id):
             _ts_label = datetime.fromisoformat(now[:19]).strftime('%I:%M %p')
         except Exception:
             _ts_label = datetime.now().strftime('%I:%M %p')
-        for entry in entries:
+        for entry in newly_marked_entries:
             try:
                 _pid = int(entry.get('person_id', 0))
                 _status = entry.get('status', 'present')
@@ -1437,15 +1445,17 @@ def mark_lecture_attendance(lecture_id):
     # Parent WhatsApp notifications are college-configured and asynchronous.
     # The worker re-reads the committed status and uses an idempotent delivery
     # record, so refreshes or repeated saves cannot send duplicate messages.
-    try:
-        from services.evolution_whatsapp_service import notify_lecture_parent_attendance_async
-        notify_lecture_parent_attendance_async(vendor_id, lecture_id, entries)
-    except Exception:
-        logger.exception("Could not queue lecture parent WhatsApp notifications")
+    if newly_marked_entries:
+        try:
+            from services.evolution_whatsapp_service import notify_lecture_parent_attendance_async
+            notify_lecture_parent_attendance_async(vendor_id, lecture_id, newly_marked_entries)
+        except Exception:
+            logger.exception("Could not queue lecture parent WhatsApp notifications")
 
     return jsonify({
         "status": "marked", 
         "count": marked, 
+        "already_marked": already_marked,
         "skipped_class_mismatch": skipped_class_mismatch
     })
 

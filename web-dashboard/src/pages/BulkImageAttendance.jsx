@@ -1205,6 +1205,13 @@ const BulkImageAttendance = () => {
       alert('Select a person first');
       return;
     }
+    const alreadyPresent = lectureRoster.some(
+      row => String(row.person_id) === String(personId) && String(row.status || '').toLowerCase() === 'present'
+    );
+    if (alreadyPresent) {
+      alert(`${peopleById.current?.get(String(personId)) || 'This student'} is already marked present in this session.`);
+      return;
+    }
     setMarking(prev => ({ ...prev, [f.globalIndex]: true }));
     try {
       const committed = await commitBatchAssignments({ silent: true });
@@ -1259,22 +1266,41 @@ const BulkImageAttendance = () => {
       return;
     }
 
+    const alreadyPresentIds = new Set(
+      lectureRoster
+        .filter(row => String(row.status || '').toLowerCase() === 'present')
+        .map(row => String(row.person_id))
+    );
     const distinctPeople = new Set();
+    const newPeople = new Set();
     faces.forEach(f => {
       const pid = assign[f.globalIndex];
-      if (pid) distinctPeople.add(pid);
+      if (pid) {
+        const key = String(pid);
+        distinctPeople.add(key);
+        if (!alreadyPresentIds.has(key)) newPeople.add(key);
+      }
     });
 
     if (distinctPeople.size === 0) {
       alert('No recognized students to mark');
       return;
     }
+    if (newPeople.size === 0) {
+      alert('All recognized students are already marked present in this session.');
+      return;
+    }
+
+    const alreadyCount = distinctPeople.size - newPeople.size;
+    const confirmText = alreadyCount > 0
+      ? `Mark ${newPeople.size} new student${newPeople.size === 1 ? '' : 's'} present for "${selectedSubject}"? (${alreadyCount} already marked in this session will not be marked again.)`
+      : `Mark ${newPeople.size} recognized student${newPeople.size === 1 ? '' : 's'} present for "${selectedSubject}"? The reviewed assignments will be saved first.`;
 
     setIsConfirmingMark(true);
     let confirmed = false;
     try {
       confirmed = await confirmDialog(
-        `Mark ${distinctPeople.size} recognized student${distinctPeople.size === 1 ? '' : 's'} present for "${selectedSubject}"? The reviewed assignments will be saved first.`,
+        confirmText,
         { title: 'Mark attendance?', confirmLabel: 'Mark attendance', cancelLabel: 'Cancel' },
       );
     } finally {
@@ -1294,13 +1320,19 @@ const BulkImageAttendance = () => {
     }
     setIsMarkingAll(true);
     try {
+      const alreadyPresentIds = new Set(
+        lectureRoster
+          .filter(row => String(row.status || '').toLowerCase() === 'present')
+          .map(row => String(row.person_id))
+      );
       const distinctPeople = new Set();
       const facesToMark = [];
 
       faces.forEach(f => {
         const pid = assign[f.globalIndex];
-        if (pid && !distinctPeople.has(pid)) {
-          distinctPeople.add(pid);
+        const key = pid ? String(pid) : '';
+        if (key && !alreadyPresentIds.has(key) && !distinctPeople.has(key)) {
+          distinctPeople.add(key);
           facesToMark.push(f);
         }
       });

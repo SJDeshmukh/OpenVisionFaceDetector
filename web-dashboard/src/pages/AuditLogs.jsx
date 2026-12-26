@@ -16,13 +16,40 @@ const AuditLogs = () => {
   const [statusFilter, setStatusFilter] = useState('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [vendors, setVendors] = useState([]);
+  const [vendorFilter, setVendorFilter] = useState('');
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
-    fetchLogs();
-  }, []);
+    if (user?.role === 'super_admin') {
+      axios.get(`${API_URL}/admin/vendors`, {
+        headers: { Authorization: `Bearer ${user?.token}` },
+      }).then(res => {
+        const list = res.data?.vendors || [];
+        setVendors(list);
+        if (list.length > 0) {
+          setVendorFilter(prev => prev || String(list[0].id));
+        } else {
+          setLoading(false);
+        }
+      }).catch(() => setLoading(false));
+    } else {
+      fetchLogs();
+    }
+  }, [user?.role]);
 
-  const fetchLogs = async () => {
+  useEffect(() => {
+    if (user?.role === 'super_admin' && vendorFilter) {
+      fetchLogs(vendorFilter);
+    }
+  }, [user?.role, vendorFilter]);
+
+  const fetchLogs = async (explicitVendorId = vendorFilter) => {
+    if (user?.role === 'super_admin' && !explicitVendorId) {
+      setLogs([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const endpoint = user?.role === 'super_admin' ? '/admin/audit-logs' : '/audit-logs';
@@ -30,6 +57,7 @@ const AuditLogs = () => {
         headers: { Authorization: `Bearer ${user?.token}` },
         params: {
           limit: 500,
+          ...(user?.role === 'super_admin' && explicitVendorId ? { vendor_id: explicitVendorId } : {}),
           ...(actionFilter !== 'all' ? { action: actionFilter } : {}),
           ...(roleFilter !== 'all' ? { role: roleFilter } : {}),
           ...(moduleFilter !== 'all' ? { module: moduleFilter } : {}),
@@ -105,13 +133,21 @@ const AuditLogs = () => {
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">Audit Logs</h1>
-          <p className="text-slate-500">Timestamped history of administrative creates, edits, transfers and deletions.</p>
+          <p className="text-slate-500">Vendor-specific rolling 10-day history of administrative creates, edits, transfers and deletions (older logs auto-prune daily).</p>
         </div>
         {user?.role !== 'super_admin' && <button type="button" onClick={exportCsv} disabled={exporting} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 font-semibold text-slate-700 disabled:opacity-50">{exporting ? <Loader2 size={17} className="animate-spin" /> : <Download size={17} />}Export CSV</button>}
       </div>
 
       {/* Filters */}
       <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-2 xl:grid-cols-4">
+        {user?.role === 'super_admin' && (
+          <label className="text-xs font-semibold text-slate-600 xl:col-span-2">Organization / Vendor
+            <SearchableSelect className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-normal" value={vendorFilter} onChange={(e) => setVendorFilter(e.target.value)}>
+              <option value="">Select vendor...</option>
+              {vendors.map(v => <option key={v.id} value={String(v.id)}>{v.company_name || `Vendor #${v.id}`}</option>)}
+            </SearchableSelect>
+          </label>
+        )}
         <label className="text-xs font-semibold text-slate-600 xl:col-span-2">Search activity<span className="relative mt-1 block">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 transform text-slate-400" size={20} />
           <input
@@ -128,7 +164,7 @@ const AuditLogs = () => {
         <label className="text-xs font-semibold text-slate-600">Operation result<SearchableSelect className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-normal" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="all">Success and failed</option><option value="success">Successful</option><option value="failed">Failed</option></SearchableSelect></label>
         <label className="text-xs font-semibold text-slate-600">From date<input type="date" value={startDate} onChange={event => setStartDate(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-normal" /></label>
         <label className="text-xs font-semibold text-slate-600">To date<input type="date" min={startDate || undefined} value={endDate} onChange={event => setEndDate(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-normal" /></label>
-        <button type="button" onClick={fetchLogs} className="flex items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2 font-semibold text-white"><Filter size={17} />Apply Filters</button>
+        <button type="button" onClick={() => fetchLogs()} className="flex items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2 font-semibold text-white"><Filter size={17} />Apply Filters</button>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">

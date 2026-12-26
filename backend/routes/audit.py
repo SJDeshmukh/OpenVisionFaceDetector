@@ -9,6 +9,7 @@ from flask import Blueprint, Response, g, jsonify, request
 
 from db_factory import get_db_connection
 from services.auth_service import require_auth
+from utils import AUDIT_LOG_RETENTION_DAYS, audit_retention_cutoff, prune_expired_audit_logs
 
 
 audit_bp = Blueprint("audit_bp", __name__)
@@ -31,12 +32,15 @@ def tenant_audit_logs():
         limit = 200
     conn = get_db_connection()
     try:
+        if prune_expired_audit_logs(conn):
+            conn.commit()
+        cutoff = audit_retention_cutoff(AUDIT_LOG_RETENTION_DAYS)
         cursor = conn.cursor()
-        params = [g.vendor_id]
+        params = [g.vendor_id, cutoff]
         query = (
             "SELECT id, timestamp, actor_username, actor_role, target_vendor_id, action, module, status, "
             "details, before_values, after_values, previous_hash, event_hash, ip "
-            "FROM audit_logs WHERE target_vendor_id = ?"
+            "FROM audit_logs WHERE target_vendor_id = ? AND timestamp >= ?"
         )
         if g.user_role in {"year_admin", "branch_admin"}:
             query += " AND LOWER(actor_username) = LOWER(?)"
@@ -120,6 +124,6 @@ def tenant_audit_logs():
                 mimetype="text/csv",
                 headers={"Content-Disposition": "attachment; filename=audit_logs.csv"},
             )
-        return jsonify({"success": True, "logs": logs, "filters": filters})
+        return jsonify({"success": True, "logs": logs, "filters": filters, "retention_days": AUDIT_LOG_RETENTION_DAYS})
     finally:
         conn.close()
