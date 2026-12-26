@@ -835,8 +835,38 @@ def upload_face():
         finally:
             scope_conn.close()
 
+    # Load existing profile metadata early when updating an existing person
+    # (e.g., mobile app UsersFragment registering/updating a face for an
+    # already-imported resident) so required fields already stored in custom_data
+    # pass registration validation.
+    if person_id:
+        existing_conn = get_db_connection()
+        try:
+            ec = existing_conn.cursor()
+            if vendor_id:
+                ec.execute("SELECT custom_data, phone, department, designation, shift FROM faces WHERE id = ? AND vendor_id = ?", (person_id, vendor_id))
+            else:
+                ec.execute("SELECT custom_data, phone, department, designation, shift FROM faces WHERE id = ?", (person_id,))
+            erow = ec.fetchone()
+            if erow:
+                stored_custom = parse_custom_data(erow[0])
+                for k, v in custom_dict.items():
+                    if v is not None and str(v).strip() != "":
+                        stored_custom[k] = v
+                custom_dict = stored_custom
+                if not phone and erow[1]:
+                    phone = erow[1]
+                if not department and erow[2]:
+                    department = erow[2]
+                if not designation and erow[3]:
+                    designation = erow[3]
+                if not shift and erow[4]:
+                    shift = erow[4]
+        finally:
+            existing_conn.close()
+
     raw_profile_email = next(
-        (custom_dict.get(key) for key in ("email", "Email", "employee_email", "student_email", "faculty_email") if custom_dict.get(key)),
+        (custom_dict.get(key) for key in ("email", "Email", "employee_email", "student_email", "faculty_email", "resident_email") if custom_dict.get(key)),
         None,
     )
     profile_email = login_email_from_profile(custom_dict)

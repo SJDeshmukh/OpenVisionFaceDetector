@@ -1259,8 +1259,11 @@ const SuperAdminDashboard = () => {
 
   const handleCreateStaff = async (vendorId) => {
     try {
+      const allowedNavKeys = new Set(staffNavItemsForFeatures(effectiveFeatures).map(item => item.key));
+      const filteredNav = (Array.isArray(newStaff.navbar_items) ? newStaff.navbar_items : DEFAULT_STAFF_NAV_KEYS)
+        .filter(key => allowedNavKeys.has(key));
       await axios.post(`${API_URL}/leave/admin/staff?vendor_id=${vendorId}`,
-        { ...newStaff },
+        { ...newStaff, navbar_items: filteredNav.length ? filteredNav : ['dashboard'] },
         { headers: { Authorization: `Bearer ${user?.token}` } }
       );
       fetchLeaveStaff(vendorId);
@@ -1281,6 +1284,9 @@ const SuperAdminDashboard = () => {
     if (!staffEditor.staffId) return;
     setStaffEditor(prev => ({ ...prev, saving: true }));
     try {
+      const allowedNavKeys = new Set(staffNavItemsForFeatures(effectiveFeatures).map(item => item.key));
+      const filteredNav = (Array.isArray(staffEditor.items) ? staffEditor.items : DEFAULT_STAFF_NAV_KEYS)
+        .filter(key => allowedNavKeys.has(key));
       await axios.put(`${API_URL}/leave/admin/staff?vendor_id=${vendorId}`, {
         id: staffEditor.staffId,
         name: staffEditor.name,
@@ -1288,7 +1294,7 @@ const SuperAdminDashboard = () => {
         role: staffEditor.role,
         pin: staffEditor.pin,
         department: staffEditor.department,
-        navbar_items: staffEditor.items,
+        navbar_items: filteredNav.length ? filteredNav : ['dashboard'],
       }, { headers: { Authorization: `Bearer ${user?.token}` } });
       await fetchLeaveStaff(vendorId);
       setStaffEditor({ staffId: null, name: '', email: '', role: '', pin: '', department: '', items: [], saving: false });

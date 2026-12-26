@@ -27,7 +27,7 @@ def login_email_from_profile(profile):
             return ""
     if not isinstance(profile, dict):
         return ""
-    for key in ("email", "Email", "employee_email", "student_email", "faculty_email"):
+    for key in ("email", "Email", "employee_email", "student_email", "faculty_email", "resident_email"):
         candidate = normalize_login_email(profile.get(key))
         if is_valid_login_email(candidate):
             return candidate
