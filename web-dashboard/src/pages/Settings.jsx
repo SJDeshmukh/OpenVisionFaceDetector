@@ -52,6 +52,7 @@ const Settings = () => {
   const enabledFeatures = Array.isArray(user?.features) ? user.features : [];
   const hasPayrollFeature = ['payroll', 'report_payroll', 'payable_hours']
     .some(feature => enabledFeatures.includes(feature));
+  const hasLeaveFeature = enabledFeatures.includes('leave_management');
   const showAttendanceShiftRules = !hostelBusiness;
   const showForgottenCheckoutPolicy = !terminology.studentRecords && hasPayrollFeature;
 
@@ -633,7 +634,7 @@ const Settings = () => {
                   </div>
                 </label>
 
-                <label className="flex items-start gap-3 p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition-colors">
+                {hasLeaveFeature && <label className="flex items-start gap-3 p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition-colors">
                   <input
                     type="checkbox"
                     className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
@@ -648,7 +649,7 @@ const Settings = () => {
                     <span className="text-sm font-medium text-slate-800">Leave & Gate-Pass Alerts</span>
                     <p className="text-xs text-slate-500">Notifies {terminology.people.toLowerCase()} when leaves or gate-passes are approved or rejected.</p>
                   </div>
-                </label>
+                </label>}
 
                 {hasPayrollFeature && <label className="flex items-start gap-3 p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition-colors">
                   <input
