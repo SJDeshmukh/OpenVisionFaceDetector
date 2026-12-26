@@ -240,6 +240,7 @@ const SuperAdminDashboard = () => {
     cooldown: 30,
     max_faces_per_frame: 5,
     attendance_action_mode: 'automatic',
+    tuition_attendance_mode: 'lecture_wise',
     web_auth_mode: 'both',
     kiosk_pin: '8888',
     owners: []
@@ -1503,6 +1504,7 @@ const SuperAdminDashboard = () => {
           cooldown: newVendor.cooldown != null ? parseInt(newVendor.cooldown, 10) : 30,
           max_faces_per_frame: Math.max(1, Math.min(10, parseInt(newVendor.max_faces_per_frame, 10) || 5)),
           attendance_action_mode: newVendor.attendance_action_mode === 'manual' ? 'manual' : 'automatic',
+          tuition_attendance_mode: newVendor.tuition_attendance_mode === 'daily' ? 'daily' : 'lecture_wise',
           web_auth_mode: newVendor.web_auth_mode || 'both',
           owners: newVendor.owners || []
         }, {
@@ -1727,6 +1729,7 @@ const SuperAdminDashboard = () => {
       cooldown: vendor.cooldown != null ? parseInt(vendor.cooldown, 10) : 30,
       max_faces_per_frame: Math.max(1, Math.min(10, parseInt(vendor.max_faces_per_frame, 10) || 5)),
       attendance_action_mode: vendor.attendance_action_mode === 'manual' ? 'manual' : 'automatic',
+      tuition_attendance_mode: vendor.tuition_attendance_mode === 'daily' ? 'daily' : 'lecture_wise',
       web_auth_mode: vendor.web_auth_mode || 'both',
       kiosk_pin: vendor.kiosk_pin || '8888',
       owners: vendor.owners || []
@@ -5144,6 +5147,36 @@ const SuperAdminDashboard = () => {
                       Manual mode shows Check In and Check Out controls on the kiosk. The selected action is enforced online and during offline sync.
                     </p>
                   </div>
+
+                  {['tuition_bulk_attendance', 'tuition'].includes(newVendor.vertical) && (
+                    <div className="bg-white p-3.5 rounded-lg border border-indigo-200 shadow-sm sm:col-span-2">
+                      <label className="text-xs font-bold text-slate-700 block mb-2">
+                        Tuition Attendance Mode
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {[
+                          ['daily', 'Daily (1 Attendance / Day)', 'Once marked present today, re-scanning skips the student (never re-marked present or absent).'],
+                          ['lecture_wise', 'Lecture-wise (Per Subject)', 'Each lecture marks students present or absent independently.'],
+                        ].map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            onClick={() => setNewVendor({ ...newVendor, tuition_attendance_mode: value })}
+                            className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
+                              (newVendor.tuition_attendance_mode || 'lecture_wise') === value
+                                ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
+                                : 'border-slate-200 bg-white text-slate-600 hover:border-emerald-300'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
+                        <strong>Daily mode:</strong> Once a student is marked present on a given date, encountering them again that day leaves them Present and only marks newly recognized students. <strong>Lecture-wise mode:</strong> Marks present/absent separately for every lecture.
+                      </p>
+                    </div>
+                  )}
                 </div>
               </div>
 

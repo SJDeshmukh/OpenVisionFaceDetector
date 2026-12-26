@@ -659,7 +659,24 @@ def get_bulk_attendance_config():
         except Exception:
             pass
 
-    return jsonify({"fields": configured_fields, "custom_fields": configured_fields})
+    tuition_attendance_mode = "lecture_wise"
+    if vendor_id:
+        try:
+            conn3 = get_db_connection()
+            c3 = conn3.cursor()
+            c3.execute("SELECT tuition_attendance_mode FROM vendors WHERE id = ?", (vendor_id,))
+            mrow = c3.fetchone()
+            conn3.close()
+            if mrow and str(mrow[0] or "").strip().lower() == "daily":
+                tuition_attendance_mode = "daily"
+        except Exception:
+            pass
+
+    return jsonify({
+        "fields": configured_fields,
+        "custom_fields": configured_fields,
+        "tuition_attendance_mode": tuition_attendance_mode,
+    })
 
 
 @bulk_attendance_bp.route("/bulk-attendance/config", methods=["PUT"])
@@ -1259,7 +1276,7 @@ def mark_lecture_attendance(lecture_id):
     ensure_academic_access_tables(conn)
     c    = conn.cursor()
 
-    c.execute("SELECT id, subject, class_year, division, branch, academic_calendar_event_id, class_id FROM lectures WHERE id = ? AND vendor_id = ?", (lecture_id, vendor_id))
+    c.execute("SELECT id, subject, class_year, division, branch, academic_calendar_event_id, class_id, lecture_date FROM lectures WHERE id = ? AND vendor_id = ?", (lecture_id, vendor_id))
     lecture = c.fetchone()
     if not lecture:
         conn.close()
@@ -1272,12 +1289,14 @@ def mark_lecture_attendance(lecture_id):
         l_div  = lecture.get('division', '')
         l_branch = lecture.get('branch', '')
         calendar_event_id = lecture.get('academic_calendar_event_id')
+        l_date = str(lecture.get('lecture_date') or '')[:10]
     else: # tuple
         l_subj = lecture[1] if len(lecture) > 1 else ''
         l_year = lecture[2] if len(lecture) > 2 else ''
         l_div  = lecture[3] if len(lecture) > 3 else ''
         l_branch = lecture[4] if len(lecture) > 4 else ''
         calendar_event_id = lecture[5] if len(lecture) > 5 else None
+        l_date = str(lecture[7] if len(lecture) > 7 and lecture[7] else '')[:10]
 
     lecture_scope = {
         "id": lecture.get("id") if hasattr(lecture, "keys") else lecture[0],
@@ -1313,8 +1332,44 @@ def mark_lecture_attendance(lecture_id):
     lecture_has_class    = bool(lecture_class_year or lecture_class_div)
 
     now = client_now or datetime.now().isoformat()
+    effective_date = l_date or str(now)[:10]
+    daily_mode = False
+    try:
+        c.execute("SELECT vertical, tuition_attendance_mode FROM vendors WHERE id = ?", (vendor_id,))
+        v_mode_row = c.fetchone()
+        if v_mode_row:
+            v_vert = str((v_mode_row["vertical"] if hasattr(v_mode_row, "keys") else v_mode_row[0]) or "").strip().lower()
+            v_mode = str((v_mode_row["tuition_attendance_mode"] if hasattr(v_mode_row, "keys") else v_mode_row[1]) or "lecture_wise").strip().lower()
+            daily_mode = (v_vert in ("tuition_bulk_attendance", "tuition")) and (v_mode == "daily")
+    except Exception:
+        daily_mode = False
+
+    present_today_ids = set()
+    if daily_mode and effective_date:
+        try:
+            c.execute(
+                """SELECT DISTINCT la.person_id
+                     FROM lecture_attendance la
+                     JOIN lectures l ON l.id = la.lecture_id
+                    WHERE la.vendor_id = ?
+                      AND LOWER(COALESCE(la.status, '')) = 'present'
+                      AND (
+                        CAST(l.lecture_date AS TEXT) = ?
+                        OR (l.lecture_date IS NULL AND SUBSTR(CAST(la.marked_at AS TEXT), 1, 10) = ?)
+                      )""",
+                (vendor_id, effective_date, effective_date),
+            )
+            for pr in c.fetchall() or []:
+                val = pr["person_id"] if hasattr(pr, "keys") else pr[0]
+                if val is not None:
+                    present_today_ids.add(int(val))
+        except Exception:
+            if getattr(conn, "_is_pg", False):
+                conn.rollback()
+
     marked = 0
     already_marked = 0
+    skipped_already_present_today = 0
     skipped_class_mismatch = 0
     newly_marked_entries = []
     for entry in entries:
@@ -1336,6 +1391,14 @@ def mark_lecture_attendance(lecture_id):
             
             if status not in ('present', 'absent'):
                 status = 'present'
+
+            # Tuition Daily Mode: once marked present for the day, encountering
+            # the student again will neither re-mark them present nor mark them absent.
+            if daily_mode and pid in present_today_ids:
+                already_marked += 1
+                skipped_already_present_today += 1
+                continue
+
             c.execute(
                 "SELECT id, status FROM lecture_attendance WHERE lecture_id = ? AND person_id = ?",
                 (l_id, pid)
@@ -1355,6 +1418,8 @@ def mark_lecture_attendance(lecture_id):
                     "INSERT INTO lecture_attendance (vendor_id, lecture_id, person_id, status, marked_at) VALUES (?, ?, ?, ?, ?)",
                     (vendor_id, l_id, pid, status, now)
                 )
+            if daily_mode and status == 'present':
+                present_today_ids.add(pid)
             newly_marked_entries.append(entry)
             
             # Sync to core attendance logs
@@ -1456,6 +1521,8 @@ def mark_lecture_attendance(lecture_id):
         "status": "marked", 
         "count": marked, 
         "already_marked": already_marked,
+        "skipped_already_present_today": skipped_already_present_today,
+        "tuition_attendance_mode": "daily" if daily_mode else "lecture_wise",
         "skipped_class_mismatch": skipped_class_mismatch
     })
 
@@ -2280,7 +2347,7 @@ def faculty_sync_attendance():
 
             # Verify lecture belongs to vendor and get metadata
             c.execute(
-                f"SELECT id, subject, class_year, division, branch FROM lectures WHERE id = {ph} AND vendor_id = {ph}",
+                f"SELECT id, subject, class_year, division, branch, lecture_date FROM lectures WHERE id = {ph} AND vendor_id = {ph}",
                 (lecture_id, vendor_id),
             )
             lecture = c.fetchone()
@@ -2293,11 +2360,13 @@ def faculty_sync_attendance():
                 l_year = lecture.get('class_year', '')
                 l_div  = lecture.get('division', '')
                 l_branch = lecture.get('branch', '')
+                l_date = str(lecture.get('lecture_date') or '')[:10]
             else:
                 l_subj = lecture[1] if len(lecture) > 1 else ''
                 l_year = lecture[2] if len(lecture) > 2 else ''
                 l_div  = lecture[3] if len(lecture) > 3 else ''
                 l_branch = lecture[4] if len(lecture) > 4 else ''
+                l_date = str(lecture[5] if len(lecture) > 5 and lecture[5] else '')[:10]
 
             if g.user_role == "faculty" and not _faculty_can_use_scope(
                 c, vendor_id, g.username, l_year, l_div, l_branch, l_subj,
@@ -2312,6 +2381,34 @@ def faculty_sync_attendance():
             if not student_row:
                 errors += 1
                 continue
+
+            # Tuition Daily Mode: skip if already marked present today (do not re-mark present or absent)
+            try:
+                c.execute(f"SELECT vertical, tuition_attendance_mode FROM vendors WHERE id = {ph}", (vendor_id,))
+                vm = c.fetchone()
+                if vm:
+                    vv = str((vm["vertical"] if hasattr(vm, "keys") else vm[0]) or "").strip().lower()
+                    vd = str((vm["tuition_attendance_mode"] if hasattr(vm, "keys") else vm[1]) or "lecture_wise").strip().lower()
+                    if vv in ("tuition_bulk_attendance", "tuition") and vd == "daily":
+                        eff_d = l_date or str(ts)[:10]
+                        c.execute(
+                            f"""SELECT 1
+                                  FROM lecture_attendance la
+                                  JOIN lectures l ON l.id = la.lecture_id
+                                 WHERE la.vendor_id = {ph}
+                                   AND la.person_id = {ph}
+                                   AND LOWER(COALESCE(la.status, '')) = 'present'
+                                   AND (
+                                     CAST(l.lecture_date AS TEXT) = {ph}
+                                     OR (l.lecture_date IS NULL AND SUBSTR(CAST(la.marked_at AS TEXT), 1, 10) = {ph})
+                                   )
+                                 LIMIT 1""",
+                            (vendor_id, person_id, eff_d, eff_d),
+                        )
+                        if c.fetchone():
+                            continue
+            except Exception:
+                pass
 
             if is_pg:
                 c.execute(

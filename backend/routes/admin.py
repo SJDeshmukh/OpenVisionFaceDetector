@@ -1773,6 +1773,9 @@ def create_vendor():
     attendance_action_mode = str(data.get("attendance_action_mode") or "automatic").strip().lower()
     if attendance_action_mode not in {"automatic", "manual"}:
         return jsonify({"error": "Attendance action mode must be automatic or manual"}), 400
+    tuition_attendance_mode = str(data.get("tuition_attendance_mode") or "lecture_wise").strip().lower()
+    if tuition_attendance_mode not in {"lecture_wise", "daily"}:
+        return jsonify({"error": "Tuition attendance mode must be lecture_wise or daily"}), 400
     try:
         web_auth_mode = normalize_web_auth_mode(data.get("web_auth_mode"))
     except ValueError as exc:
@@ -1817,6 +1820,11 @@ def create_vendor():
             )
             record_action_mode_change(
                 c, vendor_id, attendance_action_mode, getattr(g, "username", "super_admin")
+            )
+        if "tuition_attendance_mode" in vendor_cols:
+            c.execute(
+                "UPDATE vendors SET tuition_attendance_mode = ? WHERE id = ?",
+                (tuition_attendance_mode, vendor_id),
             )
         if "web_auth_mode" in vendor_cols:
             c.execute(
@@ -2567,6 +2575,10 @@ def update_vendor_details(vendor_id):
         data['attendance_action_mode'] = str(data['attendance_action_mode'] or '').strip().lower()
         if data['attendance_action_mode'] not in {'automatic', 'manual'}:
             return jsonify({"error": "Attendance action mode must be automatic or manual"}), 400
+    if 'tuition_attendance_mode' in data:
+        data['tuition_attendance_mode'] = str(data['tuition_attendance_mode'] or '').strip().lower()
+        if data['tuition_attendance_mode'] not in {'lecture_wise', 'daily'}:
+            return jsonify({"error": "Tuition attendance mode must be lecture_wise or daily"}), 400
     if 'web_auth_mode' in data:
         try:
             data['web_auth_mode'] = normalize_web_auth_mode(data.get('web_auth_mode'))
@@ -2611,6 +2623,8 @@ def update_vendor_details(vendor_id):
             fields.append("max_faces_per_frame")
         if "attendance_action_mode" in vendor_cols:
             fields.append("attendance_action_mode")
+        if "tuition_attendance_mode" in vendor_cols:
+            fields.append("tuition_attendance_mode")
         if "web_auth_mode" in vendor_cols:
             fields.append("web_auth_mode")
         for field in fields:

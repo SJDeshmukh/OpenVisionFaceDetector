@@ -1455,8 +1455,26 @@ const BulkImageAttendance = () => {
 
   return (
     <div className="min-w-0 max-w-full space-y-4 overflow-x-clip sm:space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-bold text-slate-800 sm:text-2xl">Bulk Image Attendance</h1>
+        {isTuition && (
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${
+              user?.tuition_attendance_mode === 'daily'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+            }`}
+            title={
+              user?.tuition_attendance_mode === 'daily'
+                ? 'Once a student is marked present today, later scans will skip them.'
+                : 'Students are marked present/absent per lecture.'
+            }
+          >
+            {user?.tuition_attendance_mode === 'daily'
+              ? 'Daily Mode · 1 attendance / day'
+              : 'Lecture-wise Mode'}
+          </span>
+        )}
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">

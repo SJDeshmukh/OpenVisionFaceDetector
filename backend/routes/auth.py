@@ -401,6 +401,7 @@ def get_current_user():
     backend_service_id = 'default_api'
     vendor_config = []
     vendor_vertical = None
+    tuition_attendance_mode = 'lecture_wise'
     web_login_enabled = 1
     company_id = None
     
@@ -441,6 +442,13 @@ def get_current_user():
             from services.config_utils import hydrate_registration_config
             vendor_config = hydrate_registration_config(vendor_id, config_raw, conn=conn)
             vendor_vertical = v_row[4]
+            try:
+                c.execute("SELECT tuition_attendance_mode FROM vendors WHERE id = ?", (vendor_id,))
+                m_row = c.fetchone()
+                if m_row and m_row[0] in ('daily', 'lecture_wise'):
+                    tuition_attendance_mode = m_row[0]
+            except Exception:
+                pass
             
         c.execute("SELECT features FROM subscriptions WHERE vendor_id = ?", (vendor_id,))
         s_row = c.fetchone()
@@ -466,6 +474,7 @@ def get_current_user():
         "vendor_config": vendor_config,
         "features": features,
         "vertical": vendor_vertical,
+        "tuition_attendance_mode": tuition_attendance_mode,
         "web_login_enabled": web_login_enabled,
         "student_number": user_dict.get("student_number"),
     })
@@ -964,6 +973,7 @@ def login():
             user['force_password_change'] = False
 
         vendor_vertical = None
+        tuition_attendance_mode = 'lecture_wise'
         user_vendor_id = user.get('vendor_id')
         frontend_bundle_id = 'default_attendance'
         backend_service_id = 'default_api'
@@ -991,6 +1001,13 @@ def login():
             backend_service_id = row[2] if row and len(row) > 2 and row[2] else 'default_api'
             config_raw = json.loads(row[3]) if row and len(row) > 3 and row[3] else []
             vendor_vertical = row[4] if row and len(row) > 4 else None
+            try:
+                c.execute("SELECT tuition_attendance_mode FROM vendors WHERE id = ?", (user_vendor_id,))
+                tm_row = c.fetchone()
+                if tm_row and tm_row[0] in ('daily', 'lecture_wise'):
+                    tuition_attendance_mode = tm_row[0]
+            except Exception:
+                pass
             kiosk_username = row[5] if row and len(row) > 5 else None
             is_kiosk_login = is_designated_kiosk_account(user, kiosk_username)
 
@@ -1326,6 +1343,7 @@ def login():
             "vendor_config": vendor_config,
             "features": features,
             "vertical": vendor_vertical,
+            "tuition_attendance_mode": tuition_attendance_mode,
             "device_slot_required": bool(locals().get('device_slot_required', False)),
             "available_slots": locals().get('available_slots', []),
             "device_name": locals().get('assigned_device_name'),
