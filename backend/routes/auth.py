@@ -2142,11 +2142,12 @@ def parent_whatsapp_otp_send():
         is_pg = bool(getattr(conn, "_is_pg", False))
         custom_sql = sql_strip_phone_expr("f.custom_data::text" if is_pg else "f.custom_data", is_pg)
         phone_sql = sql_strip_phone_expr("f.phone", is_pg)
-        params = [f"%{mobile_tail}%", f"%{mobile_tail}%"]
+        params = []
         vendor_clause = ""
         if vendor_id is not None:
             vendor_clause = " AND f.vendor_id = ?"
             params.append(vendor_id)
+        params.extend([f"%{mobile_tail}%", f"%{mobile_tail}%"])
         c.execute(
             f"""SELECT f.id, f.vendor_id, f.custom_data, f.designation, v.vertical, v.company_name
                   FROM faces f
@@ -2191,11 +2192,12 @@ def parent_whatsapp_otp_send():
         # Fallback: also match already-linked parent_users records
         if not matched_by_vendor:
             pu_phone_sql = sql_strip_phone_expr("pu.contact_phone", is_pg)
-            pu_params = [f"%{mobile_tail}%"]
+            pu_params = []
             pu_vendor_clause = ""
             if vendor_id is not None:
                 pu_vendor_clause = " AND pu.vendor_id = ?"
                 pu_params.append(vendor_id)
+            pu_params.append(f"%{mobile_tail}%")
             c.execute(
                 f"""SELECT pu.vendor_id, pu.selected_person_id, pu.student_number, pu.contact_phone, v.company_name, v.vertical
                       FROM parent_users pu
