@@ -1,5 +1,3 @@
-import SearchableSelect from './SearchableSelect';
-
 export const COUNTRIES = [
   { code: 'IN', name: 'India', dial: '91' },
   { code: 'US', name: 'United States', dial: '1' },
@@ -105,19 +103,40 @@ const InternationalPhoneInput = ({ value, onChange, required = false, disabled =
   };
 
   return (
-    <div className={`flex min-w-0 overflow-hidden rounded-lg border border-slate-300 bg-white focus-within:border-violet-500 focus-within:ring-2 focus-within:ring-violet-500/15 ${className}`}>
-      <SearchableSelect
-        aria-label="Country calling code"
-        value={country.code}
-        disabled={disabled}
-        onChange={event => {
-          const nextCountry = COUNTRIES.find(item => item.code === event.target.value) || COUNTRIES[0];
-          updateValue(nextCountry, national);
-        }}
-        className="max-w-[9rem] shrink-0 border-0 border-r border-slate-200 bg-slate-50 px-2 py-2.5 text-sm outline-none disabled:opacity-60"
-      >
-        {COUNTRIES.map(item => <option key={item.code} value={item.code}>{item.name} (+{item.dial})</option>)}
-      </SearchableSelect>
+    <div className={`flex w-full min-w-0 items-stretch overflow-hidden rounded-lg border border-slate-300 bg-white focus-within:border-violet-500 focus-within:ring-2 focus-within:ring-violet-500/15 ${className}`}>
+      <div className="relative flex w-[88px] shrink-0 items-center justify-center border-r border-slate-200 bg-slate-50 px-2 text-sm font-semibold text-slate-700">
+        <span className="pointer-events-none truncate">
+          {country.code} +{country.dial}
+        </span>
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 20 20"
+          fill="currentColor"
+          className="pointer-events-none ml-0.5 h-4 w-4 shrink-0 text-slate-400"
+        >
+          <path
+            fillRule="evenodd"
+            d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+            clipRule="evenodd"
+          />
+        </svg>
+        <select
+          aria-label="Country calling code"
+          value={country.code}
+          disabled={disabled}
+          onChange={event => {
+            const nextCountry = COUNTRIES.find(item => item.code === event.target.value) || COUNTRIES[0];
+            updateValue(nextCountry, national);
+          }}
+          className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+        >
+          {COUNTRIES.map(item => (
+            <option key={item.code} value={item.code}>
+              {item.name} (+{item.dial})
+            </option>
+          ))}
+        </select>
+      </div>
       <input
         type="tel"
         inputMode="tel"
@@ -130,7 +149,7 @@ const InternationalPhoneInput = ({ value, onChange, required = false, disabled =
         pattern="[0-9]{6,14}"
         placeholder={placeholder}
         onChange={event => updateValue(country, event.target.value)}
-        className="min-w-0 flex-1 border-0 bg-white px-3 py-2.5 text-sm outline-none disabled:opacity-60"
+        className="w-full min-w-0 flex-1 border-0 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none disabled:opacity-60"
       />
     </div>
   );
