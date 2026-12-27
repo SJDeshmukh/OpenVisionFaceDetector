@@ -429,6 +429,80 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  const getWebDeviceId = () => {
+    let deviceId = localStorage.getItem('web_device_id');
+    if (!deviceId) {
+      deviceId = `web-${crypto.randomUUID()}`;
+      localStorage.setItem('web_device_id', deviceId);
+    }
+    return deviceId;
+  };
+
+  const requestParentWhatsappOtp = async (mobileNumber, vendorId = null, countryCode = null) => {
+    try {
+      const payload = {
+        mobile_number: String(mobileNumber || '').trim(),
+        device_id: getWebDeviceId(),
+        platform: 'web',
+      };
+      if (vendorId) payload.vendor_id = vendorId;
+      if (countryCode) payload.country_code = String(countryCode).trim();
+      const { data } = await axios.post(`${API_URL}/parents/login/whatsapp-otp/send`, payload);
+      if (data?.status !== 'otp_sent') {
+        return { success: false, error: data?.error || 'Unable to send WhatsApp OTP' };
+      }
+      return {
+        success: true,
+        challengeId: data.challenge_id,
+        vendorId: data.vendor_id,
+        institutionName: data.institution_name,
+        maskedPhone: data.masked_phone,
+        expiresIn: Number(data.expires_in) || 300,
+        resendIn: Number(data.resend_in) || 60,
+      };
+    } catch (error) {
+      const resp = error.response?.data || {};
+      const resendIn = Number.parseInt(resp.resend_in, 10);
+      return {
+        success: false,
+        error: resp.error || error.message || 'Unable to send WhatsApp OTP',
+        code: resp.code,
+        challengeId: resp.challenge_id || null,
+        resendIn: Number.isFinite(resendIn) && resendIn > 0 ? resendIn : 0,
+        vendors: Array.isArray(resp.vendors) ? resp.vendors : null,
+      };
+    }
+  };
+
+  const verifyParentWhatsappOtp = async (challengeId, code) => {
+    try {
+      const { data } = await axios.post(`${API_URL}/parents/login/whatsapp-otp/verify`, {
+        challenge_id: String(challengeId || '').trim(),
+        code: String(code || '').trim(),
+        device_id: getWebDeviceId(),
+        platform: 'web',
+      });
+      if (data?.status !== 'success') {
+        return { success: false, error: data?.error || 'Unable to verify OTP' };
+      }
+      setEntryTransitionPending(true);
+      setStaffSession(null);
+      localStorage.removeItem('staffSession');
+      applyStaffSession(null);
+      const current = await refreshUserData();
+      if (!current || current.role !== 'parent') {
+        await clearLocalSession();
+        return { success: false, error: 'Unable to open the parent portal' };
+      }
+      return { success: true, role: 'parent', faceRegistered: Boolean(data.face_registered) };
+    } catch (error) {
+      return {
+        success: false,
+        error: error.response?.data?.error || error.message || 'Invalid verification code',
+      };
+    }
+  };
+
   const parentLogin = async (studentEmail, mobileNumber, vendorId = null, countryCode = null) => {
     try {
       let deviceId = localStorage.getItem('web_device_id');
@@ -573,7 +647,7 @@ export const AuthProvider = ({ children }) => {
 
   return (
     <AuthContext.Provider value={{
-      user, staffSession, login, parentLogin, googleLogin, logout, loginAsStaff, logoutStaff,
+      user, staffSession, login, parentLogin, requestParentWhatsappOtp, verifyParentWhatsappOtp, googleLogin, logout, loginAsStaff, logoutStaff,
       loading, refreshFeatures: refreshUserData, refreshUserData,
       entryTransitionPending, sessionTransition,
       isAuthTransitioning: sessionTransition.active,

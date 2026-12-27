@@ -2078,6 +2078,412 @@ def parent_login():
         conn.close()
         return jsonify({"error": str(e)}), 500
 
+@auth_bp.route("/parents/login/whatsapp-otp/send", methods=["POST"])
+@rate_limit(key_func=lambda: _parent_login_rate_key("ip"), limit=40, window=15)
+def parent_whatsapp_otp_send():
+    """Send a 6-digit login OTP to the parent's WhatsApp from the vendor's connected WhatsApp number."""
+    from app import get_db_connection
+    from services.parent_whatsapp_otp_service import (
+        OTP_RESEND_COOLDOWN_SECONDS,
+        OTP_TTL_MINUTES,
+        ParentOtpCooldownError,
+        ParentOtpError,
+        cancel_parent_whatsapp_otp,
+        create_parent_whatsapp_otp,
+        mask_phone_for_display,
+    )
+    from services.evolution_whatsapp_service import (
+        get_or_create_settings,
+        send_whatsapp_text,
+        whatsapp_instance_is_connected,
+    )
+    from utils import extract_parent_info_from_custom_data, extract_student_number_from_custom_data
+
+    data = request.get_json(silent=True) or {}
+    mobile_number = str(data.get("mobile_number") or "").strip()
+    country_code = str(data.get("country_code") or "").strip()
+    device_id = str(data.get("device_id") or "").strip()
+    platform = str(data.get("platform") or "web").strip().lower()
+    raw_vendor_id = data.get("vendor_id")
+
+    if not mobile_number or not device_id:
+        return jsonify({"error": "Parent mobile number is required"}), 400
+    if len(device_id) > 255 or platform not in {"parent", "web"}:
+        return jsonify({"error": "Invalid OTP request"}), 400
+    if not is_valid_phone_digits(mobile_number):
+        return jsonify({"error": "Enter a valid registered mobile number"}), 400
+
+    vendor_id = None
+    if raw_vendor_id not in (None, ""):
+        try:
+            vendor_id = int(raw_vendor_id)
+            if vendor_id <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid institution selected"}), 400
+
+    if platform == "web":
+        origin = str(request.headers.get("Origin") or "").rstrip("/")
+        same_origin = str(request.host_url or "").rstrip("/")
+        if origin and origin != same_origin and origin not in set(get_allowed_web_origins()):
+            return jsonify({"error": "Untrusted parent portal request"}), 403
+
+    mobile_tail = phone_search_tail(mobile_number, country_code=country_code)
+    normalized_mobile = normalize_phone_storage(mobile_number, country_code=country_code) or mobile_number
+    no_parent_verticals = {"daily_wages", "factory", "enterprise"}
+
+    conn = get_db_connection()
+    try:
+        conn.row_factory = sqlite3.Row
+    except Exception:
+        pass
+    c = conn.cursor()
+    try:
+        is_pg = bool(getattr(conn, "_is_pg", False))
+        custom_sql = sql_strip_phone_expr("f.custom_data::text" if is_pg else "f.custom_data", is_pg)
+        phone_sql = sql_strip_phone_expr("f.phone", is_pg)
+        params = [f"%{mobile_tail}%", f"%{mobile_tail}%"]
+        vendor_clause = ""
+        if vendor_id is not None:
+            vendor_clause = " AND f.vendor_id = ?"
+            params.append(vendor_id)
+        c.execute(
+            f"""SELECT f.id, f.vendor_id, f.custom_data, f.designation, v.vertical, v.company_name
+                  FROM faces f
+                  LEFT JOIN vendors v ON v.id = f.vendor_id
+                 WHERE (f.student_status IS NULL OR f.student_status <> 'deleted')
+                   {vendor_clause}
+                   AND ({custom_sql} LIKE ? OR {phone_sql} LIKE ?)
+                 LIMIT 200""",
+            tuple(params),
+        )
+        matched_by_vendor = {}
+        non_student_designations = {"faculty", "teacher", "staff", "warden", "rector", "admin", "employee"}
+        for raw in c.fetchall() or []:
+            pid = raw["id"] if hasattr(raw, "keys") else raw[0]
+            vid = raw["vendor_id"] if hasattr(raw, "keys") else raw[1]
+            c_raw = raw["custom_data"] if hasattr(raw, "keys") else raw[2]
+            desig = raw["designation"] if hasattr(raw, "keys") else raw[3]
+            vert = raw["vertical"] if hasattr(raw, "keys") else raw[4]
+            comp = raw["company_name"] if hasattr(raw, "keys") else raw[5]
+            if not vid or str(vert or "").strip().lower() in no_parent_verticals:
+                continue
+            try:
+                profile = json.loads(c_raw) if isinstance(c_raw, str) else (c_raw or {})
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(profile, dict):
+                continue
+            if str(desig or "").strip().lower() in non_student_designations and not is_student_profile(desig, profile):
+                continue
+            parent_phone = extract_parent_info_from_custom_data(profile).get("phone")
+            if not parent_phone or not phones_match(mobile_number, parent_phone, country_code=country_code):
+                continue
+            sn = extract_student_number_from_custom_data(profile) or str(pid)
+            matched_by_vendor.setdefault(int(vid), {
+                "vendor_id": int(vid),
+                "institution_name": str(comp or "Institution"),
+                "person_id": int(pid),
+                "student_number": sn,
+                "target_phone": normalize_phone_storage(parent_phone, country_code=country_code) or normalized_mobile,
+            })
+
+        # Fallback: also match already-linked parent_users records
+        if not matched_by_vendor:
+            pu_phone_sql = sql_strip_phone_expr("pu.contact_phone", is_pg)
+            pu_params = [f"%{mobile_tail}%"]
+            pu_vendor_clause = ""
+            if vendor_id is not None:
+                pu_vendor_clause = " AND pu.vendor_id = ?"
+                pu_params.append(vendor_id)
+            c.execute(
+                f"""SELECT pu.vendor_id, pu.selected_person_id, pu.student_number, pu.contact_phone, v.company_name, v.vertical
+                      FROM parent_users pu
+                      LEFT JOIN vendors v ON v.id = pu.vendor_id
+                     WHERE pu.contact_phone IS NOT NULL
+                       {pu_vendor_clause}
+                       AND {pu_phone_sql} LIKE ?
+                     LIMIT 50""",
+                tuple(pu_params),
+            )
+            for raw in c.fetchall() or []:
+                vid = raw["vendor_id"] if hasattr(raw, "keys") else raw[0]
+                pid = raw["selected_person_id"] if hasattr(raw, "keys") else raw[1]
+                sn = raw["student_number"] if hasattr(raw, "keys") else raw[2]
+                ph = raw["contact_phone"] if hasattr(raw, "keys") else raw[3]
+                comp = raw["company_name"] if hasattr(raw, "keys") else raw[4]
+                vert = raw["vertical"] if hasattr(raw, "keys") else raw[5]
+                if not vid or str(vert or "").strip().lower() in no_parent_verticals:
+                    continue
+                if not ph or not phones_match(mobile_number, ph, country_code=country_code):
+                    continue
+                if pid or sn:
+                    matched_by_vendor.setdefault(int(vid), {
+                        "vendor_id": int(vid),
+                        "institution_name": str(comp or "Institution"),
+                        "person_id": int(pid) if pid else 0,
+                        "student_number": str(sn or pid),
+                        "target_phone": normalize_phone_storage(ph, country_code=country_code) or normalized_mobile,
+                    })
+
+        if not matched_by_vendor:
+            return jsonify({"error": "No student record is linked to this parent mobile number."}), 404
+
+        if len(matched_by_vendor) > 1 and vendor_id is None:
+            return jsonify({
+                "status": "select_institution",
+                "error": "This mobile number is registered with multiple institutions. Select yours to continue.",
+                "vendors": [
+                    {"id": info["vendor_id"], "name": info["institution_name"]}
+                    for info in matched_by_vendor.values()
+                ],
+            }), 409
+
+        chosen = next(iter(matched_by_vendor.values()))
+        target_vendor_id = chosen["vendor_id"]
+        target_phone = chosen["target_phone"]
+
+        wa_settings = get_or_create_settings(target_vendor_id)
+        if not wa_settings or not whatsapp_instance_is_connected(target_vendor_id, wa_settings.get("status")):
+            return jsonify({
+                "error": "Institution WhatsApp is not connected right now. Please contact your hostel/college administrator.",
+                "code": "WHATSAPP_DISCONNECTED",
+            }), 503
+
+        try:
+            challenge_id, otp_code = create_parent_whatsapp_otp(
+                conn,
+                target_vendor_id,
+                chosen["person_id"] or 1,
+                chosen["student_number"],
+                normalized_mobile,
+                device_id,
+            )
+        except ParentOtpCooldownError as exc:
+            return jsonify({
+                "error": str(exc),
+                "code": "OTP_COOLDOWN",
+                "challenge_id": exc.challenge_id,
+                "resend_in": exc.retry_after,
+            }), 429
+        except ParentOtpError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+        message = (
+            "🔐 *TapInX Parent Portal Login Code*\n\n"
+            f"Your one-time verification code is: *{otp_code}*\n\n"
+            f"This code expires in {OTP_TTL_MINUTES} minutes and can be used only once.\n"
+            "Do not share this code with anyone.\n\n"
+            f"_{chosen['institution_name']} · Powered by OpenVisionX_"
+        )
+        send_res = send_whatsapp_text(target_vendor_id, target_phone, message)
+        if not send_res or send_res.get("error") or send_res.get("success") is False:
+            cancel_parent_whatsapp_otp(conn, challenge_id)
+            return jsonify({
+                "error": "Unable to send WhatsApp OTP right now. Please check your WhatsApp number or try again shortly.",
+                "code": "WHATSAPP_OTP_DELIVERY_FAILED",
+            }), 503
+
+        return jsonify({
+            "status": "otp_sent",
+            "challenge_id": challenge_id,
+            "vendor_id": target_vendor_id,
+            "institution_name": chosen["institution_name"],
+            "masked_phone": mask_phone_for_display(target_phone),
+            "expires_in": OTP_TTL_MINUTES * 60,
+            "resend_in": OTP_RESEND_COOLDOWN_SECONDS,
+        })
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        logger.exception("parent_whatsapp_otp_send failed: %s", exc)
+        return jsonify({"error": "Unable to send WhatsApp OTP right now"}), 500
+    finally:
+        conn.close()
+
+
+@auth_bp.route("/parents/login/whatsapp-otp/verify", methods=["POST"])
+@rate_limit(key_func=lambda: _parent_login_rate_key("ip"), limit=60, window=15)
+def parent_whatsapp_otp_verify():
+    """Verify the WhatsApp OTP and sign the parent into the Attendance & Leave Portal."""
+    from app import get_db_connection
+    from services.parent_whatsapp_otp_service import ParentOtpError, verify_parent_whatsapp_otp
+    from utils import extract_parent_info_from_custom_data
+
+    data = request.get_json(silent=True) or {}
+    challenge_id = str(data.get("challenge_id") or "").strip()
+    code = str(data.get("code") or "").strip()
+    device_id = str(data.get("device_id") or "").strip()
+    platform = str(data.get("platform") or "web").strip().lower()
+
+    if not challenge_id or not code or not device_id:
+        return jsonify({"error": "Verification code is required"}), 400
+    if platform not in {"parent", "web"}:
+        return jsonify({"error": "Invalid verification request"}), 400
+
+    conn = get_db_connection()
+    try:
+        conn.row_factory = sqlite3.Row
+    except Exception:
+        pass
+    c = conn.cursor()
+    try:
+        try:
+            verified = verify_parent_whatsapp_otp(conn, challenge_id, code, device_id)
+        except ParentOtpError as exc:
+            return jsonify({"error": str(exc), "code": "OTP_INVALID"}), 401
+
+        actual_vendor_id = verified["vendor_id"]
+        resolved_person_id = verified["person_id"]
+        student_id = verified["student_number"]
+        normalized_mobile = verified["mobile_number"]
+
+        def _val(r, idx, key):
+            if r is None:
+                return None
+            try:
+                return r[key]
+            except Exception:
+                return r[idx] if idx < len(r) else None
+
+        username = f"parent_{actual_vendor_id}_{student_id}"
+        c.execute(
+            """SELECT id, session_version, face_template, face_server_template, face_image
+                 FROM parent_users
+                WHERE vendor_id = ? AND LOWER(student_number) = LOWER(?)
+                LIMIT 1""",
+            (actual_vendor_id, student_id),
+        )
+        p_row = c.fetchone()
+        if not p_row:
+            c.execute(
+                """INSERT OR IGNORE INTO parent_users (vendor_id, username, student_number, contact_phone, created_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (actual_vendor_id, username, student_id, normalized_mobile, datetime.now()),
+            )
+            conn.commit()
+            c.execute(
+                """SELECT id, session_version, face_template, face_server_template, face_image
+                     FROM parent_users
+                    WHERE vendor_id = ? AND LOWER(student_number) = LOWER(?)
+                    LIMIT 1""",
+                (actual_vendor_id, student_id),
+            )
+            p_row = c.fetchone()
+        if not p_row:
+            return jsonify({"error": "Unable to initialize parent account"}), 500
+
+        parent_id = int(_val(p_row, 0, "id"))
+        session_version = int(_val(p_row, 1, "session_version") or 1)
+        face_template = _val(p_row, 2, "face_template")
+        face_server_template = _val(p_row, 3, "face_server_template")
+        face_image = _val(p_row, 4, "face_image")
+
+        # Keep contact_phone fresh & link all active children matching this parent mobile number in this vendor
+        c.execute(
+            "UPDATE parent_users SET contact_phone = ?, selected_person_id = ? WHERE id = ? AND vendor_id = ?",
+            (normalized_mobile, resolved_person_id, parent_id, actual_vendor_id),
+        )
+        c.execute(
+            "INSERT OR IGNORE INTO student_parents (vendor_id, person_id, parent_id) VALUES (?, ?, ?)",
+            (actual_vendor_id, resolved_person_id, parent_id),
+        )
+        try:
+            c.execute(
+                "SELECT id, custom_data FROM faces WHERE vendor_id = ? AND (student_status IS NULL OR student_status <> 'deleted')",
+                (actual_vendor_id,),
+            )
+            for sibling in c.fetchall() or []:
+                s_pid = int(_val(sibling, 0, "id"))
+                s_cd = _val(sibling, 1, "custom_data")
+                s_phone = extract_parent_info_from_custom_data(s_cd).get("phone")
+                if s_phone and phones_match(normalized_mobile, s_phone):
+                    c.execute(
+                        "INSERT OR IGNORE INTO student_parents (vendor_id, person_id, parent_id) VALUES (?, ?, ?)",
+                        (actual_vendor_id, s_pid, parent_id),
+                    )
+        except Exception:
+            pass
+        conn.commit()
+
+        c.execute(
+            "SELECT username FROM parent_users WHERE id = ? AND vendor_id = ?",
+            (parent_id, actual_vendor_id),
+        )
+        u_row = c.fetchone()
+        token_username = _val(u_row, 0, "username") or username
+        token = generate_token_with_claims(
+            token_username,
+            "parent",
+            {
+                "sv": session_version,
+                "vendor_id": actual_vendor_id,
+                "student_number": student_id,
+                "student_id": student_id,
+            },
+            platform="web" if platform == "web" else "parent",
+        )
+
+        vendor_vertical = None
+        frontend_bundle_id = None
+        has_bulk_attendance = False
+        app_mode = None
+        try:
+            c.execute("SELECT vertical, frontend_bundle_id FROM vendors WHERE id = ?", (actual_vendor_id,))
+            vrow = c.fetchone()
+            if vrow:
+                vendor_vertical = _val(vrow, 0, "vertical")
+                frontend_bundle_id = _val(vrow, 1, "frontend_bundle_id")
+            c.execute("SELECT features FROM subscriptions WHERE vendor_id = ?", (actual_vendor_id,))
+            srow = c.fetchone()
+            if srow:
+                raw_f = _val(srow, 0, "features")
+                feats = json.loads(raw_f) if isinstance(raw_f, str) else (list(raw_f) if raw_f else [])
+                has_bulk_attendance = "bulk_image_attendance" in feats
+            if frontend_bundle_id in {"attendx_bulk_ui", "attendx_academic_bulk_ui", "attendx_tuition_bulk_ui"}:
+                app_mode = "attendx"
+            elif frontend_bundle_id == "tapinx_ui":
+                app_mode = "tapinx"
+        except Exception:
+            pass
+
+        response_payload = {
+            "status": "success",
+            "student_id": student_id,
+            "role": "parent",
+            "vendor_id": actual_vendor_id,
+            "parent_id": parent_id,
+            "person_id": resolved_person_id,
+            "face_registered": bool(face_template or face_server_template or face_image),
+            "vertical": vendor_vertical,
+            "has_bulk_attendance": has_bulk_attendance,
+            "frontend_bundle_id": frontend_bundle_id,
+            "app_mode": app_mode,
+        }
+        if platform != "web":
+            response_payload["token"] = token
+            response_payload["face_template"] = face_template
+        response = make_response(jsonify(response_payload))
+        if platform == "web":
+            is_secure = os.environ.get("PROTOCOL", "http").lower() == "https"
+            response.set_cookie(
+                "token", token, httponly=True, secure=is_secure,
+                samesite="Lax", max_age=WEB_TOKEN_TTL, path="/",
+            )
+        return response
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        logger.exception("parent_whatsapp_otp_verify failed: %s", exc)
+        return jsonify({"error": "Unable to verify OTP right now"}), 500
+    finally:
+        conn.close()
+
+
 @auth_bp.route("/parents/update-fcm-token", methods=["POST"])
 def parent_update_fcm_token():
     from app import get_db_connection

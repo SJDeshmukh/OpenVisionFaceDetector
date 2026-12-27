@@ -40,6 +40,7 @@ DIRECT_DELETE_ORDER = (
     "parent_security_events",
     "parent_face_registration_requests",
     "parent_face_challenges",
+    "parent_whatsapp_otp_challenges",
     "face_reset_requests",
     "student_parents",
     "advance_revisions",
