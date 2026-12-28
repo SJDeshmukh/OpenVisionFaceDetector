@@ -18,7 +18,11 @@ from utils import (
 from services.attendance_service import (
     calculate_daily_hours, calculate_expected_hours, calculate_arrival_status
 )
-from services.payroll_service import calculate_salary_breakdown
+from services.payroll_service import (
+    calculate_salary_breakdown,
+    validate_gratuity_threshold,
+    validate_statutory_percentage,
+)
 from services.attendance_shift_service import (
     choose_shift_policy,
     current_attendance_date,
@@ -956,27 +960,25 @@ def _payroll_report_response(valid_data: PayrollReportRequest, include_images=No
         logger.warning("Failed to load system settings", exc_info=True)
         stored_settings = {}
 
-    pf_pct = request.args.get('pf_percentage')
-    if pf_pct is None: pf_pct = stored_settings.get('global_pf_percentage', '12.0')
-    
-    esi_pct = request.args.get('esi_percentage')
-    if esi_pct is None: esi_pct = stored_settings.get('global_esi_percentage', '0.75')
-    
-    gratuity_pct = request.args.get('gratuity_percentage')
-    if gratuity_pct is None: gratuity_pct = stored_settings.get('global_gratuity_percentage', '4.81')
-    
-    grat_years_threshold = stored_settings.get('global_gratuity_threshold_years')
-    if grat_years_threshold is None: grat_years_threshold = 5
-    else: grat_years_threshold = int(grat_years_threshold)
-
     try:
-        pf_pct = float(pf_pct)
-        esi_pct = float(esi_pct)
-        gratuity_pct = float(gratuity_pct)
-    except (ValueError, TypeError):
-        pf_pct = 12.0
-        esi_pct = 0.75
-        gratuity_pct = 4.81
+        pf_pct = validate_statutory_percentage(
+            request.args.get('pf_percentage', stored_settings.get('global_pf_percentage')),
+            'pf_percentage', 12.0,
+        )
+        esi_pct = validate_statutory_percentage(
+            request.args.get('esi_percentage', stored_settings.get('global_esi_percentage')),
+            'esi_percentage', 0.75,
+        )
+        gratuity_pct = validate_statutory_percentage(
+            request.args.get('gratuity_percentage', stored_settings.get('global_gratuity_percentage')),
+            'gratuity_percentage', 4.81,
+        )
+        grat_years_threshold = validate_gratuity_threshold(
+            stored_settings.get('global_gratuity_threshold_years'), 5,
+        )
+    except ValueError as exc:
+        conn.close()
+        return jsonify({'error': str(exc)}), 400
     try:
         overtime_multiplier = max(0.0, float(stored_settings.get('overtime_multiplier', 1.0)))
     except (TypeError, ValueError):
@@ -1184,8 +1186,9 @@ def _payroll_report_response(valid_data: PayrollReportRequest, include_images=No
                 else:
                     jdate = j_raw
                 
-                today = date.today()
-                tenure_years = (today - jdate).days / 365.25
+                # Historical reports and finalized runs must not change merely
+                # because they are opened on a later date.
+                tenure_years = max(0, (end_dt_req - jdate).days / 365.25)
             except (ValueError, TypeError, AttributeError):
                 pass
         

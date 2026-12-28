@@ -24,7 +24,11 @@ from services.person_scope_service import (
     vendor_vertical,
 )
 from services.timetable_service import json_list, remove_activity, remove_activities_for_shift, remove_shift
-from services.payroll_service import set_vendor_statutory_flags
+from services.payroll_service import (
+    set_vendor_statutory_flags,
+    validate_gratuity_threshold,
+    validate_statutory_percentage,
+)
 from services.salary_version_service import (
     apply_salary_updates,
     issue_reauth_token,
@@ -1354,7 +1358,7 @@ def update_global_late_config():
     # Only allow Admin (implicit via authenticate_vendor_access usually, but good to check role if needed)
     # Assuming authenticate_vendor_access checks for valid token.
     
-    data = request.json
+    data = request.get_json(silent=True) or {}
     late_mark_enabled = vendor_has_feature(vendor_id, 'late_mark')
     allowance = data.get('allowance') if late_mark_enabled else None
     deduction = data.get('deduction') if late_mark_enabled else None
@@ -1363,6 +1367,18 @@ def update_global_late_config():
     grat_pct = data.get('gratuity_percentage')
     grat_years = data.get('gratuity_threshold_years')
     timezone_offset = data.get('timezone_offset')
+
+    try:
+        if pf_pct is not None:
+            pf_pct = validate_statutory_percentage(pf_pct, 'pf_percentage', 12.0)
+        if esi_pct is not None:
+            esi_pct = validate_statutory_percentage(esi_pct, 'esi_percentage', 0.75)
+        if grat_pct is not None:
+            grat_pct = validate_statutory_percentage(grat_pct, 'gratuity_percentage', 4.81)
+        if grat_years is not None:
+            grat_years = validate_gratuity_threshold(grat_years, 5)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
     
     conn = get_db_connection()
     c = conn.cursor()

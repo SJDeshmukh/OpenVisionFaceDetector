@@ -191,7 +191,7 @@ const Wages = () => {
   };
 
 
-  const fetchPayroll = async (isBackground = false) => {
+  const fetchPayroll = async (isBackground = false, previewRates = false) => {
     const background = isBackground === true;
     if (background && payrollRequestRef.current) return;
     if (payrollRequestRef.current) payrollRequestRef.current.abort();
@@ -203,11 +203,13 @@ const Wages = () => {
       const params = new URLSearchParams({
         start_date: startDate,
         end_date: endDate,
-        pf_percentage: String(pfPercentage),
-        esi_percentage: String(esiPercentage),
-        gratuity_percentage: String(gratuityPercentage),
         include_images: 'false',
       });
+      if (previewRates) {
+        params.set('pf_percentage', String(pfPercentage));
+        params.set('esi_percentage', String(esiPercentage));
+        params.set('gratuity_percentage', String(gratuityPercentage));
+      }
       const res = await fetch(`${API_BASE_URL}/reports/payroll?${params.toString()}`, {
         signal: controller.signal,
         headers: {
@@ -228,10 +230,10 @@ const Wages = () => {
           allowance: parseInt(data.global_settings.allowance),
           deduction: parseFloat(data.global_settings.deduction),
         });
-        if (data.global_settings.pf_percentage) setPfPercentage(data.global_settings.pf_percentage);
-        if (data.global_settings.esi_percentage) setEsiPercentage(data.global_settings.esi_percentage);
-        if (data.global_settings.gratuity_percentage) setGratuityPercentage(data.global_settings.gratuity_percentage);
-        if (data.global_settings.gratuity_threshold_years) setGratuityYears(data.global_settings.gratuity_threshold_years);
+        if (data.global_settings.pf_percentage !== undefined) setPfPercentage(data.global_settings.pf_percentage);
+        if (data.global_settings.esi_percentage !== undefined) setEsiPercentage(data.global_settings.esi_percentage);
+        if (data.global_settings.gratuity_percentage !== undefined) setGratuityPercentage(data.global_settings.gratuity_percentage);
+        if (data.global_settings.gratuity_threshold_years !== undefined) setGratuityYears(data.global_settings.gratuity_threshold_years);
       }
     } catch (error) {
       if (error.name !== 'AbortError') console.error("Error fetching payroll:", error);
@@ -246,30 +248,30 @@ const Wages = () => {
   useEffect(() => {
     if (startDate && endDate) {
       // Only fetch if NOT already editing (to prevent overwrite)
-      if (!hasChanges) {
+      if (!hasChanges && !globalSettingsChanged) {
         fetchPayroll();
       }
 
       // Poll for updates (Disable polling if editing)
       const interval = setInterval(() => {
-        if (!hasChanges && !workingHoursChanged) fetchPayroll(true);
+        if (!hasChanges && !workingHoursChanged && !globalSettingsChanged) fetchPayroll(true);
       }, 30000);
       return () => clearInterval(interval);
     }
-  }, [startDate, endDate, hasChanges, workingHoursChanged]);
+  }, [startDate, endDate, hasChanges, workingHoursChanged, globalSettingsChanged]);
 
   useEffect(() => {
     if (!socket || !user) return;
     const onPersonsUpdated = (data) => {
       try {
         if (!data || String(data.vendor_id) !== String(user.vendor_id)) return;
-        if (!hasChanges && !workingHoursChanged) fetchPayroll(true);
+        if (!hasChanges && !workingHoursChanged && !globalSettingsChanged) fetchPayroll(true);
       } catch { }
     };
     const onAttendanceUpdated = (data) => {
       try {
         if (!data || String(data.vendor_id) !== String(user.vendor_id)) return;
-        if (!hasChanges && !workingHoursChanged) fetchPayroll(true);
+        if (!hasChanges && !workingHoursChanged && !globalSettingsChanged) fetchPayroll(true);
       } catch { }
     };
     socket.on('persons_updated', onPersonsUpdated);
@@ -278,7 +280,7 @@ const Wages = () => {
       socket.off('persons_updated', onPersonsUpdated);
       socket.off('attendance_updated', onAttendanceUpdated);
     };
-  }, [socket, user, hasChanges, workingHoursChanged, startDate, endDate]);
+  }, [socket, user, hasChanges, workingHoursChanged, globalSettingsChanged, startDate, endDate]);
 
   useEffect(() => () => {
     if (payrollRequestRef.current) payrollRequestRef.current.abort();
@@ -1028,7 +1030,7 @@ const Wages = () => {
             </div>
 
             <div className="ml-auto flex items-center gap-2">
-              <button onClick={() => fetchPayroll(true)} className="text-xs bg-slate-200 text-slate-700 px-3 py-1.5 rounded hover:bg-slate-300 font-bold">Preview Rates</button>
+              <button onClick={() => fetchPayroll(true, true)} className="text-xs bg-slate-200 text-slate-700 px-3 py-1.5 rounded hover:bg-slate-300 font-bold">Preview Rates</button>
               {globalSettingsChanged && (
                 <button
                   onClick={saveGlobalSettings}

@@ -24,6 +24,7 @@ def statutory_client(tmp_path, monkeypatch):
     conn = sqlite3.connect(database)
     conn.executescript("""
         CREATE TABLE subscriptions (vendor_id INTEGER, features TEXT);
+        CREATE TABLE system_settings (key TEXT PRIMARY KEY, value TEXT);
         CREATE TABLE faces (
             id INTEGER PRIMARY KEY,
             vendor_id INTEGER,
@@ -88,4 +89,38 @@ def test_bulk_disable_requires_password_and_stays_in_vendor_scope(statutory_clie
     ).fetchall()
     conn.close()
     assert rows == [(1, 0, 0), (1, 0, 0), (2, 1, 1)]
+
+
+def test_statutory_rates_are_validated_and_zero_can_be_saved(statutory_client):
+    client, connection = statutory_client
+
+    rejected = client.put(
+        "/api/settings/late-config",
+        json={"pf_percentage": -1, "esi_percentage": 0.75},
+    )
+    assert rejected.status_code == 400
+    assert "pf_percentage" in rejected.get_json()["error"]
+
+    saved = client.put(
+        "/api/settings/late-config",
+        json={
+            "pf_percentage": 0,
+            "esi_percentage": 0,
+            "gratuity_percentage": 0,
+            "gratuity_threshold_years": 0,
+        },
+    )
+    assert saved.status_code == 200
+
+    conn = connection()
+    rows = dict(conn.execute(
+        "SELECT key, value FROM system_settings ORDER BY key"
+    ).fetchall())
+    conn.close()
+    assert rows == {
+        "global_esi_percentage_vendor_1": "0.0",
+        "global_gratuity_percentage_vendor_1": "0.0",
+        "global_gratuity_threshold_years_vendor_1": "0",
+        "global_pf_percentage_vendor_1": "0.0",
+    }
 
