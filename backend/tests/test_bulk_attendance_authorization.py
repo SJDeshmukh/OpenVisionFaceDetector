@@ -22,11 +22,8 @@ def _unwrapped_mark_lecture_attendance():
     return handler
 
 
-@pytest.mark.parametrize(
-    "role",
-    ["super_admin", "vendor_admin", "branch_admin", "year_admin"],
-)
-def test_non_faculty_cannot_mark_bulk_lecture_attendance(role):
+def test_platform_super_admin_cannot_mark_bulk_lecture_attendance():
+    role = "super_admin"
     app = Flask(__name__)
     with app.test_request_context(
         "/bulk-attendance/lectures/42/mark",
@@ -43,3 +40,9 @@ def test_non_faculty_cannot_mark_bulk_lecture_attendance(role):
     assert response.get_json() == {
         "error": "Only the assigned faculty member can mark attendance"
     }
+
+
+def test_academic_administrators_are_faculty_capable():
+    assert {
+        "faculty", "year_admin", "branch_admin", "vendor_admin", "admin", "owner",
+    } == bulk_attendance.FACULTY_ATTENDANCE_ROLES

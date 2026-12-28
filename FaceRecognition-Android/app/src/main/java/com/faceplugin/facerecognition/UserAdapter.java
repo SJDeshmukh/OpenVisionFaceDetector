@@ -36,6 +36,7 @@ public class UserAdapter extends RecyclerView.Adapter<UserAdapter.UserViewHolder
     private final LruCache<String, Bitmap> faceCache;
     private final ExecutorService imageLoader = Executors.newFixedThreadPool(2);
     private final Set<String> imageLoadsInFlight = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, Integer> imageVersions = new ConcurrentHashMap<>();
     private volatile boolean released = false;
     private OnUserDeleteListener deleteListener;
     private OnUserClickListener clickListener;
@@ -167,7 +168,26 @@ public class UserAdapter extends RecyclerView.Adapter<UserAdapter.UserViewHolder
 
     public void invalidateFace(Person person) {
         if (person == null) return;
-        faceCache.remove(cacheKey(person));
+        String key = cacheKey(person);
+        imageVersions.merge(key, 1, Integer::sum);
+        faceCache.remove(key);
+        int index = indexOf(person);
+        if (index >= 0) notifyItemChanged(index);
+    }
+
+    /** Show a newly captured face immediately without waiting for cloud sync or a DB reload. */
+    public void showCapturedFace(Person person, Bitmap face) {
+        if (person == null || face == null || face.isRecycled() || released) return;
+        String key = cacheKey(person);
+        imageVersions.merge(key, 1, Integer::sum);
+        faceCache.put(key, face);
+        int index = indexOf(person);
+        if (index >= 0) notifyItemChanged(index);
+    }
+
+    /** Refresh sync/status text while retaining the already displayed bitmap. */
+    public void notifyFaceStateChanged(Person person) {
+        if (person == null || released) return;
         int index = indexOf(person);
         if (index >= 0) notifyItemChanged(index);
     }
@@ -209,6 +229,7 @@ public class UserAdapter extends RecyclerView.Adapter<UserAdapter.UserViewHolder
             if (dbManager != null && person.localUid != null && !person.localUid.isEmpty() &&
                     !released && imageLoadsInFlight.add(key)) {
                 final String localUid = person.localUid;
+                final int requestedVersion = imageVersions.getOrDefault(key, 0);
                 try {
                     imageLoader.execute(() -> {
                         try {
@@ -231,7 +252,11 @@ public class UserAdapter extends RecyclerView.Adapter<UserAdapter.UserViewHolder
                                     }
                                 }
                             }
-                            if (face == null || released) return;
+                            if (face == null || released
+                                    || requestedVersion != imageVersions.getOrDefault(key, 0)) {
+                                if (face != null && !face.isRecycled()) face.recycle();
+                                return;
+                            }
                             faceCache.put(key, face);
                             Bitmap loadedFace = face;
                             holder.imgFace.post(() -> {

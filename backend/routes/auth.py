@@ -21,6 +21,7 @@ from services.phone_utils import (
     sql_strip_phone_expr,
 )
 from services.tenant_identity_service import tenant_email_exists, tenant_username
+from services.academic_access_service import FACULTY_CAPABLE_ROLES
 from services.vendor_web_auth_policy_service import (
     allows_password_auth,
     allows_password_auth_for_role,
@@ -898,7 +899,11 @@ def login():
 
         is_student_mobile_login = user.get("role") in {"student", "resident"}
         app_type = (data.get('app_type', '') if data else '').strip().lower()
-        _is_kiosk_request = platform.lower() == "kiosk" or app_type == "tapinx"
+        login_role = str(user.get("role") or "").strip().lower()
+        _is_kiosk_request = (
+            platform.lower() == "kiosk"
+            or (app_type == "tapinx" and login_role not in FACULTY_CAPABLE_ROLES)
+        )
         if (
             not is_student_mobile_login
             and user.get("role") in {"user", "student", "resident"}
@@ -1068,14 +1073,16 @@ def login():
                 }
                 tapinx_verticals  = {'school', 'hostel', 'daily_wages', 'tapinx', 'wages', 'factory', 'enterprise'}
                 v_lower = vendor_vertical.lower()
-                # Faculty using the AttendX mobile app are exempt from the brand check —
-                # they can belong to any vendor vertical and still use AttendX to mark attendance.
-                faculty_attendx_mobile = (
-                    user.get('role') == 'faculty' and
-                    platform == 'mobile' and
-                    app_brand == 'attendx'
+                # A teaching-capable account may use the attendance workflow
+                # without losing its primary administrator role. This also
+                # permits the TapInX-branded mobile client for attendance-only
+                # institution verticals.
+                faculty_attendance_mobile = (
+                    str(user.get('role') or '').lower() in FACULTY_CAPABLE_ROLES
+                    and platform == 'mobile'
+                    and (app_brand == 'attendx' or v_lower in attendx_verticals)
                 )
-                if not faculty_attendx_mobile:
+                if not faculty_attendance_mobile:
                     if app_brand == 'attendx' and v_lower not in attendx_verticals:
                         conn.close()
                         return jsonify({"error": "This business is not registered on AttendX"}), 403
@@ -1109,18 +1116,21 @@ def login():
                 except Exception:
                     pass
             elif platform == 'mobile':
-                # Faculty: allowed on AttendX mobile, blocked elsewhere
-                if user['role'] == 'faculty':
+                # Teaching-capable logins may use either institution-branded
+                # mobile client; non-attendance clients remain rejected.
+                if str(user.get('role') or '').lower() in FACULTY_CAPABLE_ROLES:
                     app_type = (data.get('app_type', '') if data else '').lower()
-                    if app_type != 'attendx':
+                    if app_type not in {'attendx', 'tapinx'}:
                         conn.close()
-                        return jsonify({"error": "Faculty accounts can only log in via the AttendX app."}), 403
-                    # Single-session: new login kicks all existing sessions on any platform
-                    try:
-                        c.execute("DELETE FROM active_sessions WHERE username = ?", (username,))
-                        conn.commit()
-                    except Exception:
-                        pass
+                        return jsonify({"error": "Faculty attendance requires the institution mobile app."}), 403
+                    # Preserve administrator web sessions. Dedicated faculty
+                    # accounts retain the existing single-session behavior.
+                    if user['role'] == 'faculty':
+                        try:
+                            c.execute("DELETE FROM active_sessions WHERE username = ?", (username,))
+                            conn.commit()
+                        except Exception:
+                            pass
 
                 # Owner mobile access requires the wages feature
                 if user['role'] == 'owner':
@@ -1342,6 +1352,9 @@ def login():
             "backend_service_id": backend_service_id,
             "vendor_config": vendor_config,
             "features": features,
+            "has_bulk_attendance": (
+                "bulk_image_attendance" in features or "classes" in features
+            ),
             "vertical": vendor_vertical,
             "tuition_attendance_mode": tuition_attendance_mode,
             "device_slot_required": bool(locals().get('device_slot_required', False)),

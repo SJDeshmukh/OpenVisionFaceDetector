@@ -24,8 +24,8 @@ from services.bulk_face_engine.config import AUTO_MAP_MIN_SIMILARITY_01
 from services.batch_recognition import resolved_face_label
 from services.auth_service import require_auth
 from services.academic_access_service import (
+    FACULTY_CAPABLE_ROLES,
     INSTITUTION_ADMIN_ROLES,
-    branch_admin_can_access_student,
     class_in_academic_actor_scope,
     faculty_can_access_class,
     faculty_can_access_student,
@@ -115,8 +115,7 @@ def _class_batch_scope_allowed(
 ):
     """Authorize every batch operation from server-owned academic scope."""
     role = str(g.user_role or "").lower()
-    allowed_roles = set(INSTITUTION_ADMIN_ROLES) | {"year_admin", "faculty"}
-    allowed_roles.add("branch_admin")
+    allowed_roles = set(INSTITUTION_ADMIN_ROLES) | set(FACULTY_CAPABLE_ROLES)
     if role not in allowed_roles:
         return False
     if exam_session_id not in (None, ""):
@@ -158,7 +157,7 @@ def _class_batch_scope_allowed(
         if len(matches) != 1:
             return False
         resolved_class_id = int(matches[0][0])
-    if role == "faculty":
+    if role in FACULTY_CAPABLE_ROLES:
         return bool(faculty_can_access_class(
             conn, g.vendor_id, g.username, class_id=resolved_class_id,
         ))
@@ -553,14 +552,10 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                 raise ValueError('Assigned student is not in this examination room')
             if practical_candidate_set is not None and pid_key not in practical_candidate_set:
                 raise ValueError('Assigned student is not in this practical-group roster')
-            if not exam_session_id and g.user_role == 'faculty' and not faculty_can_access_student(
+            if not exam_session_id and str(g.user_role or '').lower() in FACULTY_CAPABLE_ROLES and not faculty_can_access_student(
                 conn, vendor_id, g.username, pid_key,
             ):
                 raise ValueError('Assigned student is not in your academic scope')
-            if not exam_session_id and g.user_role == 'year_admin' and not branch_admin_can_access_student(
-                conn, vendor_id, g.username, pid_key, g.user_role,
-            ):
-                raise ValueError('Assigned student is not in your academic year')
             if pid_key not in person_name_cache:
                 c.execute("""SELECT f.name, f.custom_data,
                              (SELECT su.role FROM system_users su

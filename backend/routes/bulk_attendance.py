@@ -37,6 +37,7 @@ from services.display_id_service import acquire_vendor_mutation_locks
 from storage import compact_image_data_url
 from domain.attendance import AttendanceEventSource
 from services.academic_access_service import (
+    FACULTY_CAPABLE_ROLES,
     INSTITUTION_ADMIN_ROLES,
     branch_admin_can_access_student,
     class_in_academic_actor_scope,
@@ -50,7 +51,7 @@ from services.academic_access_service import (
 
 logger = logging.getLogger(__name__)
 bulk_attendance_bp = Blueprint('bulk_attendance', __name__)
-FACULTY_ATTENDANCE_ROLES = {"faculty", "branch_admin", "year_admin"}
+FACULTY_ATTENDANCE_ROLES = set(FACULTY_CAPABLE_ROLES)
 
 # ── Async scan job store ───────────────────────────────────────────────────────
 _SCAN_JOBS: dict = {}
@@ -800,7 +801,7 @@ def list_lectures():
         q += " AND l.division = ?";    params.append(division)
     if branch:
         q += " AND l.branch = ?";      params.append(branch)
-    if g.user_role == "faculty":
+    if role in FACULTY_ATTENDANCE_ROLES:
         q += """ AND EXISTS (
             SELECT 1 FROM classes cl
             WHERE cl.vendor_id = l.vendor_id
@@ -936,7 +937,7 @@ def create_lecture():
             conn.close()
             return jsonify({"error": "The selected practical does not match this subject"}), 409
         data["teacher"] = practical_row[2] or data.get("teacher", "")
-        if role == "faculty" and str(practical_row[2] or "").strip().lower() != str(g.username or "").strip().lower():
+        if role in FACULTY_ATTENDANCE_ROLES and str(practical_row[2] or "").strip().lower() != str(g.username or "").strip().lower():
             conn.close()
             return jsonify({"error": "This practical is assigned to another faculty member"}), 403
     if class_id is not None:
@@ -962,7 +963,7 @@ def create_lecture():
         if blocked_event:
             conn.close()
             return jsonify({"error": f"Attendance is disabled today: {blocked_event[0]}"}), 409
-    if role == "faculty" and not schedule_source and class_id is not None:
+    if role in FACULTY_ATTENDANCE_ROLES and not schedule_source and class_id is not None:
         c.execute(
             """SELECT 1 FROM academic_calendar_events e
                JOIN academic_event_types t ON t.id = e.event_type_id AND t.vendor_id = e.vendor_id
@@ -1020,10 +1021,10 @@ def create_lecture():
             data["start_time"] = scheduled[4] or data.get("start_time", "")
             timetable_entry_id = schedule_id
             practical_id = int(scheduled[6]) if scheduled[6] is not None else None
-        if role == "faculty" and str(data.get("teacher") or "").strip().lower() != str(g.username or "").strip().lower():
+        if role in FACULTY_ATTENDANCE_ROLES and str(data.get("teacher") or "").strip().lower() != str(g.username or "").strip().lower():
             conn.close()
             return jsonify({"error": "This scheduled period is assigned to another faculty member"}), 403
-    if role == "faculty" and practical_id is None and not _faculty_can_use_scope(
+    if role in FACULTY_ATTENDANCE_ROLES and practical_id is None and not _faculty_can_use_scope(
         c, vendor_id, g.username, class_year, division, branch, subject,
     ):
         conn.close()
@@ -1093,7 +1094,7 @@ def get_lecture(lecture_id):
         conn.close()
         return jsonify({"error": "Lecture not found"}), 404
 
-    if g.user_role == "faculty":
+    if role in FACULTY_ATTENDANCE_ROLES:
         subject = lec[2] if not hasattr(lec, "keys") else lec.get("subject", "")
         class_year = lec[3] if not hasattr(lec, "keys") else lec.get("class_year", "")
         division = lec[4] if not hasattr(lec, "keys") else lec.get("division", "")
@@ -1235,7 +1236,7 @@ def delete_lecture(lecture_id):
     if not _academic_lecture_allowed(conn, vendor_id, g.username, role, lecture_data):
         conn.close()
         return jsonify({"error": "Lecture not found"}), 404
-    if role == "faculty":
+    if role in FACULTY_ATTENDANCE_ROLES:
         if not _faculty_can_use_scope(
             c, vendor_id, g.username, lecture_data["class_year"],
             lecture_data["division"], lecture_data["branch"], lecture_data["subject"],
@@ -1258,9 +1259,8 @@ def delete_lecture(lecture_id):
 def mark_lecture_attendance(lecture_id):
     vendor_id = g.vendor_id
     role = str(g.user_role or "").lower()
-    # Administrators may prepare a batch, review detections and save corrected
-    # face assignments, but the final attendance record must always be created
-    # by the faculty member assigned to this exact class and subject.
+    # A faculty-capable administrator keeps the administrator role, but may
+    # mark attendance only when personally assigned to this class and subject.
     if role not in FACULTY_ATTENDANCE_ROLES:
         return jsonify({"error": "Only the assigned faculty member can mark attendance"}), 403
     data = request.json or {}
@@ -1699,17 +1699,26 @@ def get_parent_lecture_attendance():
 @require_auth()
 def academic_attendance_scopes():
     role = str(g.user_role or "").lower()
-    if role not in INSTITUTION_ADMIN_ROLES | {"branch_admin", "year_admin", "faculty"}:
+    if role not in (INSTITUTION_ADMIN_ROLES | FACULTY_ATTENDANCE_ROLES):
         return jsonify({"error": "Academic attendance access is not available for this role"}), 403
     conn = get_db_connection()
     try:
         ensure_academic_access_tables(conn)
-        classes = _academic_attendance_classes(conn, g.vendor_id, g.username, role)
+        assigned_to_me = (
+            role in FACULTY_ATTENDANCE_ROLES
+            and str(request.args.get("assigned_to_me") or "").strip().lower()
+            in {"1", "true", "yes"}
+        )
+        classes = (
+            list_faculty_assigned_classes(conn, g.vendor_id, g.username)
+            if assigned_to_me
+            else _academic_attendance_classes(conn, g.vendor_id, g.username, role)
+        )
         cursor = conn.cursor()
         for academic_class in classes:
             practical_params = [g.vendor_id, int(academic_class["id"])]
             practical_filter = ""
-            if role == "faculty":
+            if assigned_to_me:
                 practical_filter = " AND LOWER(faculty_username) = LOWER(?)"
                 practical_params.append(g.username)
             cursor.execute(
@@ -2012,13 +2021,15 @@ def academic_attendance_records():
 @require_feature("bulk_image_attendance", "classes")
 @require_auth()
 def faculty_assigned_classes():
-    """Return classes (+ subjects) assigned to the logged-in faculty.
+    """Return classes and subjects assigned to the logged-in teaching identity.
 
-    For vendor_admin / super_admin returns all classes.
-    For faculty returns classes resolved from normalized class or academic-scope assignments.
+    Faculty-capable administrators receive the same personal assignment scope
+    as a dedicated faculty login. Platform Super Admin retains diagnostic
+    access to all classes but cannot mark attendance.
     Response: {classes: [{id, class_year, division, branch, label, subjects: [str]}]}
     """
-    if g.user_role not in ("faculty", "branch_admin", "year_admin", "vendor_admin", "admin", "owner", "super_admin"):
+    role = str(g.user_role or "").lower()
+    if role not in (FACULTY_ATTENDANCE_ROLES | {"super_admin"}):
         return jsonify({"error": "Forbidden"}), 403
 
     vendor_id = g.vendor_id
@@ -2026,7 +2037,7 @@ def faculty_assigned_classes():
 
     conn = get_db_connection()
     c    = conn.cursor()
-    if g.user_role == "faculty":
+    if role in FACULTY_ATTENDANCE_ROLES:
         assigned = list_faculty_assigned_classes(conn, vendor_id, username)
         conn.close()
         return jsonify({"classes": [{
@@ -2037,19 +2048,6 @@ def faculty_assigned_classes():
             "label": item.get("label") or f"{item.get('class_year') or ''}-{item.get('division') or ''}",
             "subjects": [mapping["subject"] for mapping in item["mapped_subjects"]],
         } for item in assigned]})
-
-    if g.user_role in {"branch_admin", "year_admin"}:
-        scoped = _academic_attendance_classes(conn, vendor_id, username, g.user_role)
-        conn.close()
-        return jsonify({"classes": [{
-            "id": item["id"],
-            "class_year": item.get("class_year") or "",
-            "division": item.get("division") or "",
-            "branch": item.get("branch") or "",
-            "label": item.get("label") or f"{item.get('class_year') or ''}-{item.get('division') or ''}",
-            "subjects": item.get("attendance_subjects") or [],
-            "mapped_subjects": item.get("mapped_subjects") or [],
-        } for item in scoped]})
 
     c.execute(
         "SELECT id, class_year, division, branch, label, mapped_subjects "
@@ -2085,7 +2083,7 @@ def faculty_assigned_classes():
 @require_auth()
 def faculty_dashboard():
     """Return attendance and correction metrics limited to this faculty login."""
-    if g.user_role != "faculty":
+    if str(g.user_role or "").lower() not in FACULTY_ATTENDANCE_ROLES:
         return jsonify({"error": "Faculty access required"}), 403
 
     vendor_id = g.vendor_id
@@ -2373,7 +2371,7 @@ def faculty_sync_attendance():
                 l_branch = lecture[4] if len(lecture) > 4 else ''
                 l_date = str(lecture[5] if len(lecture) > 5 and lecture[5] else '')[:10]
 
-            if g.user_role == "faculty" and not _faculty_can_use_scope(
+            if str(g.user_role or "").lower() in FACULTY_ATTENDANCE_ROLES and not _faculty_can_use_scope(
                 c, vendor_id, g.username, l_year, l_div, l_branch, l_subj,
             ):
                 errors += 1
@@ -2484,7 +2482,8 @@ def faculty_scan_image():
     """
     import base64 as _b64
 
-    if g.user_role not in ("faculty", "vendor_admin", "super_admin"):
+    role = str(g.user_role or "").lower()
+    if role not in (FACULTY_ATTENDANCE_ROLES | {"super_admin"}):
         return jsonify({"error": "Faculty access required"}), 403
 
     vendor_id = g.vendor_id
@@ -2518,15 +2517,15 @@ def faculty_scan_image():
     }
     lecture_id = data.get("lecture_id")
     class_id = data.get("class_id")
-    if g.user_role == "faculty" and not lecture_id and not class_id:
+    if role in FACULTY_ATTENDANCE_ROLES and not lecture_id and not class_id:
         return jsonify({"error": "Select one of your assigned classes before scanning"}), 400
     if class_id:
         conn = get_db_connection()
         try:
             assigned_class = faculty_can_access_class(
                 conn, vendor_id, g.username, class_id=class_id,
-            ) if g.user_role == "faculty" else None
-            if g.user_role == "faculty" and not assigned_class:
+            ) if role in FACULTY_ATTENDANCE_ROLES else None
+            if role in FACULTY_ATTENDANCE_ROLES and not assigned_class:
                 return jsonify({"error": "This class is not assigned to you"}), 403
             if not assigned_class:
                 c = conn.cursor()
@@ -2556,7 +2555,7 @@ def faculty_scan_image():
             lecture = c.fetchone()
             if not lecture:
                 return jsonify({"error": "Lecture not found"}), 404
-            if g.user_role == "faculty" and not _faculty_can_use_scope(
+            if role in FACULTY_ATTENDANCE_ROLES and not _faculty_can_use_scope(
                 c, vendor_id, g.username, lecture[0], lecture[1], lecture[2], lecture[3],
             ):
                 return jsonify({"error": "This lecture is not assigned to you"}), 403
@@ -2590,7 +2589,7 @@ def faculty_scan_status(job_id):
 
     Returns {status: "processing"} or {status: "done", faces: [...], count: N}
     """
-    if g.user_role not in ("faculty", "vendor_admin", "super_admin"):
+    if str(g.user_role or "").lower() not in (FACULTY_ATTENDANCE_ROLES | {"super_admin"}):
         return jsonify({"error": "Faculty access required"}), 403
 
     with _SCAN_JOBS_LOCK:
@@ -2616,7 +2615,8 @@ def faculty_class_students():
     GET ?class_year=FY&division=A
     Returns {students: [{id, name}]}
     """
-    if g.user_role not in ("faculty", "vendor_admin", "super_admin"):
+    role = str(g.user_role or "").lower()
+    if role not in (FACULTY_ATTENDANCE_ROLES | {"super_admin"}):
         return jsonify({"error": "Forbidden"}), 403
 
     vendor_id  = g.vendor_id
@@ -2634,7 +2634,7 @@ def faculty_class_students():
     ph     = "%s" if is_pg else "?"
 
     assigned_class = None
-    if g.user_role == "faculty":
+    if role in FACULTY_ATTENDANCE_ROLES:
         assigned_class = faculty_can_access_class(
             conn, vendor_id, g.username, class_id=class_id,
             class_year=class_year, division=division, branch=branch,
@@ -2721,7 +2721,8 @@ def faculty_save_embedding():
     """
     import base64 as _b64, numpy as _np
 
-    if g.user_role not in ("faculty", "vendor_admin", "super_admin"):
+    role = str(g.user_role or "").lower()
+    if role not in (FACULTY_ATTENDANCE_ROLES | {"super_admin"}):
         return jsonify({"error": "Forbidden"}), 403
 
     vendor_id    = g.vendor_id
@@ -2771,7 +2772,7 @@ def faculty_save_embedding():
 
     try:
         acquire_vendor_mutation_locks(conn, [vendor_id])
-        if g.user_role == "faculty" and not faculty_can_access_student(
+        if role in FACULTY_ATTENDANCE_ROLES and not faculty_can_access_student(
             conn, vendor_id, g.username, person_id,
         ):
             return jsonify({"error": "This student is not assigned to you"}), 403

@@ -177,13 +177,21 @@ public class SplashActivity extends AppCompatActivity {
         Intent intent;
         if (token != null) {
             String role = prefs.getString("role", null);
+            boolean facultyCapableRole = "faculty".equals(role)
+                    || "year_admin".equals(role)
+                    || "branch_admin".equals(role)
+                    || "vendor_admin".equals(role)
+                    || "admin".equals(role)
+                    || "owner".equals(role);
+            boolean useFacultyAttendance = facultyCapableRole
+                    && prefs.getBoolean("has_bulk_attendance", false);
             if ("parent".equals(role)) {
                 if (prefs.getBoolean("face_registered", false)) {
                     intent = new Intent(SplashActivity.this, ParentActivity.class);
                 } else {
                     intent = new Intent(SplashActivity.this, ParentFaceRegistrationActivity.class);
                 }
-            } else if ("faculty".equals(role)) {
+            } else if (useFacultyAttendance) {
                 intent = new Intent(SplashActivity.this, FacultyActivity.class);
             } else {
                 // owner / vendor_admin / user → kiosk screen

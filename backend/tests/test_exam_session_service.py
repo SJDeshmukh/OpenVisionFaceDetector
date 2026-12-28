@@ -121,6 +121,7 @@ def exam_db():
         INSERT INTO academic_admin_scopes VALUES
             (1, 8, 'cse-year@example.edu', 1, 2, 1, 1);
         INSERT INTO system_users VALUES
+            ('college@example.edu', 8, 'vendor_admin', NULL),
             ('faculty@example.edu', 8, 'faculty', NULL),
             ('other-faculty@example.edu', 8, 'faculty', NULL),
             ('unassigned@example.edu', 8, 'faculty', NULL),
@@ -271,6 +272,24 @@ def test_assigned_year_admin_can_act_as_exam_faculty(exam_db, open_exam_window):
     ) == 1
 
 
+def test_assigned_college_admin_can_act_as_exam_faculty(exam_db, open_exam_window):
+    exam_id = save_exam_session(
+        exam_db, 8, "college@example.edu", "vendor_admin",
+        _payload(
+            class_ids=[10], invigilator_username="college@example.edu",
+            room="College Admin Hall",
+        ),
+    )
+
+    assert can_take_exam_attendance(
+        exam_db, 8, "college@example.edu", "vendor_admin", exam_id,
+    )
+    assert save_exam_attendance(
+        exam_db, 8, "college@example.edu", "vendor_admin", exam_id,
+        [{"person_id": 101, "status": "present"}],
+    ) == 1
+
+
 def test_every_assigned_invigilator_can_upload_and_mark_attendance(exam_db, open_exam_window):
     exam_id = save_exam_session(
         exam_db, 8, "college@example.edu", "vendor_admin",
@@ -301,7 +320,7 @@ def test_every_assigned_invigilator_can_upload_and_mark_attendance(exam_db, open
             exam_db, 8, "college@example.edu", "vendor_admin", exam_id,
             [{"person_id": 202, "status": "present"}],
         )
-    assert forbidden.value.code == "FORBIDDEN"
+    assert forbidden.value.code == "NOT_FOUND"
 
 
 def test_assigned_invigilator_cannot_mark_outside_exam_window(exam_db, monkeypatch):

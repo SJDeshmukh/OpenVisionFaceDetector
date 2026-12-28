@@ -75,6 +75,7 @@ def access_db():
         CREATE TABLE lectures (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id INTEGER);
         INSERT INTO faces (id, vendor_id, name, designation) VALUES (1, 8, 'Ada Faculty', 'Faculty');
         INSERT INTO system_users (username, role, vendor_id, person_id) VALUES
+            ('institution@example.edu', 'vendor_admin', 8, NULL),
             ('year1@example.edu', 'year_admin', 8, NULL),
             ('branch@example.edu', 'branch_admin', 8, NULL),
             ('faculty@example.edu', 'faculty', 8, 1),
@@ -335,6 +336,27 @@ def test_year_admin_account_can_receive_a_faculty_assignment(access_db):
     assert [item["id"] for item in assigned] == [allowed]
     assert assigned[0]["mapped_subjects"] == [{
         "subject": "Applied Physics", "faculty": "year1@example.edu",
+    }]
+
+
+def test_college_admin_account_can_receive_a_faculty_assignment(access_db):
+    _, _, _, allowed, _ = _structure(access_db)
+    save_academic_subject(access_db, 8, "year1@example.edu", {
+        "class_id": allowed, "name": "Engineering Drawing",
+    })
+
+    assign_faculty(access_db, 8, "year1@example.edu", "year_admin", {
+        "faculty_username": "institution@example.edu", "class_id": allowed,
+        "subject_name": "Engineering Drawing",
+    })
+    access_db.commit()
+
+    assigned = list_faculty_assigned_classes(
+        access_db, 8, "institution@example.edu",
+    )
+    assert [item["id"] for item in assigned] == [allowed]
+    assert assigned[0]["mapped_subjects"] == [{
+        "subject": "Engineering Drawing", "faculty": "institution@example.edu",
     }]
 
 

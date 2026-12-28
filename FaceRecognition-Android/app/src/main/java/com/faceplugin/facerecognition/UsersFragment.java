@@ -32,6 +32,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Collections;
 
 import com.faceplugin.faceengine.FaceBox;
 import com.faceplugin.facerecognition.api.GreetingService;
@@ -318,10 +319,15 @@ public class UsersFragment extends Fragment {
 
     private void processCameraResult(Bitmap bitmap, byte[] capturedTemplate, boolean capturedVerified) {
         if (pendingPersonForRegistration == null) return;
-        List<FaceBox> faceBoxes = LocalFaceEngineFacade.INSTANCE.faceDetection(
-                bitmap, FacePipeline.enrollmentDetectionParams(requireContext()));
         boolean hasCapturedTemplate = capturedVerified
                 && capturedTemplate != null && capturedTemplate.length > 0;
+        // CaptureActivity already performed multi-frame quality, liveness and
+        // face checks. Avoid repeating detection when it returned a verified
+        // template and its corresponding cropped image.
+        List<FaceBox> faceBoxes = hasCapturedTemplate
+                ? Collections.emptyList()
+                : LocalFaceEngineFacade.INSTANCE.faceDetection(
+                        bitmap, FacePipeline.enrollmentDetectionParams(requireContext()));
 
         if ((faceBoxes == null || faceBoxes.isEmpty()) && !hasCapturedTemplate) {
             Toast.makeText(getContext(), getString(R.string.no_face_detected), Toast.LENGTH_SHORT).show();
@@ -347,26 +353,14 @@ public class UsersFragment extends Fragment {
         }
 
         // Duplication check
-        float maxSimilarity = 0f;
         Person[] people;
         synchronized (DBManager.personList) {
             people = DBManager.personList.toArray(new Person[0]);
         }
-        Person matchedPerson = null;
-        for (Person p : people) {
-            if (p == null) continue;
-            if (p.localUid != null && p.localUid.equals(pendingPersonForRegistration.localUid)) continue;
-            if (p.id != null && pendingPersonForRegistration.id != null && p.id.equals(pendingPersonForRegistration.id)) continue;
-            try {
-                if (p.templates != null && p.templates.length > 0) {
-                    float s = LocalFaceEngineFacade.INSTANCE.similarityCalculation(templates, p.templates);
-                    if (s > maxSimilarity) {
-                        maxSimilarity = s;
-                        matchedPerson = p;
-                    }
-                }
-            } catch (Exception ignored) {}
-        }
+        FaceGalleryMatcher.Match duplicateMatch = FaceGalleryMatcher.bestMatch(
+                templates, people, pendingPersonForRegistration);
+        float maxSimilarity = duplicateMatch == null ? 0f : duplicateMatch.similarity;
+        Person matchedPerson = duplicateMatch == null ? null : duplicateMatch.person;
 
         if (maxSimilarity > SettingsActivity.getIdentifyThreshold(requireContext())) {
             String matchedName = (matchedPerson != null && matchedPerson.name != null) ? matchedPerson.name : "someone else";
@@ -386,13 +380,20 @@ public class UsersFragment extends Fragment {
                 SecurePreferences.get(requireContext())
                         .getString("cloud_sync", "true"));
 
+        // The roster identity was already synced. Save the newly verified face
+        // locally first so recognition and the user card update immediately;
+        // cloud validation is a non-blocking reconciliation step.
+        dbManager.updatePersonFaceByLocalUid(targetPerson.localUid, faceImage, templates, false);
+        if (adapter != null) adapter.showCapturedFace(targetPerson, faceImage);
+
         if (isOnline && cloudSync) {
-            Toast.makeText(getContext(), "Validating face for " + targetPerson.name + "...", Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(), "Face registered for " + targetPerson.name + ". Syncing...", Toast.LENGTH_SHORT).show();
             syncFaceToBackend(targetPerson, templates, faceImage);
         } else {
-            dbManager.updatePersonFaceByLocalUid(targetPerson.localUid, faceImage, templates, false);
-            if (adapter != null) adapter.invalidateFace(targetPerson);
-            Toast.makeText(getContext(), "Registered face locally (Offline); will sync when online", Toast.LENGTH_SHORT).show();
+            try {
+                FaceSyncWorker.Companion.scheduleImmediate(requireContext().getApplicationContext());
+            } catch (Exception ignored) {}
+            Toast.makeText(getContext(), "Face registered on this device; cloud sync is pending", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -459,8 +460,8 @@ public class UsersFragment extends Fragment {
             @Override
             public void onResponse(Call<UploadFaceResponse> call, Response<UploadFaceResponse> response) {
                 if (response.isSuccessful()) {
-                    dbManager.updatePersonFaceByLocalUid(person.localUid, faceImage, templates, true);
-                    if (getContext() != null) Toast.makeText(getContext(), "Face Registered & Synced for " + person.name, Toast.LENGTH_SHORT).show();
+                    dbManager.updatePersonStatusByLocalUid(person.localUid, true);
+                    if (getContext() != null) Toast.makeText(getContext(), "Face synced for " + person.name, Toast.LENGTH_SHORT).show();
                     String newId = null;
                     Integer assignedDisplayId = null;
                     try {
@@ -479,7 +480,7 @@ public class UsersFragment extends Fragment {
                     } else {
                         dbManager.updatePersonStatusByLocalUid(person.localUid, true);
                     }
-                    if (adapter != null) adapter.invalidateFace(person);
+                    if (adapter != null) adapter.notifyFaceStateChanged(person);
                 } else {
                     String errorMsg = "Sync Failed: " + response.code();
                     try {
@@ -503,9 +504,12 @@ public class UsersFragment extends Fragment {
                             adapter.replaceUsers(DBManager.personList);
                         }
                     } else {
-                        // Transient failure: save locally with synced = 0 for background worker retry
-                        dbManager.updatePersonFaceByLocalUid(person.localUid, faceImage, templates, false);
-                        if (adapter != null) adapter.invalidateFace(person);
+                        // The face is already stored locally with synced = 0.
+                        // Leave it available for recognition and retry in WorkManager.
+                        try {
+                            FaceSyncWorker.Companion.scheduleImmediate(requireContext().getApplicationContext());
+                        } catch (Exception ignored) {}
+                        if (adapter != null) adapter.notifyFaceStateChanged(person);
                     }
                     if (getContext() != null) Toast.makeText(getContext(), errorMsg, Toast.LENGTH_LONG).show();
                 }
@@ -513,9 +517,11 @@ public class UsersFragment extends Fragment {
             @Override
             public void onFailure(Call<UploadFaceResponse> call, Throwable t) {
                 t.printStackTrace();
-                // Network error mid-request: save locally with synced = 0 so background worker syncs when online
-                dbManager.updatePersonFaceByLocalUid(person.localUid, faceImage, templates, false);
-                if (adapter != null) adapter.invalidateFace(person);
+                // Already durable locally; schedule a network-constrained retry.
+                try {
+                    FaceSyncWorker.Companion.scheduleImmediate(requireContext().getApplicationContext());
+                } catch (Exception ignored) {}
+                if (adapter != null) adapter.notifyFaceStateChanged(person);
                 if (getContext() != null) Toast.makeText(getContext(), "Network error during sync; saved locally for retry", Toast.LENGTH_SHORT).show();
             }
         });

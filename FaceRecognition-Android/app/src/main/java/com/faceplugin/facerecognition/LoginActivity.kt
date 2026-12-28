@@ -312,6 +312,7 @@ class LoginActivity : AppCompatActivity() {
                         val companyId = body?.companyId
                         val role = body?.role
                         val isKiosk = body?.isKiosk == true
+                        val hasBulkAttendance = body?.getHasBulkAttendance() == true
                         
                         // Save login state
                         val prefs = SecurePreferences.get(applicationContext)
@@ -322,6 +323,7 @@ class LoginActivity : AppCompatActivity() {
                         if (vendorId != null) editor.putInt("vendor_id", vendorId)
                         if (companyId != null) editor.putInt("company_id", companyId)
                         editor.putBoolean("is_kiosk", isKiosk)
+                        editor.putBoolean("has_bulk_attendance", hasBulkAttendance)
                         try {
                             val vc = body?.vendorConfig
                             val cached = when {
@@ -347,7 +349,10 @@ class LoginActivity : AppCompatActivity() {
                         if (kioskPin != null) editor.putString("kiosk_pin", kioskPin)
                         else editor.remove("kiosk_pin")
                         editor.apply()
-                        saveOfflineUserCredentials(username, password, role, token, vendorId, companyId, kioskPin, isKiosk)
+                        saveOfflineUserCredentials(
+                            username, password, role, token, vendorId, companyId,
+                            kioskPin, isKiosk, hasBulkAttendance,
+                        )
 
                         // Set token in RetrofitClient
                         if (token != null) {
@@ -597,14 +602,19 @@ class LoginActivity : AppCompatActivity() {
 
     private fun getTargetActivity(prefs: android.content.SharedPreferences): Class<*> {
         val role = prefs.getString("role", null)
+        val facultyCapableRole = role in setOf(
+            "faculty", "year_admin", "branch_admin", "vendor_admin", "admin", "owner"
+        )
+        val useFacultyAttendance = facultyCapableRole &&
+            prefs.getBoolean("has_bulk_attendance", false)
         return when {
             role == "parent" -> if (prefs.getBoolean("face_registered", false)) {
                 ParentActivity::class.java
             } else {
                 ParentFaceRegistrationActivity::class.java
             }
+            useFacultyAttendance -> FacultyActivity::class.java
             role == "owner"   -> OwnerActivity::class.java
-            role == "faculty" -> FacultyActivity::class.java
             else              -> MainActivity::class.java
         }
     }
@@ -665,7 +675,8 @@ class LoginActivity : AppCompatActivity() {
         vendorId: Int?,
         companyId: Int?,
         kioskPin: String?,
-        isKiosk: Boolean
+        isKiosk: Boolean,
+        hasBulkAttendance: Boolean
     ) {
         try {
             val prefs = SecurePreferences.get(applicationContext)
@@ -686,6 +697,7 @@ class LoginActivity : AppCompatActivity() {
                 put("company_id", companyId ?: -1)
                 if (!kioskPin.isNullOrBlank()) put("kiosk_pin", kioskPin)
                 put("is_kiosk", isKiosk)
+                put("has_bulk_attendance", hasBulkAttendance)
             }
             editor.putString(userKey, userObj.toString())
             editor.putString("offline_username", username)
@@ -695,6 +707,7 @@ class LoginActivity : AppCompatActivity() {
             editor.putInt("offline_saved_vendor_id", vendorId ?: -1)
             editor.putInt("offline_saved_company_id", companyId ?: -1)
             editor.putBoolean("offline_saved_is_kiosk", isKiosk)
+            editor.putBoolean("offline_saved_has_bulk_attendance", hasBulkAttendance)
             editor.apply()
         } catch (_: Exception) {}
     }
@@ -745,6 +758,7 @@ class LoginActivity : AppCompatActivity() {
         var targetCompanyId = -1
         var targetKioskPin: String? = null
         var targetIsKiosk = false
+        var targetHasBulkAttendance = false
 
         if (!userJsonStr.isNullOrBlank()) {
             try {
@@ -768,6 +782,7 @@ class LoginActivity : AppCompatActivity() {
                     targetCompanyId = obj.optInt("company_id", -1)
                     targetKioskPin = obj.optString("kiosk_pin", "").takeIf { it.isNotBlank() }
                     targetIsKiosk = obj.optBoolean("is_kiosk", false)
+                    targetHasBulkAttendance = obj.optBoolean("has_bulk_attendance", false)
                 }
             } catch (_: Exception) {}
         }
@@ -790,6 +805,10 @@ class LoginActivity : AppCompatActivity() {
                 }
                 targetKioskPin = prefs.getString("kiosk_pin", null)?.takeIf { it.isNotBlank() }
                 targetIsKiosk = prefs.getBoolean("offline_saved_is_kiosk", false)
+                targetHasBulkAttendance = prefs.getBoolean(
+                    "offline_saved_has_bulk_attendance",
+                    prefs.getBoolean("has_bulk_attendance", false),
+                )
             }
         }
 
@@ -812,6 +831,7 @@ class LoginActivity : AppCompatActivity() {
         if (!targetKioskPin.isNullOrBlank()) editor.putString("kiosk_pin", targetKioskPin)
         else editor.remove("kiosk_pin")
         editor.putBoolean("is_kiosk", targetIsKiosk)
+        editor.putBoolean("has_bulk_attendance", targetHasBulkAttendance)
         editor.apply()
         if (needsPasswordUpgrade) {
             saveOfflineUserCredentials(
@@ -822,7 +842,8 @@ class LoginActivity : AppCompatActivity() {
                 targetVendorId.takeIf { it != -1 },
                 targetCompanyId.takeIf { it != -1 },
                 targetKioskPin,
-                targetIsKiosk
+                targetIsKiosk,
+                targetHasBulkAttendance,
             )
         }
         return true

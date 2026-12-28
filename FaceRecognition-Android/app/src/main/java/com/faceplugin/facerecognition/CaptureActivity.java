@@ -569,8 +569,13 @@ public class CaptureActivity extends AppCompatActivity implements CaptureView.Vi
             Toast.makeText(context, "Face Captured!", Toast.LENGTH_SHORT).show();
             
             new Thread(() -> {
+                Bitmap faceToSave = null;
                 try {
-                    android.net.Uri fileUri = Utils.saveBitmapToCache(context, bitmapToSave);
+                    // CaptureActivity has already validated the face and produced its
+                    // template. Return the matching crop so the roster screen does not
+                    // have to run detection a second time.
+                    faceToSave = Utils.cropFace(bitmapToSave, capturedFace);
+                    android.net.Uri fileUri = Utils.saveBitmapToCache(context, faceToSave);
                     byte[] faceTemplate = templateToSave;
                     runOnUiThread(() -> {
                         if (fileUri != null) {
@@ -593,6 +598,10 @@ public class CaptureActivity extends AppCompatActivity implements CaptureView.Vi
                          isCapturing = false;
                          Toast.makeText(context, "Error saving image", Toast.LENGTH_SHORT).show();
                     });
+                } finally {
+                    if (faceToSave != null && faceToSave != bitmapToSave && !faceToSave.isRecycled()) {
+                        faceToSave.recycle();
+                    }
                 }
             }).start();
         } else {

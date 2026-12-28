@@ -7,6 +7,7 @@ import os
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from services.academic_access_service import (
+    FACULTY_CAPABLE_ROLES,
     INSTITUTION_ADMIN_ROLES,
     class_in_academic_actor_scope,
 )
@@ -175,7 +176,7 @@ def can_access_exam_session(conn, vendor_id, username, role, exam_session_id, *,
 
 def can_take_exam_attendance(conn, vendor_id, username, role, exam_session_id):
     """Return whether this actor is an assigned examination invigilator."""
-    if str(role or "").lower() not in {"faculty", "branch_admin", "year_admin"}:
+    if str(role or "").lower() not in FACULTY_CAPABLE_ROLES:
         return False
     exam = _exam_row(conn, vendor_id, exam_session_id)
     if (
@@ -325,11 +326,16 @@ def _validate_invigilator(conn, vendor_id, username):
     cursor = conn.cursor()
     cursor.execute(
         """SELECT 1 FROM system_users WHERE vendor_id = ? AND LOWER(username) = LOWER(?)
-           AND LOWER(role) IN ('faculty', 'branch_admin', 'year_admin') LIMIT 1""",
+           AND LOWER(role) IN
+               ('faculty', 'branch_admin', 'year_admin', 'vendor_admin', 'admin', 'owner')
+           LIMIT 1""",
         (vendor_id, normalized),
     )
     if not cursor.fetchone():
-        raise AcademicLifecycleError("The selected invigilator is not an active faculty, Year Admin or Branch Admin login", "INVALID_INVIGILATOR", 409)
+        raise AcademicLifecycleError(
+            "The selected invigilator is not an active faculty or academic administrator login",
+            "INVALID_INVIGILATOR", 409,
+        )
     return normalized
 
 
@@ -743,7 +749,7 @@ def delete_exam_session(conn, vendor_id, username, role, exam_session_id):
 
 def save_exam_attendance(conn, vendor_id, username, role, exam_session_id, entries):
     role = str(role or "").lower()
-    if role not in {"faculty", "branch_admin", "year_admin"}:
+    if role not in FACULTY_CAPABLE_ROLES:
         raise AcademicLifecycleError("Exam attendance marking permission required", "FORBIDDEN", 403)
     if not can_take_exam_attendance(conn, vendor_id, username, role, exam_session_id):
         raise AcademicLifecycleError("Examination room not found", "NOT_FOUND", 404)

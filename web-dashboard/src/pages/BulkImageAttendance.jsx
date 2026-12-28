@@ -69,7 +69,9 @@ const BulkImageAttendance = () => {
   const { user } = useAuth();
   const isTuition = isTuitionVertical(user?.vertical);
   const attendanceRole = String(user?.role || '').trim().toLowerCase();
-  const canActAsFaculty = ['faculty', 'branch_admin', 'year_admin'].includes(attendanceRole);
+  const canActAsFaculty = [
+    'faculty', 'branch_admin', 'year_admin', 'vendor_admin', 'admin', 'owner',
+  ].includes(attendanceRole);
   const [searchParams] = useSearchParams();
   const requestedExamId = searchParams.get('exam_session_id') || '';
   const [attendanceMode, setAttendanceMode] = useState(requestedExamId ? 'exam' : 'lecture');
@@ -173,7 +175,7 @@ const BulkImageAttendance = () => {
       String(item.faculty_username || '').trim().toLowerCase() === login
     ));
   }, [canActAsFaculty, selectedClassRecord, user?.username, user?.email]);
-  const visiblePracticals = attendanceRole === 'faculty'
+  const visiblePracticals = canActAsFaculty
     ? assignedPracticals
     : (selectedClassRecord?.practicals || []);
   const selectedSchedule = useMemo(
@@ -463,7 +465,9 @@ const BulkImageAttendance = () => {
       try {
         let rows = [];
         try {
-          const scoped = await axios.get(`${API_URL}/bulk-attendance/academic/scopes`);
+          const scoped = await axios.get(`${API_URL}/bulk-attendance/academic/scopes`, {
+            params: canActAsFaculty ? { assigned_to_me: '1' } : {},
+          });
           rows = scoped.data?.classes || [];
         } catch (_) {
           const fallback = await axios.get(`${API_URL}/classes`);

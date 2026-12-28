@@ -42,9 +42,32 @@ public class FaceGalleryMatcherTest {
                 FaceTemplateCodec.encode(unitVector(0)), new Person[]{malformed}));
     }
 
+    @Test
+    public void enrollmentDuplicateCheckExcludesTargetPerson() {
+        Person target = new Person("local-target", "1", "Target",
+                FaceTemplateCodec.encode(unitVector(0)), "", "", "", "", "", null);
+        Person other = new Person("local-other", "2", "Other",
+                FaceTemplateCodec.encode(mixedVector()), "", "", "", "", "", null);
+
+        FaceGalleryMatcher.Match match = FaceGalleryMatcher.bestMatch(
+                FaceTemplateCodec.encode(unitVector(0)), new Person[]{target, other}, target);
+
+        assertNotNull(match);
+        assertEquals(other, match.person);
+        assertEquals((float) (1d / Math.sqrt(2d)), match.similarity, 0.0001f);
+    }
+
     private static float[] unitVector(int index) {
         float[] result = new float[FaceTemplateCodec.EMBEDDING_SIZE];
         result[index] = 1f;
+        return result;
+    }
+
+    private static float[] mixedVector() {
+        float[] result = new float[FaceTemplateCodec.EMBEDDING_SIZE];
+        float component = (float) (1d / Math.sqrt(2d));
+        result[0] = component;
+        result[1] = component;
         return result;
     }
 }

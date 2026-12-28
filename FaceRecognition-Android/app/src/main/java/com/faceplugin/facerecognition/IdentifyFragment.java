@@ -159,7 +159,6 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
     private long resumeTime = 0L;
     private long lastStreamTime = 0L;
     private int frameCounter = 0;
-    private boolean highPerformanceMode = false;
     private WebRTCManager webrtcManager;
 
     // Sticky Recognition & Frame Skipping
@@ -323,7 +322,6 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
         streamExecutorService = Executors.newSingleThreadExecutor();
         tts = new TextToSpeech(requireContext(), this);
 
-        highPerformanceMode = SettingsActivity.isHighPerformanceMode(requireContext());
         if (faceView != null) {
             faceView.setMeshEnabled(false);
         }
@@ -1659,12 +1657,11 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                 });
             }
 
-            // --- Performance Optimization: Frame Skipping ---
+            // Keep recognition enabled on the first analyzed face frame. The old
+            // high-performance branch skipped two out of three matches after
+            // already paying the detection/liveness cost, increasing latency
+            // without materially reducing the expensive work.
             frameCounter++;
-            if (highPerformanceMode && frameCounter % 3 != 0 && faceBoxes.size() > 0) {
-                return;
-            }
-            // ------------------------------------------------
 
             if (faceBoxes.size() > 0) {
                 float identifyThreshold = 0.72f;  // lowered from 0.8 for faster first-frame acceptance

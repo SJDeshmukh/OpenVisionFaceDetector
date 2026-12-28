@@ -16,6 +16,13 @@ from services.tenant_identity_service import (
 
 INSTITUTION_ADMIN_ROLES = {"super_admin", "vendor_admin", "admin", "owner"}
 ACADEMIC_ACCESS_ROLES = INSTITUTION_ADMIN_ROLES | {"year_admin", "branch_admin"}
+COLLEGE_ADMIN_ROLES = {"vendor_admin", "admin", "owner"}
+# Academic administrators retain their primary role while also being eligible
+# for ordinary faculty assignments. Super Admin is deliberately excluded: it
+# is a platform role, not an institution teaching identity.
+FACULTY_CAPABLE_ROLES = {
+    "faculty", "branch_admin", "year_admin", *COLLEGE_ADMIN_ROLES,
+}
 ACADEMIC_EVENT_CATEGORIES = {"LECTURE", "EXAM", "HOLIDAY", "LEAVE", "OTHER"}
 ACADEMIC_ATTENDANCE_MODES = {"REQUIRED", "OPTIONAL", "DISABLED"}
 DEFAULT_ACADEMIC_DAY_START = "07:00"
@@ -2095,7 +2102,8 @@ def list_academic_access(conn, vendor_id, username, role):
     cursor.execute(
         """SELECT u.username, f.name, f.phone, f.designation
            FROM system_users u LEFT JOIN faces f ON f.id = u.person_id AND f.vendor_id = u.vendor_id
-           WHERE u.vendor_id = ? AND LOWER(u.role) IN ('faculty', 'branch_admin', 'year_admin')
+           WHERE u.vendor_id = ? AND LOWER(u.role) IN
+                 ('faculty', 'branch_admin', 'year_admin', 'vendor_admin', 'admin', 'owner')
            ORDER BY CASE WHEN LOWER(u.role) = 'faculty' THEN 0 ELSE 1 END, u.username""",
         (vendor_id,),
     )
@@ -2469,14 +2477,17 @@ def assign_faculty(conn, vendor_id, actor, actor_role, payload):
         raise AcademicLifecycleError("Faculty email and a subject up to 150 characters are required")
     account_key = find_tenant_account_key(conn, vendor_id, email)
     if not account_key:
-        raise AcademicLifecycleError("Registered faculty, Year Admin or Branch Admin account not found", "FACULTY_NOT_FOUND", 404)
+        raise AcademicLifecycleError("Registered faculty or academic administrator account not found", "FACULTY_NOT_FOUND", 404)
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT 1 FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) IN ('faculty', 'branch_admin', 'year_admin')",
+        """SELECT 1 FROM system_users
+           WHERE LOWER(username) = LOWER(?) AND vendor_id = ?
+             AND LOWER(role) IN
+                 ('faculty', 'branch_admin', 'year_admin', 'vendor_admin', 'admin', 'owner')""",
         (account_key, vendor_id),
     )
     if not cursor.fetchone():
-        raise AcademicLifecycleError("Registered faculty, Year Admin or Branch Admin account not found", "FACULTY_NOT_FOUND", 404)
+        raise AcademicLifecycleError("Registered faculty or academic administrator account not found", "FACULTY_NOT_FOUND", 404)
     email = account_key
     if payload.get("class_id") in (None, ""):
         try:
@@ -2601,14 +2612,21 @@ def sync_class_faculty_assignments(conn, vendor_id, class_id, mapped_subjects, a
                 """SELECT username FROM system_users
                    WHERE vendor_id = ?
                      AND (LOWER(username) = LOWER(?) OR LOWER(COALESCE(NULLIF(login_email, ''), username)) = LOWER(?))
-                     AND LOWER(role) IN ('faculty', 'branch_admin', 'year_admin', 'hod', 'staff', 'warden')
+                     AND LOWER(role) IN
+                         ('faculty', 'branch_admin', 'year_admin', 'vendor_admin',
+                          'admin', 'owner', 'hod', 'staff', 'warden')
                    LIMIT 1""",
                 (vendor_id, faculty, faculty),
             )
             found = cursor.fetchone()
         except Exception:
             cursor.execute(
-                "SELECT username FROM system_users WHERE LOWER(username) = LOWER(?) AND vendor_id = ? AND LOWER(role) IN ('faculty', 'branch_admin', 'year_admin', 'hod', 'staff', 'warden') LIMIT 1",
+                """SELECT username FROM system_users
+                   WHERE LOWER(username) = LOWER(?) AND vendor_id = ?
+                     AND LOWER(role) IN
+                         ('faculty', 'branch_admin', 'year_admin', 'vendor_admin',
+                          'admin', 'owner', 'hod', 'staff', 'warden')
+                   LIMIT 1""",
                 (faculty, vendor_id),
             )
             found = cursor.fetchone()
@@ -3165,7 +3183,7 @@ def list_resolved_academic_schedule(
     assigned_to_me = bool(assigned_to_me)
     if class_id in (None, "") and not assigned_to_me:
         raise AcademicLifecycleError("A class is required to view the resolved schedule")
-    if assigned_to_me and str(role or "").lower() not in {"faculty", "branch_admin", "year_admin"}:
+    if assigned_to_me and str(role or "").lower() not in FACULTY_CAPABLE_ROLES:
         raise AcademicLifecycleError("A faculty assignment is required", "FORBIDDEN", 403)
     faculty_view = str(role or "").lower() == "faculty" or assigned_to_me
     params = [vendor_id, resolved_date.isoformat()]
