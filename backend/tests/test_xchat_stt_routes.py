@@ -39,7 +39,7 @@ class FakeSpeechService:
         return {"text": "Who is present today?", "duration_seconds": 1.5, "language": "en"}
 
 
-def test_transcription_status_reports_startup_model_state(monkeypatch):
+def test_transcription_status_reports_availability_without_engine_details(monkeypatch):
     app = Flask(__name__)
     service = FakeSpeechService()
     monkeypatch.setattr(xchat, "_feature_guard", lambda: None)
@@ -49,7 +49,10 @@ def test_transcription_status_reports_startup_model_state(monkeypatch):
         response = _route_function(xchat.transcription_status)()
 
     assert response.get_json()["state"] == "ready"
-    assert response.get_json()["model"] == "base"
+    assert response.get_json()["max_audio_seconds"] == 20
+    assert "model" not in response.get_json()
+    assert "device" not in response.get_json()
+    assert "compute_type" not in response.get_json()
 
 
 def test_transcription_route_reads_bounded_audio_and_returns_text(monkeypatch):

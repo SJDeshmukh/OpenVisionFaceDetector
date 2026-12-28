@@ -169,9 +169,6 @@ class LocalWhisperService:
             "ready": self.ready,
             "loaded": self._model is not None,
             "state": state,
-            "model": self.model_name if self.enabled else None,
-            "device": "cpu" if self.enabled else None,
-            "compute_type": self.compute_type if self.enabled else None,
             "max_audio_seconds": self.max_audio_seconds,
         }
 

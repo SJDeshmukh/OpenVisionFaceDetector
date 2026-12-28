@@ -59,7 +59,7 @@ if BROKER_TYPE in {"amqp", "pyamqp"} and not RESULT_BACKEND:
 
 TASK_EXCHANGE = Exchange("openvision.tasks", type="direct", durable=True)
 DEAD_EXCHANGE = Exchange("openvision.dead", type="fanout", durable=True)
-QUEUE_NAMES = ("face_priority", "notifications", "reports", "bulk_jobs", "maintenance")
+QUEUE_NAMES = ("face_priority", "face_visuals", "notifications", "reports", "bulk_jobs", "maintenance")
 
 
 def _task_queue(name):
@@ -87,6 +87,7 @@ TASK_ROUTES = {
     "tasks.process_class_batch_items": {"queue": "face_priority", "routing_key": "face_priority"},
     "tasks.refresh_class_batch_items": {"queue": "face_priority", "routing_key": "face_priority"},
     "tasks.process_registration_batch_items": {"queue": "face_priority", "routing_key": "face_priority"},
+    "tasks.generate_face_visualizations": {"queue": "face_visuals", "routing_key": "face_visuals"},
     "tasks.send_advance_notification": {"queue": "notifications", "routing_key": "notifications"},
     "tasks.deliver_parent_notification": {"queue": "notifications", "routing_key": "notifications"},
     "tasks.process_hostel_attendance_alerts": {"queue": "notifications", "routing_key": "notifications"},

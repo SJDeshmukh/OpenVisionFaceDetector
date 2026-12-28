@@ -37,6 +37,7 @@ from services.person_scope_service import (
     vendor_vertical,
 )
 from services.person_delete_service import delete_person_dependencies
+from services.face_visualization_service import remove_visualizations
 from services.display_id_service import (
     acquire_vendor_mutation_locks,
     compact_vendor_display_ids,
@@ -2213,6 +2214,12 @@ def delete_face(name):
                 renumbered_by_vendor[int(affected_vendor_id)] = changed
 
         conn.commit()
+        for deleted_vendor_id, deleted_person_ids in by_vendor.items():
+            for deleted_person_id in deleted_person_ids:
+                try:
+                    remove_visualizations(deleted_vendor_id, deleted_person_id)
+                except Exception:
+                    logger.warning("Could not remove face visuals person_id=%s", deleted_person_id, exc_info=True)
 
         # Invalidate caches immediately
         for vid in by_vendor.keys():
@@ -2535,6 +2542,10 @@ def delete_face_by_id(person_id):
         # 3. Commit first, then emit and clean up in background
         conn.commit()
         commit_finished = time.perf_counter()
+        try:
+            remove_visualizations(target_vendor_id, person_id)
+        except Exception:
+            logger.warning("Could not remove face visuals person_id=%s", person_id, exc_info=True)
         import secrets
         deleted_reference = secrets.token_hex(8)
         log_audit(

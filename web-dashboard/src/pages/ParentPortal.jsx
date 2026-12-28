@@ -259,7 +259,7 @@ const FaceCapture = ({ purpose, requestId, studentNumber, onComplete, onCancel }
     canvas.height = height;
     const context = canvas.getContext('2d', { alpha: false });
     // The preview is mirrored with CSS only. drawImage receives the canonical,
-    // unmirrored camera pixels expected by the server and Android model contract.
+    // unmirrored camera pixels expected by the server and mobile client contract.
     context.drawImage(
       video,
       sourceX, sourceY, sourceWidth, sourceHeight,

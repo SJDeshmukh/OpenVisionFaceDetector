@@ -114,8 +114,8 @@ const FacultyStudents = () => {
     if (!file) return;
     if (file.size > 10 * 1024 * 1024) { setMessage('Use an image smaller than 10 MB.'); return; }
     if (!(await confirmDialog(
-      `Use this photo as a trusted face correction for ${student.name}? This will update the recognition model.`,
-      { title: 'Confirm student identity', confirmLabel: 'Train model' },
+      `Use this photo as a trusted face correction for ${student.name}? It will be submitted for administrator review.`,
+      { title: 'Confirm student identity', confirmLabel: 'Submit correction' },
     ))) return;
     setTraining(current => ({ ...current, [student.id]: true }));
     setMessage('');
@@ -156,7 +156,7 @@ const FacultyStudents = () => {
         {classOptions.map(item => <option key={item.id} value={item.id}>{item.label || `${item.branch} · Year ${item.class_year}${item.division ? ` · ${item.division}` : ''}`}</option>)}
       </SearchableSelect></label>
       <label className="text-xs font-medium text-slate-600">Student search<span className="relative mt-1 block"><Search size={17} className="absolute left-3 top-3 text-slate-400" /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search student or ID" className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-10 pr-3" /></span></label>
-      <label className="text-xs font-medium text-slate-600">Face status<SearchableSelect aria-label="Filter students by face status" value={faceFilter} onChange={event => setFaceFilter(event.target.value)} className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2"><option value="all">All face statuses</option><option value="trained">Model trained</option><option value="missing">Needs training</option></SearchableSelect></label>
+      <label className="text-xs font-medium text-slate-600">Face status<SearchableSelect aria-label="Filter students by face status" value={faceFilter} onChange={event => setFaceFilter(event.target.value)} className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2"><option value="all">All face statuses</option><option value="trained">Face registered</option><option value="missing">Needs registration</option></SearchableSelect></label>
       </div>
     </section>
     {selectedClass && <div className="text-sm text-slate-500">Showing {selectedClass.label} · {selectedClass.mapped_subjects?.map(item => item.subject).join(', ')}</div>}

@@ -7,7 +7,6 @@ import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
 import { Upload, Check, Users, Camera, Loader2, Wand2, Cpu, BookOpen, Plus, Trash2, ChevronDown, Image as ImageIcon, X } from 'lucide-react';
-import modelManager from '../lib/model-manager';
 import { confirmDialog } from '../lib/dialogService';
 import { isTuitionVertical } from '../lib/businessTerminology';
 
@@ -139,7 +138,7 @@ const BulkImageAttendance = () => {
   const [zoomLevel, setZoomLevel] = useState(1);
   const pinchStartDist = useRef(null);
   const pinchStartZoom = useRef(1);
-  // Default 0.675 in [0, 1] scale corresponds to AdaFace IR101 raw cosine >= 0.35
+  // Default threshold is calibrated against the server-side recognition engine.
   const [simThreshold, setSimThreshold] = useState(0.675);
   const peopleById = useRef(null);
   const [pendingFiles, setPendingFiles] = useState([]); // [{ id, file, previewUrl }]
@@ -1088,7 +1087,7 @@ const BulkImageAttendance = () => {
           : '';
         alert(
           `Assignments saved. Human-confirmed templates learned: ${result.saved || 0}; ` +
-          `model disagreements recorded: ${result.skipped_outlier || 0}; ` +
+          `recognition disagreements recorded: ${result.skipped_outlier || 0}; ` +
           `duplicate observations ignored: ${result.duplicate_observations || 0}; ` +
           `automatic matches not learned: ${result.skipped_automatic || 0}; ` +
           `quality skips: ${result.skipped_quality || 0}.` + rejectedDetails
@@ -1344,7 +1343,7 @@ const BulkImageAttendance = () => {
       }));
 
       if (entries.length > 0) {
-        // Persist assignments and teach AdaFace embeddings alongside attendance marking.
+        // Persist confirmed assignments alongside attendance marking.
         const committed = await commitBatchAssignments({ silent: true });
         if (!committed.ok) {
           alert('Attendance was not marked because the confirmed face assignments could not be saved.');

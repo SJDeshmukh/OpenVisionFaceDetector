@@ -101,7 +101,14 @@ def conversation_delete(conversation_id):
 def transcription_status():
     if error := _feature_guard():
         return error
-    return jsonify({"status": "success", **stt_service.speech_to_text.status()})
+    service_status = stt_service.speech_to_text.status()
+    # Public clients only need availability and recording limits. Keep engine
+    # implementation, hardware and runtime configuration server-side.
+    public_status = {
+        key: service_status.get(key)
+        for key in ("enabled", "ready", "loaded", "state", "max_audio_seconds")
+    }
+    return jsonify({"status": "success", **public_status})
 
 
 @xchat_bp.get("/xchat/credits")

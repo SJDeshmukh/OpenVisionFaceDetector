@@ -4,7 +4,7 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, g, jsonify, request, send_file
 
 from db_factory import get_db_connection, set_row_factory
 from services.academic_access_service import branch_admin_can_access_student
@@ -12,6 +12,7 @@ from services.auth_service import require_auth
 from services.person_scope_service import parse_custom_data, person_type_for, vendor_vertical
 from storage import compact_image_data_url, presigned_url_for_key
 from utils import invalidate_vendor_emb_cache, log_audit, require_feature
+from services.face_visualization_service import ARTIFACT_FILES, IMAGE_ARTIFACTS, artifact_path
 
 
 logger = logging.getLogger(__name__)
@@ -133,7 +134,7 @@ def training_samples(person_id):
         if not student:
             return jsonify({"error": "Student face gallery was not found"}), 404
         cursor.execute(
-            """SELECT pe.id AS embedding_id, pe.model_version, pe.quality_score,
+            """SELECT pe.id AS embedding_id, pe.quality_score,
                       pe.source AS embedding_source, COALESCE(pe.status, 'trusted') AS embedding_status,
                       pe.confirmed_by AS embedding_confirmed_by, pe.confirmed_at,
                       pe.created_at AS embedding_created_at,
@@ -149,7 +150,7 @@ def training_samples(person_id):
             (g.vendor_id, person_id),
         )
         columns = [
-            "embedding_id", "model_version", "quality_score", "embedding_source",
+            "embedding_id", "quality_score", "embedding_source",
             "embedding_status", "embedding_confirmed_by", "confirmed_at", "embedding_created_at",
             "sample_id", "source_group_id", "image_reference", "augmentation_manifest",
             "sample_status", "correction_reason", "created_by", "confirmed_by",
@@ -175,6 +176,195 @@ def training_samples(person_id):
         return response
     finally:
         conn.close()
+
+
+def _visualization_payload(row, person_id):
+    columns = [
+        "id", "status", "artifact_manifest", "error_message", "created_at",
+        "updated_at", "completed_at",
+    ]
+    item = _row_dict(row, columns)
+    if not item:
+        return {"status": "not_generated", "person_id": int(person_id), "artifacts": []}
+    status = str(item.get("status") or "queued")
+    artifacts = []
+    if status == "completed":
+        try:
+            manifest = json.loads(item.get("artifact_manifest") or "{}")
+        except (TypeError, ValueError):
+            manifest = {}
+        labels = {
+            "2d_sparse": "2D Sparse", "2d_dense": "2D Dense", "three_d": "3D",
+            "depth": "Depth", "pncc": "PNCC", "uv_texture": "UV Texture",
+            "pose": "Pose", "ply": "3D Points", "object": "3D Object",
+        }
+        for key in ARTIFACT_FILES:
+            if manifest.get(key) == ARTIFACT_FILES[key]:
+                artifacts.append({
+                    "key": key,
+                    "label": labels[key],
+                    "kind": "image" if key in IMAGE_ARTIFACTS else "model",
+                    "url": f"/face-visualizations/{int(person_id)}/artifacts/{key}",
+                })
+    return {
+        "status": status,
+        "person_id": int(person_id),
+        "artifacts": artifacts,
+        "created_at": item.get("created_at"),
+        "updated_at": item.get("updated_at"),
+        "completed_at": item.get("completed_at"),
+        "error": "Visual generation failed. You can retry it." if status == "failed" else None,
+    }
+
+
+@face_training_bp.route("/face-visualizations/<int:person_id>", methods=["GET"])
+@require_feature("bulk_image_attendance", "classes")
+@require_auth(roles=CORRECTION_ROLES)
+def face_visualization_status(person_id):
+    conn = get_db_connection()
+    set_row_factory(conn)
+    try:
+        if not _student_access(conn, person_id):
+            return jsonify({"error": "Face profile was not found"}), 404
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM faces WHERE vendor_id = ? AND id = ?", (g.vendor_id, person_id))
+        if not cursor.fetchone():
+            return jsonify({"error": "Face profile was not found"}), 404
+        cursor.execute(
+            """SELECT id, status, artifact_manifest, error_message, created_at, updated_at, completed_at
+                 FROM face_visualization_jobs WHERE vendor_id = ? AND person_id = ?""",
+            (g.vendor_id, person_id),
+        )
+        response = jsonify(_visualization_payload(cursor.fetchone(), person_id))
+        response.headers["Cache-Control"] = "private, no-store, max-age=0"
+        return response
+    finally:
+        conn.close()
+
+
+@face_training_bp.route("/face-visualizations/<int:person_id>/generate", methods=["POST"])
+@require_feature("bulk_image_attendance", "classes")
+@require_auth(roles=CORRECTION_ROLES)
+def queue_face_visualization(person_id):
+    from celery_app import celery
+    if celery is None:
+        return jsonify({"error": "Background processing is unavailable"}), 503
+
+    conn = get_db_connection()
+    set_row_factory(conn)
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        if not _student_access(conn, person_id):
+            return jsonify({"error": "Face profile was not found"}), 404
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, face_image FROM faces WHERE vendor_id = ? AND id = ?",
+            (g.vendor_id, person_id),
+        )
+        person = _row_dict(cursor.fetchone(), ["id", "face_image"])
+        if not person or not person.get("face_image"):
+            return jsonify({"error": "A registered face image is required"}), 422
+        cursor.execute(
+            """UPDATE face_visualization_jobs
+                  SET status = 'queued', requested_by = ?, task_id = NULL,
+                      error_message = NULL, updated_at = ?, completed_at = NULL
+                WHERE vendor_id = ? AND person_id = ?""",
+            (g.username, now, g.vendor_id, person_id),
+        )
+        if cursor.rowcount == 0:
+            cursor.execute(
+                """INSERT INTO face_visualization_jobs
+                       (vendor_id, person_id, status, requested_by, created_at, updated_at)
+                     VALUES (?, ?, 'queued', ?, ?, ?)""",
+                (g.vendor_id, person_id, g.username, now, now),
+            )
+        cursor.execute(
+            "SELECT id FROM face_visualization_jobs WHERE vendor_id = ? AND person_id = ?",
+            (g.vendor_id, person_id),
+        )
+        job_row = _row_dict(cursor.fetchone(), ["id"])
+        job_id = int(job_row["id"])
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        logger.exception("Could not queue face visualization vendor=%s person=%s", g.vendor_id, person_id)
+        return jsonify({"error": "Could not queue face visual generation"}), 500
+    finally:
+        conn.close()
+
+    try:
+        task = celery.send_task(
+            "tasks.generate_face_visualizations", args=[job_id],
+            queue="face_visuals", routing_key="face_visuals",
+        )
+        conn = get_db_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE face_visualization_jobs SET task_id = ?, updated_at = ? WHERE id = ? AND vendor_id = ?",
+                (str(task.id), datetime.now(timezone.utc).isoformat(), job_id, g.vendor_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        logger.exception("Could not dispatch face visualization vendor=%s person=%s", g.vendor_id, person_id)
+        conn = get_db_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE face_visualization_jobs SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ? AND vendor_id = ?",
+                ("Background queue dispatch failed", datetime.now(timezone.utc).isoformat(), job_id, g.vendor_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return jsonify({"error": "Could not start background face visual generation"}), 503
+
+    log_audit(
+        "face_visualization_queued", {"person_id": int(person_id)},
+        target_vendor_id=g.vendor_id, module="face_training",
+    )
+    return jsonify({"status": "queued", "person_id": int(person_id)}), 202
+
+
+@face_training_bp.route("/face-visualizations/<int:person_id>/artifacts/<artifact>", methods=["GET"])
+@require_feature("bulk_image_attendance", "classes")
+@require_auth(roles=CORRECTION_ROLES)
+def face_visualization_artifact(person_id, artifact):
+    if artifact not in ARTIFACT_FILES:
+        return jsonify({"error": "Visualization was not found"}), 404
+    conn = get_db_connection()
+    set_row_factory(conn)
+    try:
+        if not _student_access(conn, person_id):
+            return jsonify({"error": "Visualization was not found"}), 404
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT status, artifact_manifest FROM face_visualization_jobs WHERE vendor_id = ? AND person_id = ?",
+            (g.vendor_id, person_id),
+        )
+        row = _row_dict(cursor.fetchone(), ["status", "artifact_manifest"])
+        if not row or row.get("status") != "completed":
+            return jsonify({"error": "Visualization is not ready"}), 404
+        try:
+            manifest = json.loads(row.get("artifact_manifest") or "{}")
+        except (TypeError, ValueError):
+            manifest = {}
+        if manifest.get(artifact) != ARTIFACT_FILES[artifact]:
+            return jsonify({"error": "Visualization was not found"}), 404
+    finally:
+        conn.close()
+    path = artifact_path(g.vendor_id, person_id, artifact)
+    if not path.is_file():
+        return jsonify({"error": "Visualization was not found"}), 404
+    mimetype = "image/jpeg" if artifact in IMAGE_ARTIFACTS else (
+        "text/plain" if artifact == "object" else "application/octet-stream"
+    )
+    response = send_file(path, mimetype=mimetype, conditional=True, max_age=3600)
+    response.headers["Cache-Control"] = "private, max-age=3600"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @face_training_bp.route("/face-training/samples/<int:embedding_id>/correct", methods=["POST"])

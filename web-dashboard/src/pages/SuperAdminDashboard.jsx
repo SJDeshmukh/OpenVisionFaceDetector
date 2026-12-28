@@ -4588,7 +4588,7 @@ const SuperAdminDashboard = () => {
                       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <p className="text-sm font-bold text-violet-800">XChat Token Credits</p>
-                          <p className="text-xs text-slate-500">Usage is metered from the model provider response, vendor-wise.</p>
+                          <p className="text-xs text-slate-500">Usage is metered from the service response, vendor-wise.</p>
                         </div>
                         <div className="text-right text-xs text-slate-600">
                           <span className="font-semibold">Used: {Number(newVendor.xchat_tokens_used || 0).toLocaleString()} tokens</span>

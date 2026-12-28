@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 
 QUEUE_NAMES = (
     "face_priority",
+    "face_visuals",
     "notifications",
     "reports",
     "bulk_jobs",

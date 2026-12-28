@@ -53,6 +53,8 @@ backend/metric_models/
 backend/faces.db*
 backend/logs/
 backend/uploads/
+backend/data/face_visualizations/
+backend/third_party/
 backend/.build/
 backend/.dist/
 backend/.package/

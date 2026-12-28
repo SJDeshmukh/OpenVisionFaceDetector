@@ -842,6 +842,17 @@ def process_class_batch_items(batch_id, vendor_id, params):
 if celery:
     process_class_batch_items = celery.task(name="tasks.process_class_batch_items")(process_class_batch_items)
 
+
+if celery:
+    @celery.task(bind=True, name="tasks.generate_face_visualizations")
+    def generate_face_visualizations(self, job_id):
+        from services.face_visualization_service import generate_visualizations
+        return generate_visualizations(int(job_id), delivery_id=self.request.id)
+else:
+    def generate_face_visualizations(job_id):
+        from services.face_visualization_service import generate_visualizations
+        return generate_visualizations(int(job_id))
+
 def process_registration_batch_items(batch_id, vendor_id, params):
     from services.face_service import _detect_faces_from_bytes
     from utils import get_db_connection

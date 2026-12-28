@@ -9,7 +9,7 @@ const cards = [
   ['assigned_subjects', 'Subjects', BookOpen, 'text-cyan-600 bg-cyan-50'],
   ['present_today', 'Present today', CheckCircle2, 'text-emerald-600 bg-emerald-50'],
   ['validated_records', 'Validated records', CheckCircle2, 'text-amber-600 bg-amber-50'],
-  ['model_corrections', 'Model corrections', ScanFace, 'text-fuchsia-600 bg-fuchsia-50'],
+  ['model_corrections', 'Face corrections', ScanFace, 'text-fuchsia-600 bg-fuchsia-50'],
 ];
 
 const cardNames = Object.fromEntries(cards.map(([key, label]) => [key, label]));

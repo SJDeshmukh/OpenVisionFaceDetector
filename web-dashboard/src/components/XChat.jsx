@@ -395,7 +395,7 @@ const XChat = () => {
                     ) : (
                       <>
                         <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-violet-400/15 text-violet-300"><Loader2 size={18} className="animate-spin" /></span>
-                        <div><p className="text-xs font-medium text-violet-100">Transcribing your question…</p><p className="mt-0.5 text-[10px] text-violet-300/70">Running Whisper locally on the server</p></div>
+                        <div><p className="text-xs font-medium text-violet-100">Transcribing your question…</p><p className="mt-0.5 text-[10px] text-violet-300/70">Processing securely on the server</p></div>
                       </>
                     )}
                   </div>

@@ -85,6 +85,11 @@ PGBOUNCER_PORT="${PGBOUNCER_PORT:-6432}"
 PGBOUNCER_MAX_CLIENT_CONN="${PGBOUNCER_MAX_CLIENT_CONN:-40}"
 PGBOUNCER_DEFAULT_POOL_SIZE="${PGBOUNCER_DEFAULT_POOL_SIZE:-8}"
 PGBOUNCER_RESERVE_POOL_SIZE="${PGBOUNCER_RESERVE_POOL_SIZE:-2}"
+FACE_WORKER_CONCURRENCY="${FACE_WORKER_CONCURRENCY:-2}"
+[[ "$FACE_WORKER_CONCURRENCY" =~ ^[1-9][0-9]*$ ]] || {
+    printf 'ERROR: FACE_WORKER_CONCURRENCY must be a positive integer.\n' >&2
+    exit 1
+}
 LIFECYCLE_ACTION="$ACTION"
 
 [[ "$WHATSAPP_SESSIONS_DIR" = /* && "$WHATSAPP_SESSIONS_DIR" != "/" ]] || {
@@ -133,9 +138,9 @@ recover_systemd_services() {
         sudo systemctl start postgresql pgbouncer 2>/dev/null || true
         # Restore the portal independently from optional outbound gateways. A
         # WhatsApp failure must never leave every API route returning 504.
-        sudo systemctl reset-failed openvision-backend openvision-celery openvision-celery-io openvision-celery-beat 2>/dev/null || true
+        sudo systemctl reset-failed openvision-backend openvision-celery openvision-celery-visuals openvision-celery-io openvision-celery-beat 2>/dev/null || true
         sudo systemctl start openvision-backend 2>/dev/null || true
-        sudo systemctl start openvision-celery openvision-celery-io openvision-celery-beat 2>/dev/null || true
+        sudo systemctl start openvision-celery openvision-celery-visuals openvision-celery-io openvision-celery-beat 2>/dev/null || true
         sudo systemctl reset-failed "$WHATSAPP_SERVICE" 2>/dev/null || true
         sudo systemctl start "$WHATSAPP_SERVICE" 2>/dev/null || true
     fi
@@ -243,7 +248,7 @@ on_error() {
     trap - ERR
     recover_systemd_services
     printf '\nDeployment failed at line %s (exit %s).\n' "${BASH_LINENO[0]}" "$exit_code" >&2
-    printf 'Inspect services with: sudo systemctl status %s openvision-backend openvision-celery openvision-celery-io openvision-celery-beat --no-pager\n' "$WHATSAPP_SERVICE" >&2
+    printf 'Inspect services with: sudo systemctl status %s openvision-backend openvision-celery openvision-celery-visuals openvision-celery-io openvision-celery-beat --no-pager\n' "$WHATSAPP_SERVICE" >&2
     exit "$exit_code"
 }
 trap on_error ERR
@@ -920,7 +925,7 @@ require_active_systemd_service() {
 }
 
 stop_application_services() {
-    sudo systemctl stop openvision-backend openvision-celery openvision-celery-io openvision-celery-beat "$WHATSAPP_SERVICE" face-backend 2>/dev/null || true
+    sudo systemctl stop openvision-backend openvision-celery openvision-celery-visuals openvision-celery-io openvision-celery-beat "$WHATSAPP_SERVICE" face-backend 2>/dev/null || true
 }
 
 disable_legacy_backend_service() {
@@ -1596,9 +1601,10 @@ if [ "$ACTION" = "boot-check" ]; then
             || die "WhatsApp service is not installed; rerun setup_aws.sh once"
         # Bring the API back before checking optional outbound integrations so
         # a broken WhatsApp session cannot take the whole portal offline.
-        run_root systemctl "$SERVICE_ACTION" openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+        run_root systemctl "$SERVICE_ACTION" openvision-backend openvision-celery openvision-celery-visuals openvision-celery-io openvision-celery-beat
         require_active_systemd_service openvision-backend
         require_active_systemd_service openvision-celery
+        require_active_systemd_service openvision-celery-visuals
         require_active_systemd_service openvision-celery-io
         require_active_systemd_service openvision-celery-beat
         run_root systemctl "$SERVICE_ACTION" "$WHATSAPP_SERVICE"
@@ -1628,7 +1634,7 @@ if [ "$ACTION" = "configure-mail" ]; then
         docker_compose up -d --no-deps --force-recreate api worker beat
         printf 'Gmail SMTP configured; Docker API, worker, and Beat services restarted.\n'
     elif command -v systemctl >/dev/null 2>&1 && systemctl cat openvision-backend.service >/dev/null 2>&1; then
-        sudo systemctl restart openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+        sudo systemctl restart openvision-backend openvision-celery openvision-celery-visuals openvision-celery-io openvision-celery-beat
         printf 'Gmail SMTP configured; OpenVision API, worker, and Beat services restarted.\n'
     else
         printf 'Gmail SMTP configured in backend/.env. Start or redeploy the OpenVision services to apply it.\n'
@@ -1987,6 +1993,25 @@ source "$SCRIPT_DIR/backend/.venv/bin/activate"
 python -m pip install --upgrade pip wheel setuptools
 python -m pip install -r "$SCRIPT_DIR/backend/requirements.txt"
 
+# Install the CPU face-visualization engine at a reviewed immutable revision.
+# It runs only in its own low-priority worker and is never imported by the API
+# or attendance worker processes.
+FACE_VISUALIZATION_ENGINE_DIR="$SCRIPT_DIR/backend/third_party/3DDFA_V2"
+FACE_VISUALIZATION_ENGINE_COMMIT="1b6c67601abffc1e9f248b291708aef0e43b55ae"
+if [ ! -d "$FACE_VISUALIZATION_ENGINE_DIR/.git" ]; then
+    mkdir -p "$(dirname "$FACE_VISUALIZATION_ENGINE_DIR")"
+    git clone https://github.com/cleardusk/3DDFA_V2.git "$FACE_VISUALIZATION_ENGINE_DIR"
+fi
+git -C "$FACE_VISUALIZATION_ENGINE_DIR" fetch --depth 1 origin "$FACE_VISUALIZATION_ENGINE_COMMIT"
+git -C "$FACE_VISUALIZATION_ENGINE_DIR" checkout --detach "$FACE_VISUALIZATION_ENGINE_COMMIT"
+(
+    cd "$FACE_VISUALIZATION_ENGINE_DIR"
+    # The profile input is already a trusted face crop, so the optional
+    # detector/NMS extension is not built. Only the mesh renderer is required.
+    (cd Sim3DR && sh ./build_sim3dr.sh)
+    (cd utils/asset && gcc -shared -Wall -O3 render.c -o render.so -fPIC)
+)
+
 install_whatsapp_systemd_service
 
 log "Downloading and validating AI model resources"
@@ -2078,13 +2103,51 @@ Environment="PREWARM_AI_MODELS=1"
 EnvironmentFile=${ENV_FILE}
 ExecStartPre=${SCRIPT_DIR}/backend/.venv/bin/python ${SCRIPT_DIR}/backend/scripts/schema_control.py verify
 ExecStartPre=${SCRIPT_DIR}/backend/.venv/bin/python ${SCRIPT_DIR}/backend/scripts/declare_celery_topology.py
-ExecStart=${SCRIPT_DIR}/backend/.venv/bin/celery -A celery_app worker --loglevel=info --concurrency=1 --pool=threads --max-tasks-per-child=500 --prefetch-multiplier=1 -Q face_priority -n face@%H
+Environment="BATCH_WORKERS=1"
+ExecStart=${SCRIPT_DIR}/backend/.venv/bin/celery -A celery_app worker --loglevel=info --concurrency=${FACE_WORKER_CONCURRENCY} --pool=threads --max-tasks-per-child=500 --prefetch-multiplier=1 -Q face_priority -n face@%H
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
 KillMode=mixed
 NoNewPrivileges=true
 PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+sudo tee /etc/systemd/system/openvision-celery-visuals.service >/dev/null <<UNIT
+[Unit]
+Description=OpenVision Face Visuals Worker
+After=network-online.target postgresql.service pgbouncer.service redis-server.service rabbitmq-server.service
+Requires=pgbouncer.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${RUN_USER}
+Group=${RUN_GROUP}
+WorkingDirectory=${SCRIPT_DIR}/backend
+Environment="PATH=${SCRIPT_DIR}/backend/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PYTHONPATH=${SCRIPT_DIR}/backend:${SCRIPT_DIR}"
+Environment="OMP_NUM_THREADS=1"
+Environment="MKL_NUM_THREADS=1"
+Environment="OPENBLAS_NUM_THREADS=1"
+Environment="PREWARM_AI_MODELS=0"
+Environment="FACE_VISUALIZATION_ENGINE_ROOT=${SCRIPT_DIR}/backend/third_party/3DDFA_V2"
+EnvironmentFile=${ENV_FILE}
+ExecStartPre=${SCRIPT_DIR}/backend/.venv/bin/python ${SCRIPT_DIR}/backend/scripts/schema_control.py verify
+ExecStartPre=${SCRIPT_DIR}/backend/.venv/bin/python ${SCRIPT_DIR}/backend/scripts/declare_celery_topology.py
+ExecStart=${SCRIPT_DIR}/backend/.venv/bin/celery -A celery_app worker --loglevel=info --concurrency=1 --pool=solo --max-tasks-per-child=25 --prefetch-multiplier=1 -Q face_visuals -n visuals@%H
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillMode=mixed
+NoNewPrivileges=true
+PrivateTmp=true
+Nice=10
+CPUWeight=20
+IOSchedulingClass=idle
 
 [Install]
 WantedBy=multi-user.target
@@ -2152,11 +2215,12 @@ WantedBy=multi-user.target
 UNIT
 
 sudo systemctl daemon-reload
-sudo systemctl enable pgbouncer "$WHATSAPP_SERVICE" openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+sudo systemctl enable pgbouncer "$WHATSAPP_SERVICE" openvision-backend openvision-celery openvision-celery-visuals openvision-celery-io openvision-celery-beat
 sudo systemctl is-active --quiet pgbouncer
-sudo systemctl restart openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+sudo systemctl restart openvision-backend openvision-celery openvision-celery-visuals openvision-celery-io openvision-celery-beat
 sudo systemctl is-active --quiet openvision-backend
 sudo systemctl is-active --quiet openvision-celery
+sudo systemctl is-active --quiet openvision-celery-visuals
 sudo systemctl is-active --quiet openvision-celery-io
 sudo systemctl is-active --quiet openvision-celery-beat
 sudo systemctl restart "$WHATSAPP_SERVICE"
@@ -2197,7 +2261,7 @@ if [ "$ENABLE_SSL" != "no" ]; then
         env_set BACKEND_URL "https://${DEPLOY_DOMAIN}"
         env_set FRONTEND_URL "https://${DEPLOY_DOMAIN}"
         env_set SOCKET_ALLOWED_ORIGINS "https://${DEPLOY_DOMAIN},https://${SOCKET_DOMAIN_ALIAS}"
-        sudo systemctl restart openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+        sudo systemctl restart openvision-backend openvision-celery openvision-celery-visuals openvision-celery-io openvision-celery-beat
     else
         printf 'SSL skipped: API origin %s resolves to %s, but this server public IP is %s.\n' \
             "$API_ORIGIN_DOMAIN" "${API_ORIGIN_IP:-nothing}" "$PUBLIC_IP"
