@@ -194,7 +194,8 @@ def correct_training_sample(embedding_id):
     try:
         cursor = conn.cursor()
         cursor.execute(
-            """SELECT pe.id, pe.person_id, COALESCE(pe.status, 'trusted'), pe.source,
+            """SELECT pe.id, pe.person_id,
+                      COALESCE(pe.status, 'trusted') AS status, pe.source,
                       fs.source_group_id
                  FROM person_embeddings pe
                  LEFT JOIN face_training_samples fs
@@ -205,6 +206,7 @@ def correct_training_sample(embedding_id):
         current = _row_dict(cursor.fetchone(), ["id", "person_id", "status", "source", "source_group_id"])
         if not current or not _student_access(conn, current["person_id"]):
             return jsonify({"error": "Training sample was not found"}), 404
+        original_status = str(current.get("status") or "trusted")
 
         target_person_id = current["person_id"]
         new_status = "trusted" if action in {"trust", "reassign"} else "revoked"
@@ -265,7 +267,7 @@ def correct_training_sample(embedding_id):
         },
         target_vendor_id=g.vendor_id,
         module="face_training",
-        before={"person_id": int(current["person_id"]), "status": current["status"]},
+        before={"person_id": int(current["person_id"]), "status": original_status},
         after={"person_id": int(target_person_id), "status": new_status},
     )
     try:
