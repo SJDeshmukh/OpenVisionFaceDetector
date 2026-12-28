@@ -3,11 +3,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
-import { Search, Filter, SlidersHorizontal, Loader2, Upload, X, Check, ArrowRight, Box } from 'lucide-react';
+import { Search, Filter, SlidersHorizontal, Loader2, Upload, X, Check, ArrowRight } from 'lucide-react';
 import { getBusinessTerminology, usesStudentRecords } from '../lib/businessTerminology';
 import FaceTrainingCorrections from '../components/FaceTrainingCorrections';
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
-import FaceVisualizationsModal from '../components/FaceVisualizationsModal';
 
 const Faces = () => {
   const { user } = useAuth();
@@ -33,7 +32,6 @@ const Faces = () => {
   const [showMeshFaces, setShowMeshFaces] = useState({});
   const [uploading, setUploading] = useState(false);
   const [activeTab, setActiveTab] = useState('gallery');
-  const [visualPerson, setVisualPerson] = useState(null);
 
   const batchStorageKey = user?.vendor_id ? `registration_batch_id_${user.vendor_id}` : null;
 
@@ -711,16 +709,12 @@ const Faces = () => {
                       </span>
                     ))}
                   </div>
-                  <button type="button" onClick={() => setVisualPerson(p)} className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-700 hover:bg-violet-100">
-                    <Box size={15} /> Face visuals
-                  </button>
                 </div>
               </div>
             ))
           )}
         </div>
       )}
-      {visualPerson && <FaceVisualizationsModal person={visualPerson} token={user?.token} onClose={() => setVisualPerson(null)} />}
     </div>
   );
 };

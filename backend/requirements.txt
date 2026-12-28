@@ -19,9 +19,6 @@ numpy>=1.26,<2.0.0
 opencv-python-headless>=4.8,<4.12
 pandas
 openpyxl
-matplotlib
-PyYAML
-Cython
 
 # Task queue & caching
 celery

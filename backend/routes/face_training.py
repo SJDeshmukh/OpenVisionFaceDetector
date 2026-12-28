@@ -221,6 +221,10 @@ def _visualization_payload(row, person_id):
 @require_feature("bulk_image_attendance", "classes")
 @require_auth(roles=CORRECTION_ROLES)
 def face_visualization_status(person_id):
+    # This experimental feature is intentionally dormant. Keep historical
+    # artifacts intact, but do not expose or restart it until it is reviewed.
+    return jsonify({"error": "Visualization is not available"}), 404
+
     conn = get_db_connection()
     set_row_factory(conn)
     try:
@@ -246,6 +250,10 @@ def face_visualization_status(person_id):
 @require_feature("bulk_image_attendance", "classes")
 @require_auth(roles=CORRECTION_ROLES)
 def queue_face_visualization(person_id):
+    # Do not allow direct API callers to enqueue work while the UI and worker
+    # are disabled. Returning 404 also avoids advertising a dormant feature.
+    return jsonify({"error": "Visualization is not available"}), 404
+
     from celery_app import celery
     if celery is None:
         return jsonify({"error": "Background processing is unavailable"}), 503
@@ -332,6 +340,8 @@ def queue_face_visualization(person_id):
 @require_feature("bulk_image_attendance", "classes")
 @require_auth(roles=CORRECTION_ROLES)
 def face_visualization_artifact(person_id, artifact):
+    return jsonify({"error": "Visualization was not found"}), 404
+
     if artifact not in ARTIFACT_FILES:
         return jsonify({"error": "Visualization was not found"}), 404
     conn = get_db_connection()
