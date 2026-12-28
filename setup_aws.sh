@@ -90,6 +90,35 @@ FACE_WORKER_CONCURRENCY="${FACE_WORKER_CONCURRENCY:-2}"
     printf 'ERROR: FACE_WORKER_CONCURRENCY must be a positive integer.\n' >&2
     exit 1
 }
+FACE_WORKER_MODE="${FACE_WORKER_MODE:-$(sed -n 's/^FACE_WORKER_MODE=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)}"
+FACE_WORKER_MODE="${FACE_WORKER_MODE:-always_on}"
+FACE_WORKER_IDLE_SECONDS="${FACE_WORKER_IDLE_SECONDS:-$(sed -n 's/^FACE_WORKER_IDLE_SECONDS=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)}"
+FACE_WORKER_IDLE_SECONDS="${FACE_WORKER_IDLE_SECONDS:-300}"
+FACE_WORKER_POLL_SECONDS="${FACE_WORKER_POLL_SECONDS:-$(sed -n 's/^FACE_WORKER_POLL_SECONDS=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)}"
+FACE_WORKER_POLL_SECONDS="${FACE_WORKER_POLL_SECONDS:-2}"
+FACE_WORKER_MIN_UPTIME_SECONDS="${FACE_WORKER_MIN_UPTIME_SECONDS:-$(sed -n 's/^FACE_WORKER_MIN_UPTIME_SECONDS=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)}"
+FACE_WORKER_MIN_UPTIME_SECONDS="${FACE_WORKER_MIN_UPTIME_SECONDS:-60}"
+[[ "$FACE_WORKER_MODE" =~ ^(always_on|on_demand)$ ]] || {
+    printf 'ERROR: FACE_WORKER_MODE must be always_on or on_demand.\n' >&2
+    exit 1
+}
+[[ "$FACE_WORKER_IDLE_SECONDS" =~ ^[0-9]+$ ]] \
+    && [ "$FACE_WORKER_IDLE_SECONDS" -ge 30 ] \
+    && [ "$FACE_WORKER_IDLE_SECONDS" -le 86400 ] || {
+    printf 'ERROR: FACE_WORKER_IDLE_SECONDS must be between 30 and 86400.\n' >&2
+    exit 1
+}
+[[ "$FACE_WORKER_POLL_SECONDS" =~ ^[0-9]+$ ]] \
+    && [ "$FACE_WORKER_POLL_SECONDS" -ge 1 ] \
+    && [ "$FACE_WORKER_POLL_SECONDS" -le 300 ] || {
+    printf 'ERROR: FACE_WORKER_POLL_SECONDS must be between 1 and 300.\n' >&2
+    exit 1
+}
+[[ "$FACE_WORKER_MIN_UPTIME_SECONDS" =~ ^[0-9]+$ ]] \
+    && [ "$FACE_WORKER_MIN_UPTIME_SECONDS" -le 3600 ] || {
+    printf 'ERROR: FACE_WORKER_MIN_UPTIME_SECONDS must be between 0 and 3600.\n' >&2
+    exit 1
+}
 LIFECYCLE_ACTION="$ACTION"
 
 [[ "$WHATSAPP_SESSIONS_DIR" = /* && "$WHATSAPP_SESSIONS_DIR" != "/" ]] || {
@@ -138,9 +167,12 @@ recover_systemd_services() {
         sudo systemctl start postgresql pgbouncer 2>/dev/null || true
         # Restore the portal independently from optional outbound gateways. A
         # WhatsApp failure must never leave every API route returning 504.
-        sudo systemctl reset-failed openvision-backend openvision-celery openvision-celery-io openvision-celery-beat 2>/dev/null || true
+        sudo systemctl reset-failed openvision-backend openvision-face-worker-supervisor openvision-celery openvision-celery-io openvision-celery-beat 2>/dev/null || true
         sudo systemctl start openvision-backend 2>/dev/null || true
-        sudo systemctl start openvision-celery openvision-celery-io openvision-celery-beat 2>/dev/null || true
+        sudo systemctl start openvision-face-worker-supervisor openvision-celery-io openvision-celery-beat 2>/dev/null || true
+        if [ "${FACE_WORKER_MODE:-always_on}" = "always_on" ]; then
+            sudo systemctl start openvision-celery 2>/dev/null || true
+        fi
         sudo systemctl reset-failed "$WHATSAPP_SERVICE" 2>/dev/null || true
         sudo systemctl start "$WHATSAPP_SERVICE" 2>/dev/null || true
     fi
@@ -248,7 +280,7 @@ on_error() {
     trap - ERR
     recover_systemd_services
     printf '\nDeployment failed at line %s (exit %s).\n' "${BASH_LINENO[0]}" "$exit_code" >&2
-    printf 'Inspect services with: sudo systemctl status %s openvision-backend openvision-celery openvision-celery-io openvision-celery-beat --no-pager\n' "$WHATSAPP_SERVICE" >&2
+    printf 'Inspect services with: sudo systemctl status %s openvision-backend openvision-face-worker-supervisor openvision-celery openvision-celery-io openvision-celery-beat --no-pager\n' "$WHATSAPP_SERVICE" >&2
     exit "$exit_code"
 }
 trap on_error ERR
@@ -258,6 +290,7 @@ require_source_tree() {
         "backend/app.py"
         "backend/requirements.txt"
         "backend/celery_app.py"
+        "backend/scripts/face_worker_supervisor.py"
         "docker-compose.yml"
         "docker-compose.hybrid.yml"
         "whatsapp-service/server.js"
@@ -925,7 +958,7 @@ require_active_systemd_service() {
 }
 
 stop_application_services() {
-    sudo systemctl stop openvision-backend openvision-celery openvision-celery-visuals openvision-celery-io openvision-celery-beat "$WHATSAPP_SERVICE" face-backend 2>/dev/null || true
+    sudo systemctl stop openvision-backend openvision-face-worker-supervisor openvision-celery openvision-celery-visuals openvision-celery-io openvision-celery-beat "$WHATSAPP_SERVICE" face-backend 2>/dev/null || true
     # Face visuals are dormant. Disable the old unit on existing servers so it
     # cannot restart after deployment or at the next boot.
     sudo systemctl disable openvision-celery-visuals.service >/dev/null 2>&1 || true
@@ -1606,9 +1639,15 @@ if [ "$ACTION" = "boot-check" ]; then
         # Bring the API back before checking optional outbound integrations so
         # a broken WhatsApp session cannot take the whole portal offline.
         run_root systemctl disable --now openvision-celery-visuals.service >/dev/null 2>&1 || true
-        run_root systemctl "$SERVICE_ACTION" openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+        run_root systemctl "$SERVICE_ACTION" openvision-backend openvision-face-worker-supervisor openvision-celery-io openvision-celery-beat
+        if [ "$FACE_WORKER_MODE" = "always_on" ]; then
+            run_root systemctl "$SERVICE_ACTION" openvision-celery
+        fi
         require_active_systemd_service openvision-backend
-        require_active_systemd_service openvision-celery
+        require_active_systemd_service openvision-face-worker-supervisor
+        if [ "$FACE_WORKER_MODE" = "always_on" ]; then
+            require_active_systemd_service openvision-celery
+        fi
         require_active_systemd_service openvision-celery-io
         require_active_systemd_service openvision-celery-beat
         run_root systemctl "$SERVICE_ACTION" "$WHATSAPP_SERVICE"
@@ -1638,7 +1677,10 @@ if [ "$ACTION" = "configure-mail" ]; then
         docker_compose up -d --no-deps --force-recreate api worker beat
         printf 'Gmail SMTP configured; Docker API, worker, and Beat services restarted.\n'
     elif command -v systemctl >/dev/null 2>&1 && systemctl cat openvision-backend.service >/dev/null 2>&1; then
-        sudo systemctl restart openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+        sudo systemctl restart openvision-backend openvision-face-worker-supervisor openvision-celery-io openvision-celery-beat
+        if [ "$FACE_WORKER_MODE" = "always_on" ]; then
+            sudo systemctl restart openvision-celery
+        fi
         printf 'Gmail SMTP configured; OpenVision API, worker, and Beat services restarted.\n'
     else
         printf 'Gmail SMTP configured in backend/.env. Start or redeploy the OpenVision services to apply it.\n'
@@ -1963,6 +2005,10 @@ else
 fi
 env_set SOCKET_ALLOWED_ORIGINS "http://${DEPLOY_DOMAIN},http://${SOCKET_DOMAIN_ALIAS}"
 env_set LOW_RAM_MODE "$LOW_RAM_MODE"
+env_set FACE_WORKER_MODE "$FACE_WORKER_MODE"
+env_set FACE_WORKER_IDLE_SECONDS "$FACE_WORKER_IDLE_SECONDS"
+env_set FACE_WORKER_POLL_SECONDS "$FACE_WORKER_POLL_SECONDS"
+env_set FACE_WORKER_MIN_UPTIME_SECONDS "$FACE_WORKER_MIN_UPTIME_SECONDS"
 STT_ENABLED_VALUE="$(prompt_stt_enabled "$(env_get STT_ENABLED)")"
 configure_stt_file "$ENV_FILE" "$STT_ENABLED_VALUE"
 env_set MAIL_SMTP_HOST "smtp.gmail.com"
@@ -2101,10 +2147,57 @@ Environment="BATCH_WORKERS=1"
 ExecStart=${SCRIPT_DIR}/backend/.venv/bin/celery -A celery_app worker --loglevel=info --concurrency=${FACE_WORKER_CONCURRENCY} --pool=threads --max-tasks-per-child=500 --prefetch-multiplier=1 -Q face_priority -n face@%H
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=30
+TimeoutStopSec=600
 KillMode=mixed
 NoNewPrivileges=true
 PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+# The supervisor runs as the deployment user. Grant only the two fixed service
+# transitions it needs; neither Gunicorn nor arbitrary application commands
+# receive general sudo access.
+SYSTEMCTL_BIN="$(command -v systemctl)"
+SUDOERS_CANDIDATE="$(mktemp)"
+chmod 600 "$SUDOERS_CANDIDATE"
+printf '%s ALL=(root) NOPASSWD: %s start openvision-celery.service, %s stop openvision-celery.service\n' \
+    "$RUN_USER" "$SYSTEMCTL_BIN" "$SYSTEMCTL_BIN" > "$SUDOERS_CANDIDATE"
+sudo visudo -cf "$SUDOERS_CANDIDATE" >/dev/null || {
+    rm -f "$SUDOERS_CANDIDATE"
+    die "Unable to install the restricted face-worker supervisor sudo policy"
+}
+sudo install -o root -g root -m 0440 "$SUDOERS_CANDIDATE" \
+    /etc/sudoers.d/openvision-face-worker-supervisor
+rm -f "$SUDOERS_CANDIDATE"
+
+sudo tee /etc/systemd/system/openvision-face-worker-supervisor.service >/dev/null <<UNIT
+[Unit]
+Description=OpenVision on-demand face worker supervisor
+After=network-online.target redis-server.service rabbitmq-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${RUN_USER}
+Group=${RUN_GROUP}
+WorkingDirectory=${SCRIPT_DIR}/backend
+Environment="PATH=${SCRIPT_DIR}/backend/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PYTHONPATH=${SCRIPT_DIR}/backend:${SCRIPT_DIR}"
+Environment="PYTHONDONTWRITEBYTECODE=1"
+EnvironmentFile=${ENV_FILE}
+ExecStart=${SCRIPT_DIR}/backend/.venv/bin/python ${SCRIPT_DIR}/backend/scripts/face_worker_supervisor.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target
@@ -2173,11 +2266,23 @@ UNIT
 
 sudo systemctl daemon-reload
 sudo systemctl disable --now openvision-celery-visuals.service >/dev/null 2>&1 || true
-sudo systemctl enable pgbouncer "$WHATSAPP_SERVICE" openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+sudo systemctl enable pgbouncer "$WHATSAPP_SERVICE" openvision-backend openvision-face-worker-supervisor openvision-celery-io openvision-celery-beat
+if [ "$FACE_WORKER_MODE" = "always_on" ]; then
+    sudo systemctl enable openvision-celery
+else
+    # The supervisor starts the worker when durable work reaches the queue.
+    sudo systemctl disable openvision-celery
+fi
 sudo systemctl is-active --quiet pgbouncer
-sudo systemctl restart openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+sudo systemctl restart openvision-backend openvision-celery-io openvision-celery-beat openvision-face-worker-supervisor
+if [ "$FACE_WORKER_MODE" = "always_on" ]; then
+    sudo systemctl restart openvision-celery
+fi
 sudo systemctl is-active --quiet openvision-backend
-sudo systemctl is-active --quiet openvision-celery
+sudo systemctl is-active --quiet openvision-face-worker-supervisor
+if [ "$FACE_WORKER_MODE" = "always_on" ]; then
+    sudo systemctl is-active --quiet openvision-celery
+fi
 sudo systemctl is-active --quiet openvision-celery-io
 sudo systemctl is-active --quiet openvision-celery-beat
 sudo systemctl restart "$WHATSAPP_SERVICE"
@@ -2218,7 +2323,10 @@ if [ "$ENABLE_SSL" != "no" ]; then
         env_set BACKEND_URL "https://${DEPLOY_DOMAIN}"
         env_set FRONTEND_URL "https://${DEPLOY_DOMAIN}"
         env_set SOCKET_ALLOWED_ORIGINS "https://${DEPLOY_DOMAIN},https://${SOCKET_DOMAIN_ALIAS}"
-        sudo systemctl restart openvision-backend openvision-celery openvision-celery-io openvision-celery-beat
+        sudo systemctl restart openvision-backend openvision-face-worker-supervisor openvision-celery-io openvision-celery-beat
+        if [ "$FACE_WORKER_MODE" = "always_on" ]; then
+            sudo systemctl restart openvision-celery
+        fi
     else
         printf 'SSL skipped: API origin %s resolves to %s, but this server public IP is %s.\n' \
             "$API_ORIGIN_DOMAIN" "${API_ORIGIN_IP:-nothing}" "$PUBLIC_IP"
@@ -2238,6 +2346,6 @@ else
 fi
 printf 'Frontend:  deployed independently by GitHub Actions to S3/CloudFront\n'
 printf 'Local health: http://127.0.0.1:5001/api/health\n'
-printf 'Services:     sudo systemctl status postgresql pgbouncer %s openvision-backend openvision-celery openvision-celery-io openvision-celery-beat nginx\n' "$WHATSAPP_SERVICE"
+printf 'Services:     sudo systemctl status postgresql pgbouncer %s openvision-backend openvision-face-worker-supervisor openvision-celery openvision-celery-io openvision-celery-beat nginx\n' "$WHATSAPP_SERVICE"
 printf 'Application logs: sudo journalctl -u openvision-backend -f\n'
 printf 'WhatsApp logs:    sudo journalctl -u %s -f\n' "$WHATSAPP_SERVICE"

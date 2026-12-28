@@ -39,6 +39,21 @@ def test_backend_startup_is_not_coupled_to_whatsapp_gateway():
     assert "scripts/schema_control.py verify" in backend_unit
 
 
+def test_face_worker_supervisor_is_installed_with_narrow_service_permissions():
+    source = SETUP.read_text(encoding="utf-8")
+
+    assert "openvision-face-worker-supervisor.service" in source
+    assert "backend/scripts/face_worker_supervisor.py" in source
+    assert "FACE_WORKER_MODE" in source
+    assert "FACE_WORKER_IDLE_SECONDS" in source
+    assert (
+        "NOPASSWD: %s start openvision-celery.service, "
+        "%s stop openvision-celery.service"
+    ) in source
+    assert "sudo systemctl disable openvision-celery" in source
+    assert "TimeoutStopSec=600" in source
+
+
 def test_deployment_adopts_upgrades_and_verifies_database_before_restart():
     source = SETUP.read_text(encoding="utf-8")
 

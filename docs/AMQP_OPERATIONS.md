@@ -77,6 +77,34 @@ Prometheus exposes:
 
 Alert when the broker is down, `dead_letter` is non-zero, a live queue has no consumer, or queue depth remains above the deployment's operating threshold.
 
+## On-demand face worker
+
+Small bare-metal instances can release the resident face-model memory while no
+face work is pending. Configure `backend/.env` and rerun `bash setup_aws.sh`:
+
+```dotenv
+FACE_WORKER_MODE=on_demand
+FACE_WORKER_IDLE_SECONDS=300
+FACE_WORKER_POLL_SECONDS=2
+FACE_WORKER_MIN_UPTIME_SECONDS=60
+```
+
+`openvision-face-worker-supervisor` remains lightweight and watches the durable
+`face_priority` queue. It starts `openvision-celery` when a message arrives and
+requests a warm stop only after the queue is empty, the worker reports no active
+task, the minimum uptime has elapsed, and the idle window has expired. If worker
+activity cannot be inspected, shutdown fails closed and is retried later.
+
+The supervisor runs as the deployment user. Its sudoers entry permits only
+`start` and `stop` for `openvision-celery.service`; the API receives no service
+management permission. Use `FACE_WORKER_MODE=always_on` for minimum first-request
+latency.
+
+```bash
+sudo systemctl status openvision-face-worker-supervisor openvision-celery
+sudo journalctl -u openvision-face-worker-supervisor -n 100 --no-pager
+```
+
 ## Failure and recovery
 
 Inspect a failure before retrying it. Tasks can perform database writes and are designed to use stable IDs rather than treating delivery as exactly-once.
