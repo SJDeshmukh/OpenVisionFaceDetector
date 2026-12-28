@@ -91,6 +91,8 @@ def lecture_parent_notification_settings():
         return err
     if role not in ("super_admin", "vendor_admin", "admin", "owner"):
         return jsonify({"error": "College Administrator access required"}), 403
+    if not vendor_has_feature(vendor_id, "parent_alerts"):
+        return jsonify({"error": "Parent Alerts is not enabled"}), 403
     if not vendor_has_feature(vendor_id, "bulk_image_attendance"):
         return jsonify({"error": "Bulk Image Attendance is not enabled"}), 403
 

@@ -343,9 +343,14 @@ export const Sidebar = ({ isOpen, onClose }) => {
   }
 
   const parentNotificationsSupported = ['vendor_admin', 'admin', 'owner'].includes(user?.role) &&
-    user?.features?.includes('parent_alerts');
+    user?.features?.includes('parent_alerts') &&
+    user?.features?.includes('bulk_image_attendance');
   if (parentNotificationsSupported && !navItems.some(item => item.path === '/parent-whatsapp-notifications')) {
     navItems = [...navItems, { name: 'Parent Notifications', path: '/parent-whatsapp-notifications', icon: MessageCircle }];
+  } else if (!parentNotificationsSupported) {
+    // Some role/vertical bundles include this entry before capability filtering.
+    // Remove it unless both required features are enabled for this vendor.
+    navItems = navItems.filter(item => item.path !== '/parent-whatsapp-notifications');
   }
 
   const navLabel = (item) => {

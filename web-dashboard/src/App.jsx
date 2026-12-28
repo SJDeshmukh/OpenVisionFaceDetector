@@ -97,11 +97,13 @@ const ProtectedRoute = ({ allowedRoles }) => {
   return <Outlet />;
 };
 
-const FeatureRoute = ({ anyOf, children }) => {
+const FeatureRoute = ({ anyOf = [], allOf = [], children }) => {
   const { user } = useAuth();
   if (user?.role === 'super_admin') return children;
   const enabled = Array.isArray(user?.features) ? user.features : [];
-  return anyOf.some(feature => enabled.includes(feature))
+  const hasAny = !anyOf.length || anyOf.some(feature => enabled.includes(feature));
+  const hasAll = allOf.every(feature => enabled.includes(feature));
+  return hasAny && hasAll
     ? children
     : <Navigate to={roleHomePath(user)} replace />;
 };
@@ -224,7 +226,7 @@ function App() {
                 <Route path="/institution-structure" element={<InstitutionManagementRoute><FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="structure" /></FeatureRoute></InstitutionManagementRoute>} />
                 <Route path="/institution-admins" element={<InstitutionManagementRoute><FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="admins" /></FeatureRoute></InstitutionManagementRoute>} />
                 <Route path="/institution-holidays" element={<InstitutionManagementRoute><FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><InstitutionAccess section="holidays" /></FeatureRoute></InstitutionManagementRoute>} />
-                <Route path="/parent-whatsapp-notifications" element={<FeatureRoute anyOf={['parent_alerts']}><LectureParentNotifications /></FeatureRoute>} />
+                <Route path="/parent-whatsapp-notifications" element={<FeatureRoute allOf={['parent_alerts', 'bulk_image_attendance']}><LectureParentNotifications /></FeatureRoute>} />
                 <Route path="/audit-logs" element={<AuditLogs />} />
                 <Route path="/students" element={<InstitutionManagementRoute><FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><BranchStudents /></FeatureRoute></InstitutionManagementRoute>} />
               </Route>

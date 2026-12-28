@@ -108,7 +108,9 @@ def training_students():
             item["student_number"] = custom.get("student_number") or custom.get("student_id") or ""
             item["image_url"] = f"/api/persons/{item['id']}/image"
             students.append(item)
-        return jsonify({"students": students})
+        response = jsonify({"students": students})
+        response.headers["Cache-Control"] = "private, no-store, max-age=0"
+        return response
     finally:
         conn.close()
 
@@ -168,7 +170,9 @@ def training_samples(person_id):
             item["image_url"] = _sample_image(item.pop("image_reference"), person_id)
             item["augmentation_manifest"] = manifest
             samples.append(item)
-        return jsonify({"student": student, "samples": samples})
+        response = jsonify({"student": student, "samples": samples})
+        response.headers["Cache-Control"] = "private, no-store, max-age=0"
+        return response
     finally:
         conn.close()
 

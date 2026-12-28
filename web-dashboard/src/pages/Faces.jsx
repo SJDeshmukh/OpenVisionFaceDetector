@@ -292,7 +292,7 @@ const Faces = () => {
     return <div className="space-y-6">
       <div><h1 className="text-2xl font-bold text-slate-800">Face Training & Corrections</h1><p className="mt-1 text-sm text-slate-500">Inspect trusted samples, augmentation lineage and remove incorrect labels safely.</p></div>
       <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm"><button type="button" onClick={() => setActiveTab('gallery')} className="rounded-lg px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50">Face gallery</button><button type="button" className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white">Training corrections</button></div>
-      <FaceTrainingCorrections />
+      <FaceTrainingCorrections galleryStudents={persons} />
     </div>;
   }
 

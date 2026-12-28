@@ -24,7 +24,7 @@ const statusStyle = status => ({
   revoked: 'bg-slate-200 text-slate-700',
 }[status] || 'bg-slate-100 text-slate-600');
 
-const FaceTrainingCorrections = () => {
+const FaceTrainingCorrections = ({ galleryStudents = [] }) => {
   const { on, off } = useSocket() || {};
   const [students, setStudents] = useState([]);
   const [selectedId, setSelectedId] = useState('');
@@ -40,8 +40,28 @@ const FaceTrainingCorrections = () => {
   const loadStudents = useCallback(async ({ quiet = false } = {}) => {
     if (!quiet) setLoading(true);
     try {
-      const response = await axios.get(`${API_URL}/face-training/students`, { params: { query, status } });
-      const rows = response.data?.students || [];
+      const response = await axios.get(`${API_URL}/face-training/students`, {
+        params: { query, status, nocache: Date.now() },
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      const apiRows = response.data?.students || [];
+      const apiById = new Map(apiRows.map(item => [String(item.id), item]));
+      const normalizedQuery = query.trim().toLowerCase();
+      const fallbackRows = status === 'all' ? galleryStudents.map(item => ({
+        id: item.id,
+        name: item.name || '',
+        display_id: item.display_id,
+        student_number: item.custom?.student_number || item.custom?.student_id || '',
+        image_url: item.image || item.image_url || '',
+        sample_count: 0,
+        trusted_count: 0,
+        pending_count: 0,
+        correction_count: 0,
+      })).filter(item => !normalizedQuery || `${item.name} ${item.student_number} ${item.display_id || ''}`.toLowerCase().includes(normalizedQuery)) : [];
+      const rows = [
+        ...fallbackRows.map(item => ({ ...item, ...(apiById.get(String(item.id)) || {}) })),
+        ...apiRows.filter(item => !fallbackRows.some(fallback => String(fallback.id) === String(item.id))),
+      ];
       setStudents(rows);
       setSelectedId(current => rows.some(item => String(item.id) === String(current))
         ? current
@@ -52,15 +72,26 @@ const FaceTrainingCorrections = () => {
     } finally {
       if (!quiet) setLoading(false);
     }
-  }, [query, status]);
+  }, [galleryStudents, query, status]);
 
   const loadSamples = useCallback(async (personId, { quiet = false } = {}) => {
     if (!personId) { setStudent(null); setSamples([]); return; }
     if (!quiet) setSampleLoading(true);
     try {
-      const response = await axios.get(`${API_URL}/face-training/students/${personId}/samples`);
+      const response = await axios.get(`${API_URL}/face-training/students/${personId}/samples`, {
+        params: { nocache: Date.now() },
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      const nextSamples = response.data?.samples || [];
       setStudent(response.data?.student || null);
-      setSamples(response.data?.samples || []);
+      setSamples(nextSamples);
+      setStudents(current => current.map(item => String(item.id) === String(personId) ? {
+        ...item,
+        sample_count: nextSamples.length,
+        trusted_count: nextSamples.filter(sample => sample.status === 'trusted').length,
+        pending_count: nextSamples.filter(sample => sample.status === 'pending').length,
+        correction_count: nextSamples.filter(sample => ['flagged', 'quarantined', 'revoked'].includes(sample.status)).length,
+      } : item));
       setError('');
     } catch (requestError) {
       setError(requestError.response?.data?.error || 'Could not load this student’s training samples.');
