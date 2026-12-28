@@ -36,6 +36,8 @@ import {
 import { API_URL } from '../config';
 import { getBusinessTerminology, usesStudentRecords } from '../lib/businessTerminology';
 import PageLoader from '../components/PageLoader';
+import { reportDownloadError, saveReportResponse } from '../lib/reportDownload';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 
 const COLORS = ['#22c55e', '#f59e0b', '#ef4444'];
 
@@ -87,6 +89,7 @@ const Reports = () => {
   const [personType, setPersonType] = useState('student');
   const personLabelPlural = personType === 'faculty' && schoolFlow ? terminology.staffPlural : terminology.people;
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState('');
   const [error, setError] = useState(null);
   const [emailSending, setEmailSending] = useState(false);
   const [emailNotice, setEmailNotice] = useState(null);
@@ -220,19 +223,36 @@ const Reports = () => {
     }
   };
 
-  const handleDownload = (days = 30) => {
-    const endDate = new Date().toISOString().split('T')[0];
-    const startDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  useRealtimeRefresh(() => {
+    fetchAnalytics();
+    fetchFilters(filtersRef.current);
+  }, ['attendance', 'manual-attendance', 'bulk-attendance', 'persons', 'students']);
 
-    let url = `${API_URL}/reports/export?start_date=${startDate}&end_date=${endDate}`;
-    if (schoolFlow) url += `&person_type=${personType}`;
-    if (user?.token) {
-      url += `&token=${user.token}`;
+  const downloadReport = async (endpoint, params, filename, exportKey) => {
+    setExporting(exportKey);
+    setError(null);
+    try {
+      const response = await axios.get(endpoint, { params, responseType: 'blob' });
+      saveReportResponse(response, filename);
+    } catch (requestError) {
+      setError(await reportDownloadError(requestError, 'Could not generate the report. Please try again.'));
+    } finally {
+      setExporting('');
     }
-    window.location.href = url;
   };
 
-  const handleCustomExport = () => {
+  const handleDownload = async (days = 30) => {
+    const endDate = new Date().toISOString().split('T')[0];
+    const startDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    await downloadReport(
+      `${API_URL}/reports/export`,
+      { start_date: startDate, end_date: endDate, ...(schoolFlow ? { person_type: personType } : {}) },
+      `attendance_detail_${startDate}_${endDate}.csv`,
+      `quick-${days}`,
+    );
+  };
+
+  const reportParams = () => {
     const params = new URLSearchParams();
     params.append('start_date', filters.startDate);
     params.append('end_date', filters.endDate);
@@ -249,35 +269,36 @@ const Reports = () => {
       }
     });
 
-    if (user?.token) {
-      params.append('token', user.token);
-    }
+    return params;
+  };
+
+  const handleCustomExport = async () => {
+    const params = reportParams();
 
     const endpoint = filters.type === 'summary'
       ? `${API_URL}/reports/payroll/export`
       : `${API_URL}/reports/export`;
-
-    window.location.href = `${endpoint}?${params.toString()}`;
+    const prefix = filters.type === 'summary' ? 'payroll_summary' : 'attendance_detail';
+    await downloadReport(
+      endpoint,
+      params,
+      `${prefix}_${filters.startDate}_${filters.endDate}.csv`,
+      'csv',
+    );
   };
 
-  const handleExcelExport = () => {
-    const params = new URLSearchParams();
-    params.append('start_date', filters.startDate);
-    params.append('end_date', filters.endDate);
-    if (schoolFlow) params.append('person_type', personType);
-    if (filters.person_id) params.append('person_id', filters.person_id);
-    if (filters.department) params.append('department', filters.department);
-    if (filters.designation) params.append('designation', filters.designation);
-    if (filters.shift) params.append('shift', filters.shift);
-    if (filters.phone) params.append('phone', filters.phone);
-    Object.entries(filters.dynamic || {}).forEach(([key, value]) => {
-      if (value) params.append(`dynamic_${key}`, value);
-    });
-    if (user?.token) params.append('token', user.token);
+  const handleExcelExport = async () => {
+    const params = reportParams();
     const endpoint = filters.type === 'summary'
       ? `${API_URL}/reports/payroll/export-excel`
       : `${API_URL}/reports/export-excel`;
-    window.location.href = `${endpoint}?${params.toString()}`;
+    const prefix = filters.type === 'summary' ? 'payroll_summary' : 'attendance_detail';
+    await downloadReport(
+      endpoint,
+      params,
+      `${prefix}_${filters.startDate}_${filters.endDate}.xlsx`,
+      'excel',
+    );
   };
 
   const selectedReportMonth = (filters.endDate || new Date().toISOString().split('T')[0]).slice(0, 7);
@@ -801,18 +822,20 @@ const Reports = () => {
           </button>
           <button
             onClick={handleCustomExport}
-            className="flex items-center space-x-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium transition-colors shadow-sm"
+            disabled={Boolean(exporting)}
+            className="flex items-center space-x-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium transition-colors shadow-sm disabled:opacity-60 disabled:cursor-wait"
           >
-            <Download size={18} />
-            <span>Export Report</span>
+            {exporting === 'csv' ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />}
+            <span>{exporting === 'csv' ? 'Generating…' : 'Export Report'}</span>
           </button>
           <button
             onClick={handleExcelExport}
-            className="flex items-center space-x-2 px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-medium transition-colors shadow-sm"
+            disabled={Boolean(exporting)}
+            className="flex items-center space-x-2 px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-medium transition-colors shadow-sm disabled:opacity-60 disabled:cursor-wait"
             title={`Download the selected ${filters.type === 'summary' ? 'payroll summary' : 'attendance detail'} as Excel`}
           >
-            <FileSpreadsheet size={18} />
-            <span>Excel Report</span>
+            {exporting === 'excel' ? <Loader2 size={18} className="animate-spin" /> : <FileSpreadsheet size={18} />}
+            <span>{exporting === 'excel' ? 'Generating…' : 'Excel Report'}</span>
           </button>
         </div>
       </div>
@@ -1066,10 +1089,11 @@ const Reports = () => {
 
               <button
                 onClick={handleCustomExport}
-                className="w-full flex items-center justify-center space-x-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium transition-colors shadow-sm h-[38px]"
+                disabled={Boolean(exporting)}
+                className="w-full flex items-center justify-center space-x-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium transition-colors shadow-sm h-[38px] disabled:opacity-60 disabled:cursor-wait"
               >
-                <Download size={16} />
-                <span>Export</span>
+                {exporting === 'csv' ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+                <span>{exporting === 'csv' ? 'Generating…' : 'Export'}</span>
               </button>
             </div>
           </div>
@@ -1092,10 +1116,11 @@ const Reports = () => {
                 </div>
                 <button
                   onClick={() => handleDownload(30)}
-                  className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                  disabled={Boolean(exporting)}
+                  className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-wait"
                   title="Download CSV"
                 >
-                  <Download size={20} />
+                  {exporting === 'quick-30' ? <Loader2 size={20} className="animate-spin" /> : <Download size={20} />}
                 </button>
               </div>
 
@@ -1111,10 +1136,11 @@ const Reports = () => {
                 </div>
                 <button
                   onClick={() => handleDownload(7)}
-                  className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                  disabled={Boolean(exporting)}
+                  className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-wait"
                   title="Download CSV"
                 >
-                  <Download size={20} />
+                  {exporting === 'quick-7' ? <Loader2 size={20} className="animate-spin" /> : <Download size={20} />}
                 </button>
               </div>
             </div>

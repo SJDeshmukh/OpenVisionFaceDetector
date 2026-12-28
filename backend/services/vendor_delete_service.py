@@ -47,6 +47,7 @@ DIRECT_DELETE_ORDER = (
     "advances",
     "leave_request_stages",
     "leave_requests",
+    "face_training_samples",
     "person_embeddings",
     "report_delivery_jobs",
     "automated_report_deliveries",

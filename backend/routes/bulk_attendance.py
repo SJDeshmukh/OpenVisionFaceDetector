@@ -34,9 +34,11 @@ from services.attendance_ingestion_service import (
 from services.academic_report_service import academic_report_dates, lecture_matches_academic_class
 from services.subscription_capacity_service import SubscriptionCapacityError, assert_face_profile_capacity
 from services.display_id_service import acquire_vendor_mutation_locks
+from storage import compact_image_data_url
 from domain.attendance import AttendanceEventSource
 from services.academic_access_service import (
     INSTITUTION_ADMIN_ROLES,
+    branch_admin_can_access_student,
     class_in_academic_actor_scope,
     ensure_academic_access_tables,
     faculty_can_access_class,
@@ -2317,7 +2319,10 @@ def faculty_dashboard():
 @require_auth()
 def faculty_sync_attendance():
     """Accept queued attendance records from AttendX faculty mobile app."""
-    if g.user_role not in ("faculty", "vendor_admin", "super_admin"):
+    correction_roles = {
+        "faculty", "branch_admin", "year_admin", "vendor_admin", "admin", "owner", "super_admin",
+    }
+    if g.user_role not in correction_roles:
         return jsonify({"error": "Forbidden"}), 403
 
     vendor_id = g.vendor_id
@@ -2723,11 +2728,18 @@ def faculty_save_embedding():
     data         = request.get_json(silent=True) or {}
     person_id    = data.get("person_id")
     emb_vec_b64  = data.get("emb_vec")
+    face_image   = data.get("face_image")
 
     if not person_id or not emb_vec_b64:
         return jsonify({"error": "person_id and emb_vec required"}), 400
     if not isinstance(emb_vec_b64, str) or len(emb_vec_b64) > 16_384:
         return jsonify({"error": "invalid emb_vec encoding"}), 400
+    if face_image is not None and (
+        not isinstance(face_image, str)
+        or len(face_image) > 1_500_000
+        or not face_image.startswith(("data:image/jpeg;base64,", "data:image/png;base64,", "data:image/webp;base64,"))
+    ):
+        return jsonify({"error": "invalid face image"}), 400
 
     try:
         person_id = int(person_id)
@@ -2763,6 +2775,10 @@ def faculty_save_embedding():
             conn, vendor_id, g.username, person_id,
         ):
             return jsonify({"error": "This student is not assigned to you"}), 403
+        if g.user_role in {"branch_admin", "year_admin"} and not branch_admin_can_access_student(
+            conn, vendor_id, g.username, person_id, g.user_role,
+        ):
+            return jsonify({"error": "This student is outside your academic scope"}), 403
         student_row = _student_face(c, vendor_id, person_id)
         if not student_row:
             return jsonify({"error": "Student not found"}), 404
@@ -2777,6 +2793,7 @@ def faculty_save_embedding():
         now      = datetime.now().isoformat()
         assert_face_profile_capacity(conn, vendor_id, person_id)
 
+        sample_status = "pending" if g.user_role in FACULTY_ATTENDANCE_ROLES else "trusted"
         if is_pg:
             c.execute(
                 """INSERT INTO person_embeddings
@@ -2785,8 +2802,9 @@ def faculty_save_embedding():
                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (
                     vendor_id, person_id, class_year, division, branch, vec_blob, dim,
-                    _EMB_VER, 'faculty_correction', 'trusted',
-                    str(getattr(g, 'username', '') or ''), now, now,
+                    _EMB_VER, 'faculty_correction', sample_status,
+                    str(getattr(g, 'username', '') or '') if sample_status == "trusted" else None,
+                    now if sample_status == "trusted" else None, now,
                 ),
             )
         else:
@@ -2797,10 +2815,27 @@ def faculty_save_embedding():
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     vendor_id, person_id, class_year, division, branch, vec_blob, dim,
-                    _EMB_VER, 'faculty_correction', 'trusted',
-                    str(getattr(g, 'username', '') or ''), now, now,
+                    _EMB_VER, 'faculty_correction', sample_status,
+                    str(getattr(g, 'username', '') or '') if sample_status == "trusted" else None,
+                    now if sample_status == "trusted" else None, now,
                 ),
             )
+        embedding_id = int(c.lastrowid)
+        source_group_id = f"faculty-correction:{_uuid.uuid4().hex}"
+        compact_face = compact_image_data_url(face_image, max_size=220, quality=60) if face_image else None
+        c.execute(
+            """INSERT INTO face_training_samples
+               (vendor_id, embedding_id, person_id, source_group_id, source,
+                image_reference, augmentation_manifest, status, created_by,
+                confirmed_by, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'faculty_correction', ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                vendor_id, embedding_id, person_id, source_group_id, compact_face,
+                json.dumps({"strategy": "none", "accepted_views": ["original"]}),
+                sample_status, g.username,
+                g.username if sample_status == "trusted" else None, now, now,
+            ),
+        )
 
         conn.commit()
     except SubscriptionCapacityError as exc:
@@ -2828,4 +2863,13 @@ def faculty_save_embedding():
         schedule_retrain(int(vendor_id))
     except Exception:
         logger.exception("Could not schedule model refresh after faculty correction")
-    return jsonify({"success": True})
+    try:
+        from app import socketio
+        socketio.emit(
+            "face_training_updated",
+            {"vendor_id": vendor_id, "person_ids": [person_id], "status": sample_status},
+            room=f"vendor_{vendor_id}",
+        )
+    except Exception:
+        pass
+    return jsonify({"success": True, "status": sample_status})

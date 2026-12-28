@@ -30,7 +30,11 @@ from services.report_filter_service import (
     STANDARD_FILTERS, custom_filter_values, face_matches, facet_options,
     merge_filter_configuration, parse_json_list,
 )
-from services.report_export_service import payroll_export_headers, payroll_export_values
+from services.report_export_service import (
+    payroll_export_headers,
+    payroll_export_values,
+    spreadsheet_safe_value,
+)
 from middleware.validation import validate_request
 from schemas import PayrollReportRequest
 from storage import compact_image_data_url
@@ -798,7 +802,7 @@ def _attendance_export_rows(vendor_id, start_date, end_date, person_type=None):
     output_rows = []
     for row in parsed_rows:
         timestamp = parse_db_datetime(row.get("timestamp"))
-        output_rows.append([
+        output_rows.append([spreadsheet_safe_value(value) for value in [
             row.get("display_id") or row.get("person_id") or "",
             row.get("name") or "",
             timestamp.strftime("%Y-%m-%d") if timestamp else "",
@@ -812,7 +816,7 @@ def _attendance_export_rows(vendor_id, start_date, end_date, person_type=None):
             row.get("shift") or "",
             row.get("phone") or "",
             *[row["custom"].get(key, "") for key in custom_keys],
-        ])
+        ]])
     return headers, output_rows
 
 

@@ -127,9 +127,12 @@ const FacultyStudents = () => {
         throw new Error(result.count > 1 ? 'Use a photo containing exactly one face.' : 'No clear face was detected.');
       }
       await axios.post(`${API_URL}/bulk-attendance/faculty/save-embedding`, {
-        person_id: student.id, emb_vec: result.faces[0].emb_vec, class_id: classId,
+        person_id: student.id,
+        emb_vec: result.faces[0].emb_vec,
+        face_image: result.faces[0].thumbs?.face || result.faces[0].thumb || null,
+        class_id: classId,
       });
-      setMessage(`${student.name} was relabeled and the model refresh was queued.`);
+      setMessage(`${student.name}'s correction was submitted for administrator review.`);
       await loadStudents();
     } catch (error) {
       setMessage(error.response?.data?.error || error.message || 'Could not train this face.');

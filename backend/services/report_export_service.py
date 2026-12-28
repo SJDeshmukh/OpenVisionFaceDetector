@@ -25,6 +25,16 @@ PAYROLL_EXPORT_TAIL_HEADERS = [
 ]
 
 
+def spreadsheet_safe_value(value):
+    """Keep exported user text from being interpreted as a spreadsheet formula."""
+    if not isinstance(value, str):
+        return value
+    candidate = value.lstrip()
+    if candidate.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return f"'{value}"
+    return value
+
+
 def _is_enabled(value):
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "on"}
@@ -100,4 +110,4 @@ def payroll_export_values(item, start_date, end_date, headers=None):
         "Net Payroll": float(item.get("final_payout") or 0),
     }
     selected_headers = headers or payroll_export_headers([item])
-    return [values[label] for label in selected_headers]
+    return [spreadsheet_safe_value(values[label]) for label in selected_headers]

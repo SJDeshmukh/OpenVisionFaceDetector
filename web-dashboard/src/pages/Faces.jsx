@@ -1,10 +1,12 @@
 import SearchableSelect from "../components/SearchableSelect";
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
 import { Search, Filter, SlidersHorizontal, Loader2, Upload, X, Check, ArrowRight } from 'lucide-react';
 import { getBusinessTerminology, usesStudentRecords } from '../lib/businessTerminology';
+import FaceTrainingCorrections from '../components/FaceTrainingCorrections';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 
 const Faces = () => {
   const { user } = useAuth();
@@ -29,6 +31,7 @@ const Faces = () => {
   const [assignments, setAssignments] = useState({}); // itemId:faceIndex -> { name, student_number, ... }
   const [showMeshFaces, setShowMeshFaces] = useState({});
   const [uploading, setUploading] = useState(false);
+  const [activeTab, setActiveTab] = useState('gallery');
 
   const batchStorageKey = user?.vendor_id ? `registration_batch_id_${user.vendor_id}` : null;
 
@@ -40,8 +43,7 @@ const Faces = () => {
     setRegistrationMode(false);
   }, [batchStorageKey]);
 
-  useEffect(() => {
-    const load = async () => {
+  const loadPersons = useCallback(async () => {
       setLoading(true);
       try {
         const res = await axios.get(`${API_URL}/persons`, {
@@ -77,15 +79,24 @@ const Faces = () => {
       } finally {
         setLoading(false);
       }
-    };
-    load();
-    (async () => {
-      try {
-        const r = await axios.get(`${API_URL}/classes`, { headers: { Authorization: `Bearer ${user?.token}` } });
-        setClasses(r.data?.classes || []);
-      } catch (_) { /* ignore */ }
-    })();
-  }, [user, schoolFlow]);
+  }, [schoolFlow, user?.token]);
+
+  const loadClasses = useCallback(async () => {
+    try {
+      const r = await axios.get(`${API_URL}/classes`, { headers: { Authorization: `Bearer ${user?.token}` } });
+      setClasses(r.data?.classes || []);
+    } catch (_) { /* ignore */ }
+  }, [user?.token]);
+
+  useEffect(() => {
+    loadPersons();
+    loadClasses();
+  }, [loadPersons, loadClasses]);
+
+  useRealtimeRefresh(() => {
+    loadPersons();
+    loadClasses();
+  }, ['persons', 'faces', 'registration-batch', 'face-training', 'bulk-attendance']);
 
   // Polling logic for registration batch
   useEffect(() => {
@@ -242,7 +253,7 @@ const Faces = () => {
       });
       alert('Successfully registered!');
       onClearBatch();
-      window.location.reload();
+      await loadPersons();
     } catch (e) {
       alert(e.response?.data?.error || e.message || 'Registration failed');
     } finally {
@@ -277,10 +288,18 @@ const Faces = () => {
     }));
   };
 
+  if (activeTab === 'corrections') {
+    return <div className="space-y-6">
+      <div><h1 className="text-2xl font-bold text-slate-800">Face Training & Corrections</h1><p className="mt-1 text-sm text-slate-500">Inspect trusted samples, augmentation lineage and remove incorrect labels safely.</p></div>
+      <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm"><button type="button" onClick={() => setActiveTab('gallery')} className="rounded-lg px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50">Face gallery</button><button type="button" className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white">Training corrections</button></div>
+      <FaceTrainingCorrections />
+    </div>;
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="text-2xl font-bold text-slate-800">{terminology.people} Face Gallery</h1>
+        <div><h1 className="text-2xl font-bold text-slate-800">{terminology.people} Face Gallery</h1><div className="mt-3 inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm"><button type="button" className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white">Face gallery</button><button type="button" onClick={() => setActiveTab('corrections')} className="rounded-lg px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50">Training corrections</button></div></div>
         {batchId && (
           <button
             onClick={() => setRegistrationMode(!registrationMode)}

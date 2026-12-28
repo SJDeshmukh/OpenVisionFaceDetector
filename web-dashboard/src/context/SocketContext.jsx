@@ -9,6 +9,8 @@ export const SocketProvider = ({ children }) => {
   const { user, logout, refreshFeatures } = useAuth();
   const [socket, setSocket] = useState(null);
   const [toastMsg, setToastMsg] = useState(null);
+  const [dataRevision, setDataRevision] = useState(0);
+  const [lastMutation, setLastMutation] = useState(null);
   const userRole = user?.role;
   const vendorId = user?.vendor_id;
   const isAuthenticated = Boolean(user);
@@ -68,6 +70,21 @@ export const SocketProvider = ({ children }) => {
       } catch (e) {}
     });
 
+    s.on('data_updated', (data) => {
+      if (!data?.vendor_id || String(data.vendor_id) !== String(vendorId)) return;
+      setLastMutation(data);
+      setDataRevision(current => current + 1);
+      window.dispatchEvent(new CustomEvent('openvision:data-updated', { detail: data }));
+    });
+
+    s.on('connect', () => {
+      // Revalidate subscribed screens after reconnecting because mutations may
+      // have completed while this browser was temporarily offline.
+      window.dispatchEvent(new CustomEvent('openvision:data-updated', {
+        detail: { vendor_id: vendorId, module: '__reconnect__', method: 'SYNC' },
+      }));
+    });
+
     return () => {
       if (s) s.disconnect();
     };
@@ -109,8 +126,8 @@ export const SocketProvider = ({ children }) => {
     const on = (event, handler) => socket?.on?.(event, handler);
     const off = (event, handler) => socket?.off?.(event, handler);
     const emit = (event, ...args) => socket?.emit?.(event, ...args);
-    return { socket, joinVendor, joinSuperAdmin, on, off, emit };
-  }, [socket]);
+    return { socket, joinVendor, joinSuperAdmin, on, off, emit, dataRevision, lastMutation };
+  }, [socket, dataRevision, lastMutation]);
 
   return <SocketContext.Provider value={value}>
     {children}

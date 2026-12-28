@@ -236,6 +236,7 @@ function App() {
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['admin', 'vendor_admin', 'owner', 'year_admin', 'branch_admin']} />}>
                 <Route path="/promotion-queue" element={<InstitutionManagementRoute><FeatureRoute anyOf={['classes', 'academic_management', 'bulk_image_attendance']}><PromotionQueue /></FeatureRoute></InstitutionManagementRoute>} />
+                <Route path="/faces" element={<StaffNavigationRoute navKey="faces"><FeatureRoute anyOf={['bulk_image_attendance', 'classes']}><Faces /></FeatureRoute></StaffNavigationRoute>} />
               </Route>
               <Route element={<ProtectedRoute allowedRoles={['branch_admin']} />}>
                 <Route path="/branch-workspace" element={<Navigate to="/branch-classes" replace />} />

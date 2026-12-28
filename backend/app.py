@@ -193,6 +193,15 @@ def is_testing():
 # CORS and Middleware setup moved to middleware/handlers.py
 setup_middleware(app)
 
+# Redis-backed fan-out keeps realtime events visible across every Gunicorn
+# worker. Local development safely falls back to the in-process manager.
+socketio_message_queue = (
+    os.environ.get("SOCKETIO_MESSAGE_QUEUE")
+    or os.environ.get("REDIS_URL")
+)
+if socketio_message_queue and not socketio_message_queue.startswith(("redis://", "rediss://")):
+    socketio_message_queue = None
+
 # Initialize SocketIO
 socketio = SocketIO(
     app,
@@ -200,7 +209,8 @@ socketio = SocketIO(
     async_mode='threading',
     ping_timeout=60,
     ping_interval=25,
-    allow_upgrades=True
+    allow_upgrades=True,
+    message_queue=socketio_message_queue,
 )
 
 # Intercept disconnected engineio session exceptions gracefully without cluttering server logs
@@ -372,6 +382,9 @@ app.register_blueprint(admin_bp, url_prefix='/api/admin')
 
 from routes.faces import faces_bp
 app.register_blueprint(faces_bp, url_prefix='/api')
+
+from routes.face_training import face_training_bp
+app.register_blueprint(face_training_bp, url_prefix='/api')
 
 from routes.compensation import compensation_bp
 app.register_blueprint(compensation_bp, url_prefix='/api')

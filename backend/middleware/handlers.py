@@ -162,6 +162,39 @@ def setup_middleware(app):
     ]
 
     @app.after_request
+    def publish_tenant_mutation(resp):
+        """Publish successful authenticated API mutations to the tenant room.
+
+        Route-specific events may carry richer payloads; this generic event is
+        the common cache-invalidation signal used by realtime pages.
+        """
+        if request.method not in {"POST", "PUT", "PATCH", "DELETE"} or resp.status_code >= 400:
+            return resp
+        vendor_id = getattr(g, "vendor_id", None)
+        if not vendor_id or not request.path.startswith("/api/"):
+            return resp
+        parts = [part for part in request.path.split("/") if part]
+        module = parts[1] if len(parts) > 1 else "system"
+        try:
+            from app import socketio
+            socketio.emit(
+                "data_updated",
+                {
+                    "vendor_id": vendor_id,
+                    "module": module[:80],
+                    "method": request.method,
+                    "path": request.path[:240],
+                    "timestamp": time.time(),
+                },
+                room=f"vendor_{vendor_id}",
+            )
+        except Exception:
+            # A realtime transport outage must not turn a committed mutation
+            # into a false HTTP failure. Clients also refresh on reconnect.
+            pass
+        return resp
+
+    @app.after_request
     def add_cors_headers(resp):
         try:
             # Authentication failures must never be cached by a browser or

@@ -8,6 +8,8 @@ import SearchableSelect from '../components/SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
 import { isTuitionVertical } from '../lib/businessTerminology';
+import { reportDownloadError, saveReportResponse } from '../lib/reportDownload';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 
 const localDay = (offset = 0) => {
   const value = new Date();
@@ -130,6 +132,10 @@ const AcademicReports = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (classes.length) loadReport(1); }, [classes]);
 
+  useRealtimeRefresh(() => {
+    if (classes.length) loadReport(page);
+  }, ['bulk-attendance', 'attendance', 'manual-attendance', 'exam-rooms', 'class-batch']);
+
   const changeFilter = (key, value) => {
     const order = ['session', 'branch', 'year', 'semester', 'division'];
     setFilters(current => {
@@ -156,12 +162,9 @@ const AcademicReports = () => {
       const response = await axios.get(`${API_URL}/bulk-attendance/academic/reports/export.csv`, {
         params: reportParams(1), responseType: 'blob',
       });
-      const url = URL.createObjectURL(response.data);
-      const anchor = document.createElement('a');
-      anchor.href = url; anchor.download = `academic-attendance-${startDate}-to-${endDate}.csv`; anchor.click();
-      URL.revokeObjectURL(url);
+      saveReportResponse(response, `academic-attendance-${startDate}-to-${endDate}.csv`);
     } catch (requestError) {
-      setError(requestError.response?.data?.error || 'Could not export the academic report.');
+      setError(await reportDownloadError(requestError, 'Could not export the academic report.'));
     } finally { setExporting(false); }
   };
 

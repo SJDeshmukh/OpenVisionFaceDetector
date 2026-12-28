@@ -6,6 +6,7 @@ import { API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
 import RegistrationFieldsManager from '../components/RegistrationFieldsManager';
 import InternationalPhoneInput, { isValidInternationalPhone, toInternationalPhone } from '../components/InternationalPhoneInput';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const emptyForm = { name: '', admission_number: '', phone: '', parent_name: '', parent_phone: '', email: '', roll_number: '', class_id: '', original_class_id: '', effective_from: '', change_reason: '', face_image: '' };
@@ -127,6 +128,10 @@ const BranchStudents = () => {
   }, []);
 
   useEffect(() => { setPage(1); loadStudents(); }, [loadStudents]);
+
+  useRealtimeRefresh(() => {
+    loadStudents();
+  }, ['persons', 'students', 'academic', 'classes', 'student-imports']);
 
   useEffect(() => {
     if (!filterCacheKey) {

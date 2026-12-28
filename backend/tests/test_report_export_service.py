@@ -1,4 +1,15 @@
-from services.report_export_service import payroll_export_headers, payroll_export_values
+from services.report_export_service import (
+    payroll_export_headers,
+    payroll_export_values,
+    spreadsheet_safe_value,
+)
+
+
+def test_spreadsheet_safe_value_blocks_formulas_but_preserves_numbers_and_text():
+    assert spreadsheet_safe_value("=HYPERLINK(\"https://example.test\")") == "'=HYPERLINK(\"https://example.test\")"
+    assert spreadsheet_safe_value("  +1+1") == "'  +1+1"
+    assert spreadsheet_safe_value("Student") == "Student"
+    assert spreadsheet_safe_value(42) == 42
 
 
 def test_payroll_export_contains_only_requested_period_summary_columns():

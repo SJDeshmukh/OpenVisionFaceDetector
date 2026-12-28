@@ -802,6 +802,21 @@ def class_batch_commit(valid_data: ClassBatchCommitSchema):
                         str(getattr(g, 'username', '') or ''),
                     ),
                 )
+                embedding_id = int(c.lastrowid)
+                c.execute(
+                    """INSERT INTO face_training_samples
+                       (vendor_id, embedding_id, person_id, source_group_id, source,
+                        image_reference, augmentation_manifest, status, created_by,
+                        confirmed_by, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'trusted', ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+                    (
+                        vendor_id, embedding_id, int(person_id), observation_source,
+                        observation_source, uri,
+                        json.dumps(augmentation or {}, default=str),
+                        str(getattr(g, 'username', '') or ''),
+                        str(getattr(g, 'username', '') or ''),
+                    ),
+                )
                 saved += 1
                 learning_outcomes.append({
                     "item_id": str(item_id), "face_index": int(face_index),
