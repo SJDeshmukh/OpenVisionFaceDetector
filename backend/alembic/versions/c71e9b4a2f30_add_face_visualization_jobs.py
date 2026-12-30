@@ -5,7 +5,6 @@ Revises: b82e1f6a3c40
 """
 
 from alembic import op
-import sqlalchemy as sa
 
 
 revision = "c71e9b4a2f30"
@@ -15,26 +14,28 @@ depends_on = None
 
 
 def upgrade():
-    op.create_table(
-        "face_visualization_jobs",
-        sa.Column("id", sa.Integer(), primary_key=True),
-        sa.Column("vendor_id", sa.Integer(), sa.ForeignKey("vendors.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("person_id", sa.Integer(), sa.ForeignKey("faces.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("status", sa.Text(), nullable=False, server_default=sa.text("'queued'")),
-        sa.Column("source_sha256", sa.Text(), nullable=True),
-        sa.Column("artifact_manifest", sa.Text(), nullable=False, server_default=sa.text("'{}'")),
-        sa.Column("requested_by", sa.Text(), nullable=True),
-        sa.Column("task_id", sa.Text(), nullable=True),
-        sa.Column("error_message", sa.Text(), nullable=True),
-        sa.Column("created_at", sa.DateTime(), nullable=False, server_default=sa.func.current_timestamp()),
-        sa.Column("updated_at", sa.DateTime(), nullable=False, server_default=sa.func.current_timestamp()),
-        sa.Column("completed_at", sa.DateTime(), nullable=True),
-        sa.UniqueConstraint("vendor_id", "person_id", name="uq_face_visualization_person"),
+    # init_schemas() may have already created this table before Alembic runs
+    # on a legacy production database. Keep adoption/restarts idempotent.
+    op.execute(
+        """CREATE TABLE IF NOT EXISTS face_visualization_jobs (
+            id SERIAL PRIMARY KEY,
+            vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE,
+            person_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+            status TEXT NOT NULL DEFAULT 'queued',
+            source_sha256 TEXT,
+            artifact_manifest TEXT NOT NULL DEFAULT '{}',
+            requested_by TEXT,
+            task_id TEXT,
+            error_message TEXT,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            completed_at TIMESTAMP,
+            CONSTRAINT uq_face_visualization_person UNIQUE (vendor_id, person_id)
+        )"""
     )
-    op.create_index(
-        "idx_face_visualization_status",
-        "face_visualization_jobs",
-        ["vendor_id", "status", "updated_at"],
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS idx_face_visualization_status "
+        "ON face_visualization_jobs (vendor_id, status, updated_at)"
     )
 
 

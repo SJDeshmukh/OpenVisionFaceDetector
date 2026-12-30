@@ -37,6 +37,15 @@ def test_post_adoption_capacity_migration_preserves_bootstrap_columns():
     assert source.count("ADD COLUMN IF NOT EXISTS") == 3
 
 
+def test_face_visualization_migration_adopts_bootstrap_created_table():
+    source = (VERSIONS / "c71e9b4a2f30_add_face_visualization_jobs.py").read_text(
+        encoding="utf-8"
+    )
+
+    assert "CREATE TABLE IF NOT EXISTS face_visualization_jobs" in source
+    assert "CREATE INDEX IF NOT EXISTS idx_face_visualization_status" in source
+
+
 def test_schema_control_never_logs_database_credentials():
     source = (BACKEND / "scripts" / "schema_control.py").read_text(encoding="utf-8")
 
