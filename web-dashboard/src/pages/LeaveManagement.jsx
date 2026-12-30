@@ -31,6 +31,7 @@ import { getBusinessTerminology, usesStudentRecords, isHostelVertical } from '..
 import PageLoader from '../components/PageLoader';
 import { confirmDialog } from '../lib/dialogService';
 import LeaveStaffSetup from '../components/LeaveStaffSetup';
+import { resolveLeaveTab } from '../lib/leaveTabs';
 
 const localDateValue = (value = new Date()) => {
   const year = value.getFullYear();
@@ -75,18 +76,11 @@ const LeaveManagement = () => {
 
   const [searchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
-  const validTabs = ['new_request', 'pending', 'tracking', 'parents', 'history', 'workflow'];
-  const [activeTab, setActiveTab] = useState(() => {
-    if (tabParam && validTabs.includes(tabParam)) return tabParam;
-    return isRegularUser ? 'new_request' : 'pending';
-  });
+  const [activeTab, setActiveTab] = useState(() => resolveLeaveTab(tabParam, isRegularUser));
 
   useEffect(() => {
-    const requestedTab = searchParams.get('tab');
-    if (requestedTab && validTabs.includes(requestedTab)) {
-      setActiveTab(requestedTab);
-    }
-  }, [searchParams]);
+    setActiveTab(resolveLeaveTab(tabParam, isRegularUser));
+  }, [tabParam, isRegularUser]);
   const [requests, setRequests] = useState([]);
   const [trackingData, setTrackingData] = useState([]);
   const [parents, setParents] = useState([]);
@@ -262,15 +256,6 @@ const LeaveManagement = () => {
   const staffRequestConfig = staffSession?.access_token
     ? { headers: { 'X-Leave-Staff-Token': staffSession.access_token } }
     : {};
-
-  // Set default tab based on role once user is available
-  useEffect(() => {
-    if (isRegularUser) {
-      setActiveTab('new_request');
-    } else {
-      setActiveTab('pending');
-    }
-  }, [isRegularUser]);
 
   const [formData, setFormData] = useState({
     leave_type: isStudentFlow ? 'home' : 'casual',
