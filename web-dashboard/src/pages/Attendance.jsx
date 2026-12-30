@@ -141,13 +141,46 @@ const Attendance = () => {
     ? filters.sourceType
     : '';
   const canManageCheckout = ['super_admin', 'vendor_admin', 'admin', 'owner'].includes(String(user?.role || '').toLowerCase());
+  const canViewEveningRound = isHostel
+    && user?.features?.includes('hostel_evening_attendance')
+    && canManageCheckout;
   const lateMarkEnabled = user?.features?.includes('late_mark');
   const [personType, setPersonType] = useState('student');
+  const [eveningRound, setEveningRound] = useState(null);
   const filtersRef = useRef(filters);
   useEffect(() => {
     filtersRef.current = filters;
   }, [filters]);
   const personLabel = schoolFlow ? (personType === 'faculty' ? terminology.staff : terminology.person) : terminology.person;
+
+  useEffect(() => {
+    if (!canViewEveningRound) {
+      setEveningRound(null);
+      return undefined;
+    }
+    let active = true;
+    const refreshEveningRound = () => axios.get(`${API_URL}/hostel-evening/summary`)
+      .then((response) => {
+        if (active) setEveningRound(response.data?.enabled ? response.data : null);
+      })
+      .catch((requestError) => {
+        if (active) setEveningRound(null);
+        if (requestError.response?.status !== 403) {
+          console.warn('Unable to refresh evening hostel attendance', requestError);
+        }
+      });
+    refreshEveningRound();
+    const timer = window.setInterval(refreshEveningRound, 15000);
+    const onRoundUpdated = (event) => {
+      if (String(event?.vendor_id) === String(user?.vendor_id)) refreshEveningRound();
+    };
+    socket?.on('hostel_evening_updated', onRoundUpdated);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      socket?.off('hostel_evening_updated', onRoundUpdated);
+    };
+  }, [canViewEveningRound, socket, user?.vendor_id]);
 
   useEffect(() => {
     fetchFilters(filtersRef.current);
@@ -697,6 +730,44 @@ const Attendance = () => {
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-emerald-800" role="status">
           {checkoutMessage}
         </div>
+      )}
+
+      {canViewEveningRound && eveningRound?.active_now && (
+        <section className="overflow-hidden rounded-xl border border-indigo-200 bg-white shadow-sm" aria-live="polite">
+          <div className="flex flex-col gap-3 border-b border-indigo-100 bg-indigo-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-semibold text-slate-900">Today’s evening hostel round</h2>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" /> LIVE
+                </span>
+              </div>
+              <p className="mt-1 text-sm text-slate-600">
+                Scan residents again between {eveningRound.start_time} and {eveningRound.end_time} · {eveningRound.timezone} · {eveningRound.round_date}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => fetchLogs(false, true)}
+              className="inline-flex items-center justify-center gap-2 self-start rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 sm:self-auto"
+            >
+              <RefreshCw size={16} /> Refresh attendance
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-4">
+            {[
+              ['Verified this round', eveningRound.verified],
+              ['Inside hostel', eveningRound.inside],
+              ['On approved leave', eveningRound.on_leave],
+              ['Awaiting verification', eveningRound.not_verified],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
+                <div className="text-xs font-medium text-slate-500">{label}</div>
+                <div className="mt-1 text-2xl font-bold text-slate-900">{Number(value || 0).toLocaleString()}</div>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Filters */}
