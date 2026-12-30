@@ -16,6 +16,7 @@ ALL_FEATURES = [
     "white_labeling", "late_mark", "bulk_image_attendance", "classes", "academic_management",
     "leave_management", "parent_login", "lecture_wise_reports",
     "parent_alerts", "checkin_checkout", "email_notifications",
+    "hostel_evening_attendance",
 ]
 
 
@@ -37,6 +38,7 @@ FEATURE_DEPENDENCIES = {
     "lecture_wise_reports": ("reports", "classes"),
     "parent_alerts": ("parent_login",),
     "checkin_checkout": ("enable_attendance", "mobile_app"),
+    "hostel_evening_attendance": ("enable_attendance", "checkin_checkout", "mobile_app"),
 }
 
 

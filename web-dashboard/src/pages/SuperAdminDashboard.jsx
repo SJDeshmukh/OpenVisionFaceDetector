@@ -393,7 +393,7 @@ const SuperAdminDashboard = () => {
     'reports', 'report_detailed', 'report_payroll', 'automated_email_reports', 'email_notifications', 'employee_reports', 'xchat_ai', 'mobile_app', 'payroll', 'shifts',
     'live_attendance', 'cameras', 'add_shift', 'payable_hours', 'enable_attendance',
     'night_shift_logic', 'geofencing', 'whatsapp_alerts', 'hostel_attendance_alerts', 'hostel_allocation', 'api_access', 'white_labeling',
-    'late_mark', 'bulk_image_attendance', 'classes', 'academic_management', 'leave_management', 'parent_login',
+    'late_mark', 'bulk_image_attendance', 'classes', 'academic_management', 'leave_management', 'hostel_evening_attendance', 'parent_login',
     'lecture_wise_reports', 'parent_alerts', 'checkin_checkout'
   ]);
   const [bundleConfig, setBundleConfig] = useState({
@@ -4825,7 +4825,9 @@ const SuperAdminDashboard = () => {
                           className="rounded text-indigo-600 focus:ring-indigo-500"
                         />
                         <span className="text-sm capitalize flex-1">
-                          {feature === 'employee_reports'
+                          {feature === 'hostel_evening_attendance'
+                            ? 'Evening Hostel Attendance'
+                            : feature === 'employee_reports'
                             ? 'Report to Each Employee'
                             : feature === 'academic_management'
                               ? 'Academic Structure & Administration'

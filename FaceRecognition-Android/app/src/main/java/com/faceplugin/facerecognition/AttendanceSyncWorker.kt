@@ -121,6 +121,7 @@ class AttendanceSyncWorker(appContext: Context, params: WorkerParameters) : Work
                             true,
                             item.timestamp
                         )
+                        item.sourceTimezone?.takeIf { it.isNotBlank() }?.let { req.sourceTimezone = it }
                         // Automatic labels are local predictions. Manual labels
                         // are operator-selected actions and remain authoritative.
                         if (item.explicitStatus) {

@@ -24,7 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
      public static CopyOnWriteArrayList<Person> personList = new CopyOnWriteArrayList<Person>();
 
     public DBManager(Context context) {
-        super(context, "mydb" , null, 22);
+        super(context, "mydb" , null, 23);
     }
 
     @Override
@@ -39,7 +39,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_person_display_id ON person(display_id)");
         db.execSQL(
                 "create table attendance_queue " +
-                        "(id integer primary key autoincrement, person_id text, local_uid text, name text, timestamp text, status text, image blob, is_late integer, explicit_status integer default 0, previous_status text, previous_timestamp text, sync_state text default 'pending', attempts integer default 0, last_error text)"
+                        "(id integer primary key autoincrement, person_id text, local_uid text, name text, timestamp text, status text, image blob, is_late integer, explicit_status integer default 0, previous_status text, previous_timestamp text, sync_state text default 'pending', attempts integer default 0, last_error text, source_timezone text)"
         );
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_queue_event ON attendance_queue(ifnull(person_id, ''), ifnull(local_uid, ''), timestamp)");
         db.execSQL(
@@ -195,6 +195,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
             encryptExistingColumn(db, "person", "templates");
             encryptExistingColumn(db, "attendance_queue", "image");
             encryptExistingColumn(db, "faculty_attendance_queue", "image");
+        }
+        if (oldVersion < 23) {
+            try { db.execSQL("ALTER TABLE attendance_queue ADD COLUMN source_timezone text"); } catch (Exception ignored) {}
         }
     }
 
@@ -1148,6 +1151,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
         contentValues.put("status", status);
         contentValues.put("is_late", isLate ? 1 : 0);
         contentValues.put("explicit_status", explicitStatus ? 1 : 0);
+        contentValues.put("source_timezone", TimeZone.getDefault().getID());
         String previousStatus = getAttendanceStateStatus(effectivePersonId, localUid, name);
         String previousTimestamp = getLastAttendanceTimestamp(effectivePersonId, localUid, name);
         contentValues.put("previous_status", previousStatus);
@@ -1445,6 +1449,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
                 if (previousTimestampIdx != -1) item.previousTimestamp = res.getString(previousTimestampIdx);
                 int attemptsIdx = res.getColumnIndex("attempts");
                 if (attemptsIdx != -1) item.attempts = res.getInt(attemptsIdx);
+                int sourceTimezoneIdx = res.getColumnIndex("source_timezone");
+                if (sourceTimezoneIdx != -1) item.sourceTimezone = res.getString(sourceTimezoneIdx);
                 
                 byte[] img = SecureBlobCipher.decrypt(res.getBlob(res.getColumnIndexOrThrow("image")));
                 if (img != null) {
@@ -1522,6 +1528,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
         public String previousStatus;
         public String previousTimestamp;
         public int attempts;
+        public String sourceTimezone;
         public String image; // Base64
     }
 

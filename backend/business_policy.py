@@ -120,6 +120,7 @@ BUSINESS_POLICIES = {
         "allowed_features": _COMMON_ADDONS | _CAPTURE_ADDONS | _PARENT_ADDONS | {
             "reports", "report_detailed", "enable_attendance", "checkin_checkout",
             "hostel_allocation", "hostel_attendance_alerts", "leave_management", "late_mark",
+            "hostel_evening_attendance",
         },
     },
     "school": {

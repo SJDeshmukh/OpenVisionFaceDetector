@@ -38,6 +38,7 @@ from services.attendance_action_mode_service import (
     record_action_mode_change,
     utc_now_naive,
 )
+from services.hostel_evening_store import save_schedule, schedule_at
 from services.academic_lifecycle_service import (
     AcademicLifecycleError,
     ensure_academic_class,
@@ -89,6 +90,113 @@ def rate_limit(*args, **kwargs):
 from utils import require_feature
 
 vendor_bp = Blueprint('vendor_bp', __name__)
+
+
+@vendor_bp.route('/hostel-evening/config', methods=['GET', 'PUT'])
+def hostel_evening_config():
+    from datetime import timezone
+    from utils import log_audit
+
+    vendor_id, error = authenticate_vendor_access()
+    if error:
+        return error
+    if not vendor_id:
+        return jsonify({'error': 'Vendor context is required'}), 400
+    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner'}:
+        return jsonify({'error': 'Vendor administrator access is required'}), 403
+    if not vendor_has_feature(vendor_id, 'hostel_evening_attendance'):
+        return jsonify({'error': 'Evening hostel attendance is not enabled'}), 403
+    if request.method == 'PUT':
+        if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner'} or request.headers.get('X-Leave-Staff-Token'):
+            return jsonify({'error': 'Vendor administrator access is required'}), 403
+    now = datetime.now(timezone.utc)
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute('SELECT vertical FROM vendors WHERE id = ?', (vendor_id,))
+        vendor = cursor.fetchone()
+        if not vendor or str(vendor[0] or '').strip().lower() != 'hostel':
+            return jsonify({'error': 'Evening attendance is available for hostels only'}), 403
+        if request.method == 'PUT':
+            payload = request.get_json(silent=True) or {}
+            before = schedule_at(cursor, vendor_id, now)
+            try:
+                save_schedule(cursor, vendor_id, payload.get('enabled'), payload.get('start_time'),
+                              payload.get('end_time'), payload.get('timezone'), g.username, now)
+            except ValueError as exc:
+                conn.rollback()
+                return jsonify({'error': str(exc)}), 400
+            conn.commit()
+            log_audit('hostel_evening_schedule_updated', {'before': before, 'after': payload}, target_vendor_id=vendor_id, actor=g.username)
+        current = schedule_at(cursor, vendor_id, now)
+        if current and isinstance(current.get('effective_from_utc'), datetime):
+            current['effective_from_utc'] = current['effective_from_utc'].isoformat() + 'Z'
+        return jsonify({'config': current, 'server_time_utc': now.isoformat()})
+    finally:
+        conn.close()
+
+
+@vendor_bp.route('/hostel-evening/summary', methods=['GET'])
+def hostel_evening_summary():
+    from datetime import timezone
+    from services.hostel_evening_window import evening_round_date
+    from zoneinfo import ZoneInfo
+    vendor_id, error = authenticate_vendor_access()
+    if error:
+        return error
+    if g.user_role not in {'super_admin', 'vendor_admin', 'admin', 'owner'}:
+        return jsonify({'error': 'Vendor administrator access is required'}), 403
+    if not vendor_id or not vendor_has_feature(vendor_id, 'hostel_evening_attendance'):
+        return jsonify({'error': 'Evening hostel attendance is not enabled'}), 403
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute('SELECT vertical FROM vendors WHERE id = ?', (vendor_id,))
+        vendor = cursor.fetchone()
+        if not vendor or str(vendor[0] or '').strip().lower() != 'hostel':
+            return jsonify({'error': 'Evening attendance is available for hostels only'}), 403
+        now = datetime.now(timezone.utc)
+        config = schedule_at(cursor, vendor_id, now)
+        if not config or not config.get('enabled'):
+            return jsonify({'enabled': False, 'round_date': None, 'total': 0,
+                            'verified': 0, 'inside': 0, 'on_leave': 0, 'not_verified': 0})
+        local_day = now.astimezone(ZoneInfo(config['timezone'])).date()
+        active_round = evening_round_date(now, config['start_time'], config['end_time'], config['timezone'])
+        round_day = active_round or local_day
+        cursor.execute("""SELECT f.id, f.student_status, f.login_enabled, f.hostel_status,
+                                 a.status
+                          FROM faces f LEFT JOIN (
+                            SELECT person_id, status, ROW_NUMBER() OVER (
+                              PARTITION BY person_id ORDER BY timestamp DESC, id DESC
+                            ) AS rn FROM attendance WHERE vendor_id = ?
+                              AND UPPER(COALESCE(status, '')) <> 'CHECK_OUT_SUPERSEDED'
+                          ) a ON a.person_id = f.id AND a.rn = 1
+                          WHERE f.vendor_id = ?""", (vendor_id, vendor_id))
+        rows = cursor.fetchall() or []
+        from services.student_lifecycle_service import is_active_student
+        active_rows = [r for r in rows if is_active_student(r[1], r[2])]
+        inside_ids = {int(r[0]) for r in active_rows if str(r[4] or '').upper() == 'CHECK_IN'}
+        cursor.execute("""SELECT COUNT(DISTINCT person_id) FROM hostel_evening_verifications
+                          WHERE vendor_id = ? AND round_date = ?""", (vendor_id, round_day.isoformat()))
+        verified = int((cursor.fetchone() or [0])[0] or 0)
+        cursor.execute("""SELECT COUNT(DISTINCT student_id) FROM leave_requests
+                          WHERE vendor_id = ? AND LOWER(TRIM(COALESCE(final_status, ''))) = 'approved'
+                            AND start_date <= ? AND end_date >= ?""",
+                       (vendor_id, round_day.isoformat(), round_day.isoformat()))
+        on_leave = int((cursor.fetchone() or [0])[0] or 0)
+        total = len(active_rows)
+        eligible = max(0, total - on_leave)
+        return jsonify({
+            'enabled': True, 'round_date': round_day.isoformat(),
+            'active_now': active_round is not None,
+            'start_time': config['start_time'], 'end_time': config['end_time'],
+            'timezone': config['timezone'], 'total': total,
+            'verified': min(verified, eligible), 'inside': len(inside_ids),
+            'on_leave': on_leave, 'not_verified': max(0, eligible - verified),
+            'server_time_utc': now.isoformat(),
+        })
+    finally:
+        conn.close()
 
 TIMETABLE_MANAGER_ROLES = {'super_admin', 'vendor_admin', 'admin', 'owner'}
 
@@ -1709,6 +1817,35 @@ def get_settings():
         if isinstance(mode_effective_from_utc, datetime) else None
     )
     effective['server_time_utc'] = utc_now_naive().isoformat(timespec="milliseconds") + "Z"
+
+    # The Android kiosk uses this cached versioned schedule only to choose its
+    # offline display/prediction. The API re-evaluates every scan authoritatively.
+    effective['hostel_evening_attendance'] = {'enabled': False}
+    if vendor_has_feature(vendor_id, 'hostel_evening_attendance'):
+        evening_conn = None
+        try:
+            from datetime import timezone
+            evening_conn = get_db_connection()
+            evening_cursor = evening_conn.cursor()
+            evening_config = schedule_at(evening_cursor, vendor_id, datetime.now(timezone.utc))
+            if evening_config:
+                effective['hostel_evening_attendance'] = {
+                    'enabled': bool(evening_config.get('enabled')),
+                    'start_time': str(evening_config.get('start_time') or ''),
+                    'end_time': str(evening_config.get('end_time') or ''),
+                    'timezone': str(evening_config.get('timezone') or ''),
+                    'config_id': evening_config.get('id'),
+                    'effective_from_utc': (
+                        evening_config['effective_from_utc'].isoformat() + 'Z'
+                        if isinstance(evening_config.get('effective_from_utc'), datetime) else None
+                    ),
+                }
+        except Exception:
+            logger.exception("Unable to load hostel evening settings for vendor %s", vendor_id)
+            effective['hostel_evening_attendance'] = {'enabled': False, 'unavailable': True}
+        finally:
+            if evening_conn is not None:
+                evening_conn.close()
 
     return jsonify(effective)
 

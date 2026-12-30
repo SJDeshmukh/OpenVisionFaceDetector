@@ -859,14 +859,22 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
         final String finalPersonId = resolvedBackendId;
         final String eventTrackKey = attendanceTrackKey(finalPersonId, localUid, name);
+        final android.content.SharedPreferences eveningPrefs = SecurePreferences.get(requireContext());
+        final boolean scheduledEveningRound = isHostelBusinessSelected()
+                && eveningPrefs.getBoolean("hostel_evening_enabled", false)
+                && HostelEveningWindow.contains(
+                        trustedAttendanceNowMillis(),
+                        eveningPrefs.getString("hostel_evening_start_time", ""),
+                        eveningPrefs.getString("hostel_evening_end_time", ""),
+                        eveningPrefs.getString("hostel_evening_timezone", ""));
 
         if (!online) {
             if ((resolvedBackendId != null && !resolvedBackendId.isEmpty()) || (localUid != null && !localUid.isEmpty())) {
                 if (isAttendance) {
-                    boolean explicitStatus = isAttendanceStatus(requestedStatus);
-                    String predicted = explicitStatus ? requestedStatus : dbManager.predictNextAttendanceStatus(resolvedBackendId, localUid, name);
+                    boolean explicitStatus = scheduledEveningRound || isAttendanceStatus(requestedStatus);
+                    String predicted = scheduledEveningRound ? "CHECK_IN" : explicitStatus ? requestedStatus : dbManager.predictNextAttendanceStatus(resolvedBackendId, localUid, name);
                     dbManager.insertAttendanceQueue(resolvedBackendId, localUid, name, timestamp, predicted, bitmap, false, explicitStatus);
-                    boolean actionStillCurrent = !explicitStatus
+                    boolean actionStillCurrent = scheduledEveningRound || !explicitStatus
                             || isCurrentManualAction(requestedStatus, manualActionRevisionAtDispatch);
                     if (actionStillCurrent) {
                         appearanceTracker.mark(eventTrackKey, predicted, System.currentTimeMillis());
@@ -892,8 +900,8 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
         // or deliberately adjusted for an unrelated SDK/license check; forwarding
         // it would save today's attendance under the wrong calendar date.
         PersonEventRequest request = new PersonEventRequest(detected, recognized, finalPersonId, name, confidence, imageBase64, isAttendance, null);
-        final boolean explicitStatus = isAttendanceStatus(requestedStatus);
-        if (explicitStatus) request.setStatus(requestedStatus);
+        final boolean explicitStatus = scheduledEveningRound || isAttendanceStatus(requestedStatus);
+        if (explicitStatus) request.setStatus(scheduledEveningRound ? "CHECK_IN" : requestedStatus);
         request.setModeAtCreation(explicitStatus ? "manual" : "automatic");
         String requestDeviceId = null;
         try {
@@ -928,14 +936,14 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
         // background. This keeps online and offline capture equally responsive.
         final String previousStatus = dbManager.getAttendanceStateStatus(finalPersonId, localUid, name);
         final String previousTimestamp = dbManager.getLastAttendanceTimestamp(finalPersonId, localUid, name);
-        final String optimisticStatus = explicitStatus
-                ? requestedStatus
-                : dbManager.predictNextAttendanceStatus(finalPersonId, localUid, name);
+        final String optimisticStatus = scheduledEveningRound
+                ? "CHECK_IN"
+                : explicitStatus ? requestedStatus : dbManager.predictNextAttendanceStatus(finalPersonId, localUid, name);
         // Persist before the request. If the process dies or the response is lost,
         // WorkManager retries the exact same idempotency key.
         final long pendingQueueId = dbManager.insertAttendanceQueueJpeg(
                 finalPersonId, localUid, name, timestamp, optimisticStatus, retryImageJpeg, false, explicitStatus);
-        final boolean optimisticActionStillCurrent = !explicitStatus
+        final boolean optimisticActionStillCurrent = scheduledEveningRound || !explicitStatus
                 || isCurrentManualAction(requestedStatus, manualActionRevisionAtDispatch);
         final boolean waitForHostelServerGreeting = isHostelBusinessSelected();
         final boolean optimisticFeedbackShown = pendingQueueId > 0
@@ -958,7 +966,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                         boolean serverResultNeedsFeedback =
                                 AttendanceConfirmationPolicy.shouldAnnounceServerResult(
                                         optimisticStatus, status, optimisticFeedbackShown);
-                        boolean actionStillCurrent = !explicitStatus
+                        boolean actionStillCurrent = scheduledEveningRound || !explicitStatus
                                 || isCurrentManualAction(requestedStatus, manualActionRevisionAtDispatch);
                         if (actionStillCurrent && serverResultNeedsFeedback) {
                             appearanceTracker.mark(eventTrackKey, status, System.currentTimeMillis());
@@ -999,7 +1007,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                                         greeting.getLatestStatus(), greeting.getLatestTimestamp());
                             }
                         } catch (Exception ignored) {}
-                        boolean actionStillCurrent = !explicitStatus
+                        boolean actionStillCurrent = scheduledEveningRound || !explicitStatus
                                 || isCurrentManualAction(requestedStatus, manualActionRevisionAtDispatch);
                         if (triggerUiEffects && actionStillCurrent) {
                             String markedStatus = greeting.getStatus();
@@ -1771,10 +1779,18 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                         cooldown = prefs.getInt("cooldown_seconds", 30);
                     } catch (Exception ignored) {}
 
-                    final boolean manualAttendanceMode = isManualAttendanceMode();
+                    final android.content.SharedPreferences roundPrefs = SecurePreferences.get(requireContext());
+                    final boolean scheduledEveningRound = isHostelBusinessSelected()
+                            && roundPrefs.getBoolean("hostel_evening_enabled", false)
+                            && HostelEveningWindow.contains(
+                                    trustedAttendanceNowMillis(),
+                                    roundPrefs.getString("hostel_evening_start_time", ""),
+                                    roundPrefs.getString("hostel_evening_end_time", ""),
+                                    roundPrefs.getString("hostel_evening_timezone", ""));
+                    final boolean manualAttendanceMode = scheduledEveningRound || isManualAttendanceMode();
                     final ManualAttendanceActionSelection actionSelectionAtRecognition =
                             manualAttendanceActionSelection;
-                    final String manualAction = actionSelectionAtRecognition.action;
+                    final String manualAction = scheduledEveningRound ? "CHECK_IN" : actionSelectionAtRecognition.action;
                     final long manualActionRevisionAtRecognition = actionSelectionAtRecognition.revision;
                     boolean onlineAtRecognition = false;
                     try {
@@ -1923,7 +1939,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
                     boolean online = onlineAtRecognition;
 
-                    if (manualAttendanceMode
+                    if (manualAttendanceMode && !scheduledEveningRound
                             && !isCurrentManualAction(
                                     manualAction, manualActionRevisionAtRecognition)) {
                         return;
@@ -1936,7 +1952,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                         List<String> markedNames = new java.util.ArrayList<>();
                         List<String> markedStatuses = new java.util.ArrayList<>();
                         for (RecognizedFaceMatch match : readyToMark) {
-                            if (manualAttendanceMode
+                            if (manualAttendanceMode && !scheduledEveningRound
                                     && !isCurrentManualAction(
                                             manualAction, manualActionRevisionAtRecognition)) {
                                 break;
@@ -1949,7 +1965,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                                     timestamp, predicted, finalProcessed, false,
                                     manualAttendanceMode);
                             String trackKey = attendanceTrackKey(match.personId, match.localUid, match.person.name);
-                            boolean actionStillCurrent = !manualAttendanceMode
+                            boolean actionStillCurrent = scheduledEveningRound || !manualAttendanceMode
                                     || isCurrentManualAction(
                                             manualAction, manualActionRevisionAtRecognition);
                             if (actionStillCurrent) {
@@ -1979,7 +1995,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                             String predicted = dbManager.predictNextAttendanceStatus(
                                     single.personId, single.localUid, single.person.name);
                             appearanceTracker.markPending(trackKey, predicted, currentTime);
-                            if (manualAttendanceMode
+                            if (manualAttendanceMode && !scheduledEveningRound
                                     && !isCurrentManualAction(
                                             manualAction, manualActionRevisionAtRecognition)) {
                                 appearanceTracker.clearMark(trackKey);
@@ -1996,7 +2012,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                                 String predicted = dbManager.predictNextAttendanceStatus(
                                         match.personId, match.localUid, match.person.name);
                                 appearanceTracker.markPending(trackKey, predicted, currentTime);
-                                if (manualAttendanceMode
+                                if (manualAttendanceMode && !scheduledEveningRound
                                         && !isCurrentManualAction(
                                                 manualAction, manualActionRevisionAtRecognition)) {
                                     appearanceTracker.clearMark(trackKey);

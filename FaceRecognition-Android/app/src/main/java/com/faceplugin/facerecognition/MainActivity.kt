@@ -962,6 +962,19 @@ class MainActivity : AppCompatActivity() {
                                 }
                                 prefs.edit().putString("attendance_action_mode", mode).apply()
                             }
+                            if (body.has("hostel_evening_attendance") && body.get("hostel_evening_attendance").isJsonObject) {
+                                val evening = body.getAsJsonObject("hostel_evening_attendance")
+                                val edit = prefs.edit().putBoolean(
+                                    "hostel_evening_enabled",
+                                    evening.has("enabled") && !evening.get("enabled").isJsonNull && evening.get("enabled").asBoolean
+                                )
+                                listOf("start_time", "end_time", "timezone").forEach { key ->
+                                    if (evening.has(key) && !evening.get(key).isJsonNull) {
+                                        edit.putString("hostel_evening_$key", evening.get(key).asString)
+                                    }
+                                }
+                                edit.putLong("hostel_evening_settings_synced_at_ms", System.currentTimeMillis()).apply()
+                            }
                         }
                     } catch (_: Exception) {
                     }

@@ -67,6 +67,10 @@ const Settings = () => {
   const [missingCheckoutDeduction, setMissingCheckoutDeduction] = useState(50);
   const [saving, setSaving] = useState(false);
   const [companyShifts, setCompanyShifts] = useState([]);
+  const eveningAttendanceEnabled = hostelBusiness && enabledFeatures.includes('hostel_evening_attendance');
+  const [eveningForm, setEveningForm] = useState({ enabled: false, start_time: '19:00', end_time: '21:00', timezone: 'Asia/Kolkata' });
+  const [savingEvening, setSavingEvening] = useState(false);
+  const [eveningNotice, setEveningNotice] = useState('');
 
   const calculateLateTime = (startTime, graceMins = 15) => {
     if (!startTime || typeof startTime !== 'string' || !startTime.includes(':')) return '—';
@@ -329,6 +333,10 @@ const Settings = () => {
           if (!isNaN(pct)) setMissingCheckoutDeduction(pct);
         }
       }
+      if (eveningAttendanceEnabled) {
+        const eveningRes = await axios.get(`${API_URL}/hostel-evening/config`, { headers: getAuthHeaders() });
+        if (eveningRes.data?.config) setEveningForm((current) => ({ ...current, ...eveningRes.data.config }));
+      }
 
       if (showAttendanceShiftRules) {
         // Fetch active company shifts for Timetable integration preview.
@@ -348,6 +356,21 @@ const Settings = () => {
       }
     } catch (error) {
       console.error("Error fetching settings:", error);
+    }
+  };
+
+  const saveEveningAttendance = async (event) => {
+    event.preventDefault();
+    setSavingEvening(true);
+    setEveningNotice('');
+    try {
+      const response = await axios.put(`${API_URL}/hostel-evening/config`, eveningForm, { headers: getAuthHeaders() });
+      if (response.data?.config) setEveningForm((current) => ({ ...current, ...response.data.config }));
+      setEveningNotice('Evening attendance schedule saved. Devices will refresh this schedule on their next settings sync.');
+    } catch (error) {
+      setEveningNotice(error.response?.data?.error || 'Unable to save the evening attendance schedule.');
+    } finally {
+      setSavingEvening(false);
     }
   };
 
@@ -455,6 +478,25 @@ const Settings = () => {
           <span>{saving ? 'Saving...' : 'Save Changes'}</span>
         </button>}
       </div>
+
+      {eveningAttendanceEnabled && ['vendor_admin', 'admin', 'owner'].includes(user?.role) && (
+        <Section title="Evening hostel attendance" icon={CalendarClock}>
+          <form onSubmit={saveEveningAttendance} className="space-y-4">
+            <p className="text-sm text-slate-600">Residents are scanned again during this window. Scans confirm evening attendance and will not record an exit.</p>
+            <label className="flex items-center gap-3 text-sm font-medium text-slate-800">
+              <input type="checkbox" checked={!!eveningForm.enabled} onChange={(event) => setEveningForm((current) => ({ ...current, enabled: event.target.checked }))} />
+              Enable scheduled evening round
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <label className="text-sm text-slate-600">Start time<input type="time" required value={eveningForm.start_time || ''} onChange={(event) => setEveningForm((current) => ({ ...current, start_time: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900" /></label>
+              <label className="text-sm text-slate-600">End time<input type="time" required value={eveningForm.end_time || ''} onChange={(event) => setEveningForm((current) => ({ ...current, end_time: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900" /></label>
+              <label className="text-sm text-slate-600">Time zone<input required value={eveningForm.timezone || ''} onChange={(event) => setEveningForm((current) => ({ ...current, timezone: event.target.value }))} placeholder="Asia/Kolkata" className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900" /></label>
+            </div>
+            {eveningNotice && <p role="status" className="text-sm text-slate-700">{eveningNotice}</p>}
+            <button type="submit" disabled={savingEvening} className="rounded-lg bg-blue-600 px-4 py-2 text-white hover:bg-blue-700 disabled:opacity-60">{savingEvening ? 'Saving…' : 'Save evening schedule'}</button>
+          </form>
+        </Section>
+      )}
 
       {['vendor_admin', 'admin', 'owner'].includes(user?.role) && subscription && (
         <Section title="Subscription & Billing" icon={CreditCard}>

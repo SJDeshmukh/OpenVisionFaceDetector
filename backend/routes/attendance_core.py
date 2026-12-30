@@ -4,7 +4,7 @@ import sqlite3
 import uuid
 import numpy as np
 import base64
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 from flask import Blueprint, request, jsonify, g
 
@@ -798,6 +798,39 @@ def person_event(valid_data: PersonEventSchema):
         if requested_event_source == AttendanceEventSource.KIOSK_MANUAL.value
         else requested_event_source
     )
+    # Resolve the historical evening schedule before applying the tenant's
+    # ordinary manual/automatic action policy.
+    evening_round = None
+    evening_config = None
+    aware_event_time = None
+    if (
+        person_id and vendor_id_to_check
+        and "hostel_evening_attendance" in enabled_features
+        and vendor_vertical(g.vendor_id) == "hostel"
+    ):
+        try:
+            from zoneinfo import ZoneInfo
+            from services.hostel_evening_store import schedule_at
+            event_zone = (
+                ZoneInfo(valid_data.source_timezone)
+                if valid_data.timestamp and valid_data.source_timezone else timezone.utc
+            )
+            aware_event_time = current_time_obj.replace(tzinfo=event_zone).astimezone(timezone.utc)
+            evening_config = schedule_at(c, vendor_id_to_check, aware_event_time)
+            if evening_config and evening_config.get("enabled"):
+                from services.hostel_evening_window import evening_round_date
+                evening_round = evening_round_date(
+                    aware_event_time, evening_config["start_time"],
+                    evening_config["end_time"], evening_config["timezone"],
+                )
+        except Exception:
+            logger.exception("Unable to resolve hostel evening attendance schedule")
+            conn.close()
+            return jsonify({
+                "error": "Evening attendance schedule could not be verified",
+                "code": "EVENING_SCHEDULE_UNAVAILABLE",
+                "accepted": False,
+            }), 503
     current_attendance_action_mode = "automatic"
     if vendor_id_to_check:
         try:
@@ -851,6 +884,7 @@ def person_event(valid_data: PersonEventSchema):
         and declared_mode == "manual"
         and provided_status in ("CHECK_IN", "CHECK_OUT")
         and not manual_kiosk_mode
+        and evening_round is None
     ):
         latest_status, latest_timestamp = latest_person_state(
             c, vendor_id_to_check, person_id
@@ -878,6 +912,11 @@ def person_event(valid_data: PersonEventSchema):
         AttendanceEventSource.KIOSK_MANUAL.value
         if manual_kiosk_mode else client_event_source
     )
+    if evening_round is not None:
+        # The scheduled round defines the action, even when the tenant usually
+        # uses manual check-in/check-out mode.
+        manual_kiosk_mode = False
+        event_source = AttendanceEventSource.KIOSK.value
 
     hostel_movement_mode = bool(
         person_id and vendor_id_to_check and
@@ -950,6 +989,36 @@ def person_event(valid_data: PersonEventSchema):
                 "accepted": True,
                 "event_id": existing_event.event_id,
                 "completed_leave_id": completed_leave_id,
+            })
+
+    # Only one evening check-in is allowed per resident and round. Do this
+    # idempotency check before normal state derivation so repeated scans do
+    # not create multiple check-in events. The first evening scan always flows
+    # through attendance ingestion below, even when the resident was already
+    # marked inside earlier in the day.
+    if evening_round is not None:
+        c.execute(
+            """SELECT verified_at_utc FROM hostel_evening_verifications
+               WHERE vendor_id = ? AND person_id = ? AND round_date = ?
+               LIMIT 1""",
+            (vendor_id_to_check, person_id, evening_round.isoformat()),
+        )
+        existing_verification = c.fetchone()
+        if existing_verification:
+            latest_status, latest_timestamp = latest_person_state(
+                c, vendor_id_to_check, person_id
+            )
+            conn.close()
+            return jsonify({
+                "speak": True,
+                "text": f"{name}: Evening attendance already recorded",
+                "status": "CHECK_IN",
+                "latest_status": latest_status or "CHECK_IN",
+                "latest_timestamp": latest_timestamp or existing_verification[0],
+                "person_id": person_id,
+                "accepted": True,
+                "evening_verified": True,
+                "duplicate": True,
             })
 
     if manual_kiosk_mode and manual_action_status not in ("CHECK_IN", "CHECK_OUT"):
@@ -1091,12 +1160,15 @@ def person_event(valid_data: PersonEventSchema):
             current_attendance_date=shift_policy.attendance_date(current_time_obj),
         )
 
+    if evening_round is not None:
+        new_status = "CHECK_IN"
+
     activity_name, activity_type = shift_policy.name or "Work", "Work"
     # (Simplified activity/shift logic for core split - should be fully migrated from monolithic)
     # Full shift matching logic here...
     
     # Cooldown Check: only apply for live punches (not offline replay sync)
-    if last_record and not valid_data.timestamp and not manual_kiosk_mode:
+    if last_record and not valid_data.timestamp and not manual_kiosk_mode and evening_round is None:
         try:
             lts = parse_db_datetime(last_record['timestamp'])
             cooldown_key = f"cooldown_vendor_{vendor_id_to_check}" if vendor_id_to_check else "cooldown"
@@ -1250,6 +1322,14 @@ def person_event(valid_data: PersonEventSchema):
                 },
             ),
         )
+        if evening_round is not None:
+            from services.hostel_evening_store import record_verification
+            verification_id = valid_data.source_event_id or str(uuid.uuid4())
+            record_verification(
+                c, vendor_id_to_check, person_id, aware_event_time,
+                datetime.now(timezone.utc),
+                verification_id, curr_dev_id,
+            )
         event_timestamp = current_time_obj.isoformat(timespec="milliseconds")
         latest_status = new_status
         latest_timestamp = event_timestamp
@@ -1325,6 +1405,11 @@ def person_event(valid_data: PersonEventSchema):
                 "captured_image": captured_image,
             }
             socketio.emit('attendance_updated', ev, room=f"vendor_{vendor_id_to_check}")
+            if evening_round is not None:
+                socketio.emit('hostel_evening_updated', {
+                    "vendor_id": vendor_id_to_check,
+                    "round_date": evening_round.isoformat(),
+                }, room=f"vendor_{vendor_id_to_check}")
 
         # Push notification to parent (fire-and-forget, never blocks response)
         if (

@@ -123,6 +123,10 @@ const Dashboard = () => {
   const [deptData, setDeptData] = useState([]);
   const [shiftSummary, setShiftSummary] = useState([]);
   const [shiftSelection, setShiftSelection] = useState('auto');
+  const eveningAttendanceEnabled = isHostel
+    && user?.features?.includes('hostel_evening_attendance')
+    && ['super_admin', 'vendor_admin', 'admin', 'owner'].includes(user?.role);
+  const [eveningStats, setEveningStats] = useState(null);
   const [dashboardNow, setDashboardNow] = useState(() => new Date());
   const [subscription, setSubscription] = useState(null);
   const [error, setError] = useState(null);
@@ -278,6 +282,25 @@ const Dashboard = () => {
   }, [logout, user, socket]);
 
   useEffect(() => {
+    if (!eveningAttendanceEnabled) { setEveningStats(null); return undefined; }
+    let active = true;
+    const refresh = () => axios.get(`${API_URL}/hostel-evening/summary`)
+      .then((response) => { if (active) setEveningStats(response.data); })
+      .catch((requestError) => console.warn('Unable to refresh evening attendance summary', requestError));
+    refresh();
+    const timer = window.setInterval(refresh, 30000);
+    const onRoundUpdated = (event) => {
+      if (String(event?.vendor_id) === String(user?.vendor_id)) refresh();
+    };
+    socket?.on('hostel_evening_updated', onRoundUpdated);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      socket?.off('hostel_evening_updated', onRoundUpdated);
+    };
+  }, [eveningAttendanceEnabled, socket, user?.vendor_id]);
+
+  useEffect(() => {
     if (activeTab === 'plan') {
       axios.get(`${API_URL}/vendor/subscription`)
         .then(res => setSubscription(res.data))
@@ -343,6 +366,25 @@ const Dashboard = () => {
             Track Returns <Zap size={16} />
           </button>
         </div>
+      )}
+
+      {eveningAttendanceEnabled && eveningStats?.enabled && (
+        <section className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-5 shadow-sm" aria-live="polite">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-semibold text-slate-900">Evening hostel attendance</h2>
+              <p className="text-sm text-slate-600">{eveningStats.active_now ? 'Round is open' : 'Scheduled round'} · {eveningStats.start_time}–{eveningStats.end_time} · {eveningStats.timezone} · {eveningStats.round_date}</p>
+            </div>
+            <button type="button" onClick={() => navigate('/attendance')} className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700">View attendance</button>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {[['Verified', eveningStats.verified], ['Inside now', eveningStats.inside], ['On approved leave', eveningStats.on_leave], ['Not yet verified', eveningStats.not_verified]].map(([label, value]) => (
+              <div key={label} className="rounded-lg border border-indigo-100 bg-white p-3">
+                <div className="text-xs text-slate-500">{label}</div><div className="mt-1 text-xl font-bold text-slate-900">{value}</div>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {activeTab === 'overview' ? (
