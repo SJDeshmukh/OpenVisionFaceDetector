@@ -3010,11 +3010,14 @@ def admin_approve_request():
             actor_id=staff.get("id"),
             actor_name=f"{staff.get('name') or role} (Admin override)" if is_override else (staff.get("name") or role),
             metadata={"ip": request.remote_addr, "department": staff.get("department"), "override": is_override},
+            expected_stage_id=data.get("expected_stage_id"),
         )
         _notify_parent_when_current(conn, vendor_id, request_row)
+        next_stage = None
         if action == "approved":
             new_steps = snapshot_request(conn, vendor_id, request_id)
             nxt_st = current_stage(new_steps)
+            next_stage = nxt_st
             if nxt_st and nxt_st.get("actor_type") == "staff":
                 _send_leave_stage_email_async(vendor_id, request_id, nxt_st)
             elif nxt_st and nxt_st.get("actor_type") == "parent":
@@ -3032,7 +3035,8 @@ def admin_approve_request():
                 notify_leave_event_async(vendor_id, request_id, action)
             except Exception:
                 pass
-        return jsonify({"status": "success"})
+        return jsonify({"status": "success", "decided_stage": stage.get("display_name"),
+                        "next_stage": next_stage.get("display_name") if next_stage else None})
     except (PermissionError, ValueError) as e:
         conn.rollback()
         return jsonify({"error": str(e)}), 409

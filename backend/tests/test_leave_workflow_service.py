@@ -95,6 +95,20 @@ class LeaveWorkflowServiceTests(unittest.TestCase):
         status = self.conn.execute("SELECT final_status FROM leave_requests WHERE id = 10").fetchone()[0]
         self.assertEqual(status, "approved")
 
+    def test_stale_stage_cannot_approve_the_next_stage(self):
+        replace_workflow(self.conn, 1, "Two staff stages", [
+            {"display_name": "Warden", "actor_type": "staff", "role_key": "warden"},
+            {"display_name": "Manager", "actor_type": "staff", "role_key": "manager"},
+        ], "admin")
+        request_row = dict(self.conn.execute("SELECT * FROM leave_requests WHERE id = 10").fetchone())
+        original = current_stage(snapshot_request(self.conn, 1, 10, request_row))
+        decide_current_stage(self.conn, 1, request_row, "approved", actor_type="staff", role_key="admin",
+                             actor_id=4, actor_name="Admin", expected_stage_id=original["id"])
+        with self.assertRaisesRegex(ValueError, "stage has changed"):
+            decide_current_stage(self.conn, 1, request_row, "approved", actor_type="staff", role_key="admin",
+                                 actor_id=4, actor_name="Admin", expected_stage_id=original["id"])
+        self.assertEqual(current_stage(snapshot_request(self.conn, 1, 10))["display_name"], "Manager")
+
     def test_legacy_statuses_are_preserved_in_snapshot(self):
         self.conn.execute(
             "UPDATE leave_requests SET rector_status = 'approved', hod_status = 'pending' WHERE id = 10"

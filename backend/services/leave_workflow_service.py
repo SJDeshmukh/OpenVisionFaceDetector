@@ -367,11 +367,14 @@ def decide_current_stage(
     actor_id,
     actor_name,
     metadata=None,
+    expected_stage_id=None,
 ):
     stages = snapshot_request(conn, vendor_id, request_row["id"], request_row)
     stage = current_stage(stages)
     if not stage:
         raise ValueError("Leave request is not awaiting an approval")
+    if expected_stage_id is not None and str(stage["id"]) != str(expected_stage_id):
+        raise ValueError("The approval stage has changed. Refresh the request before deciding again.")
     if stage["actor_type"] != actor_type:
         raise PermissionError(f"Leave request is awaiting {stage['display_name']} approval")
     if actor_type == "staff" and stage["role_key"] != role_key and role_key not in ("admin", "vendor_admin", "owner", "super_admin"):

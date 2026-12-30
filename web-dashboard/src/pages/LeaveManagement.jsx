@@ -59,6 +59,13 @@ const isSameDayStartTimeInvalid = (startDate, startTime) => {
   return requested <= new Date();
 };
 
+const displayHistoryDate = (value) => {
+  if (!value) return '—';
+  const isoDate = String(value).match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+  const date = new Date(isoDate ? `${isoDate}T00:00:00Z` : value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+};
+
 const LeaveManagement = () => {
   const { user, staffSession, loginAsStaff, logoutStaff } = useAuth();
   const terminology = getBusinessTerminology(user?.vertical);
@@ -110,6 +117,22 @@ const LeaveManagement = () => {
   });
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [previewImage, setPreviewImage] = useState(null);
+  const [selectedHistoryId, setSelectedHistoryId] = useState(null);
+  const historyCloseRef = React.useRef(null);
+  const historyTriggerRef = React.useRef(null);
+
+  useEffect(() => {
+    if (selectedHistoryId === null) return undefined;
+    historyCloseRef.current?.focus();
+    const handleKey = (event) => {
+      if (event.key === 'Escape' && !previewImage) setSelectedHistoryId(null);
+    };
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('keydown', handleKey);
+      historyTriggerRef.current?.focus();
+    };
+  }, [selectedHistoryId, previewImage]);
 
   const handleOpenEdit = (req) => {
     setEditingLeave(req);
@@ -153,6 +176,8 @@ const LeaveManagement = () => {
   };
 
   const [toast, setToast] = useState(null);
+  const [pendingActions, setPendingActions] = useState({});
+  const pendingActionRef = React.useRef(new Set());
   const toastTimeoutRef = React.useRef(null);
 
   const showToast = ({ type = 'info', title, message, subtext, overlap, actionText, onAction, duration = 6000 }) => {
@@ -361,17 +386,31 @@ const LeaveManagement = () => {
     fetchData();
   }, [activeTab, currentRole, statusFilter]);
 
-  const handleAction = async (requestId, action) => {
+  const handleAction = async (req, action) => {
+    const requestId = req.id;
+    if (pendingActionRef.current.has(requestId)) return;
+    pendingActionRef.current.add(requestId);
+    setPendingActions(previous => ({ ...previous, [requestId]: action }));
     try {
-      await axios.post(`${API_URL}/leave/admin/approve`, {
+      const response = await axios.post(`${API_URL}/leave/admin/approve`, {
         request_id: requestId,
         role: currentRole,
         action: action,
+        expected_stage_id: req.current_stage?.id,
         department: staffSession?.department || undefined
       }, staffRequestConfig);
-      fetchData(); // Refresh list
+      const stage = response.data.decided_stage || req.current_stage?.display_name || 'Current stage';
+      showToast({ type: 'success', title: action === 'approved' ? `${stage} approved` : `${stage} rejected`,
+        message: action === 'approved' && response.data.next_stage
+          ? `This request is still pending ${response.data.next_stage} approval.`
+          : action === 'approved' ? 'All approval stages are complete.' : 'The leave request has been rejected.' });
+      await fetchData();
     } catch (err) {
-      alert("Error processing request: " + (err.response?.data?.error || err.message));
+      showToast({ type: 'error', title: 'Unable to process approval', message: err.response?.data?.error || err.message });
+      if (err.response?.status === 409) await fetchData();
+    } finally {
+      pendingActionRef.current.delete(requestId);
+      setPendingActions(previous => { const next = { ...previous }; delete next[requestId]; return next; });
     }
   };
 
@@ -1110,6 +1149,7 @@ const LeaveManagement = () => {
                           )}
                         </div>
                         <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-500 items-center">
+                          {req.current_stage?.display_name && <span className="font-semibold text-blue-700">Awaiting: {req.current_stage.display_name}</span>}
                           <span className="flex items-center gap-1">
                             <FileText size={14} /> {formatLeaveType(req.leave_type)}
                           </span>
@@ -1156,16 +1196,20 @@ const LeaveManagement = () => {
 
                     <div className="flex items-center gap-2 self-end md:self-center">
                       <button
-                        onClick={() => handleAction(req.id, 'rejected')}
-                        className="flex items-center gap-2 px-4 py-2 text-red-600 hover:bg-red-50 rounded-lg border border-red-100 transition-colors"
+                        type="button"
+                        disabled={Boolean(pendingActions[req.id])}
+                        onClick={() => handleAction(req, 'rejected')}
+                        className="flex items-center gap-2 px-4 py-2 text-red-600 hover:bg-red-50 rounded-lg border border-red-100 transition-colors disabled:opacity-50"
                       >
-                        <XCircle size={18} /> Reject
+                        <XCircle size={18} /> {pendingActions[req.id] === 'rejected' ? 'Rejecting…' : 'Reject'}
                       </button>
                       <button
-                        onClick={() => handleAction(req.id, 'approved')}
-                        className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white hover:bg-green-700 rounded-lg shadow-sm transition-colors"
+                        type="button"
+                        disabled={Boolean(pendingActions[req.id])}
+                        onClick={() => handleAction(req, 'approved')}
+                        className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white hover:bg-green-700 rounded-lg shadow-sm transition-colors disabled:opacity-50"
                       >
-                        <CheckCircle size={18} /> Approve
+                        <CheckCircle size={18} /> {pendingActions[req.id] === 'approved' ? 'Approving…' : 'Approve'}
                       </button>
                     </div>
                   </div>
@@ -1178,10 +1222,35 @@ const LeaveManagement = () => {
               </div>
             )
           ) : activeTab === 'history' ? (
-            <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {filteredRequests.length > 0 ? (
                 filteredRequests.map(req => (
-                  <div key={req.id} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                  <React.Fragment key={req.id}>
+                    <button
+                      type="button"
+                      onClick={(event) => { historyTriggerRef.current = event.currentTarget; setSelectedHistoryId(req.id); }}
+                      className="w-full min-w-0 rounded-xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:border-blue-300 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                      aria-label={`View leave details for ${!isRegularUser ? (req.student_name || req.name || req.employee_name || 'resident') : formatLeaveType(req.leave_type)}`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h3 className="truncate font-bold text-slate-800">{!isRegularUser ? (req.student_name || req.name || req.employee_name || '—') : formatLeaveType(req.leave_type)}</h3>
+                          {!isRegularUser && <p className="mt-1 text-sm text-slate-500">{formatLeaveType(req.leave_type)}</p>}
+                        </div>
+                        <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold uppercase ${req.final_status === 'cancelled' || req.cancellation_status === 'approved' ? 'bg-rose-100 text-rose-800' : Number(req.is_cancellation) === 1 && req.cancellation_status === 'pending' ? 'bg-purple-100 text-purple-700' : ['approved', 'completed'].includes(req.final_status) ? 'bg-green-100 text-green-700' : req.final_status === 'rejected' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'}`}>
+                          {req.final_status === 'cancelled' || req.cancellation_status === 'approved' ? 'Cancelled' : Number(req.is_cancellation) === 1 && req.cancellation_status === 'pending' ? 'Cancellation pending' : req.final_status === 'completed' ? 'Returned' : (req.final_status || 'Pending')}
+                        </span>
+                      </div>
+                      <p className="mt-4 flex items-center gap-2 text-sm text-slate-600"><Calendar size={15} className="shrink-0" /> {displayHistoryDate(req.start_date)} – {displayHistoryDate(req.end_date)}</p>
+                      <p className="mt-3 text-xs font-semibold text-blue-600">View details →</p>
+                    </button>
+                  {selectedHistoryId === req.id && (
+                  <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/60 p-3 sm:p-6" onClick={() => setSelectedHistoryId(null)}>
+                  <div role="dialog" aria-modal="true" aria-labelledby={`leave-history-title-${req.id}`} onClick={(event) => event.stopPropagation()} className="max-h-[90vh] w-full max-w-3xl overflow-y-auto bg-white p-5 sm:p-6 rounded-xl border border-slate-200 shadow-xl">
+                    <div className="mb-5 flex items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                      <h2 id={`leave-history-title-${req.id}`} className="text-lg font-bold text-slate-900">Leave details</h2>
+                      <button ref={historyCloseRef} type="button" onClick={() => setSelectedHistoryId(null)} aria-label="Close leave details" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={20} /></button>
+                    </div>
                     <div className="flex justify-between items-start mb-4">
                       <div className="flex items-center gap-3">
                         {!isRegularUser && (
@@ -1199,7 +1268,7 @@ const LeaveManagement = () => {
                                 {formatLeaveType(req.leave_type)}
                               </span>
                             )}
-                            <p className="text-sm text-slate-500">{req.start_date} to {req.end_date}</p>
+                            <p className="text-sm text-slate-500">{displayHistoryDate(req.start_date)} to {displayHistoryDate(req.end_date)}</p>
                           </div>
                         </div>
                       </div>
@@ -1219,7 +1288,7 @@ const LeaveManagement = () => {
                     </div>
 
                     {/* Visual Tracker */}
-                    <div className="flex items-center justify-between mt-6 relative px-4">
+                    <div className="flex items-start justify-between gap-3 overflow-x-auto mt-6 relative px-4 pb-2">
                       {/* Line */}
                       <div className="absolute top-1/2 left-10 right-10 h-0.5 bg-slate-100 -translate-y-1/2 z-0"></div>
 
@@ -1305,7 +1374,7 @@ const LeaveManagement = () => {
                           return (
                             <button
                               type="button"
-                              onClick={() => handleOpenEdit(req)}
+                              onClick={() => { setSelectedHistoryId(null); handleOpenEdit(req); }}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-bold border border-blue-200 transition-colors shrink-0 shadow-2xs"
                             >
                               <Edit2 size={13} /> Edit Leave
@@ -1316,7 +1385,7 @@ const LeaveManagement = () => {
                         {isRegularUser && !['cancelled', 'rejected', 'completed'].includes(req.final_status) && req.cancellation_status !== 'approved' && !(Number(req.is_cancellation) === 1 && req.cancellation_status === 'pending') && (
                           <button
                             type="button"
-                            onClick={() => handleOpenCancelModal(req)}
+                            onClick={() => { setSelectedHistoryId(null); handleOpenCancelModal(req); }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-lg text-xs font-bold border border-rose-200 transition-colors shrink-0 shadow-2xs"
                             title="Request cancellation for this leave ticket"
                           >
@@ -1326,6 +1395,9 @@ const LeaveManagement = () => {
                       </div>
                     </div>
                   </div>
+                  </div>
+                  )}
+                  </React.Fragment>
                 ))
               ) : (
                 <div className="text-center py-12 bg-slate-50 rounded-xl border border-dashed border-slate-300">
