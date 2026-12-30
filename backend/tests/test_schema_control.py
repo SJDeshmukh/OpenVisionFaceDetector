@@ -54,3 +54,11 @@ def test_startup_verify_applies_pending_revisions_automatically():
     assert "ensure_versioned_postgres_schema()" in app
     assert app.index("bootstrap_db()") < app.index("ensure_versioned_postgres_schema()")
     assert app.index("ensure_versioned_postgres_schema()") < app.index("start_background_tasks(app)")
+
+
+def test_startup_migration_failure_is_diagnosable_without_credentials():
+    source = (BACKEND / "database" / "bootstrap.py").read_text(encoding="utf-8")
+
+    assert "_safe_schema_failure_summary(result.stderr)" in source
+    assert "schema startup upgrade failed: %s" in source
+    assert "Do not echo subprocess stderr" not in source

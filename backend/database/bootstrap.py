@@ -1,12 +1,32 @@
 import os
 import json
 import logging
+import re
 import subprocess
 import sys
 from datetime import datetime, date
 from pathlib import Path
 from utils import get_db_connection, _run, ensure_audit_logs_table, logger
 import db_factory
+
+
+def _safe_schema_failure_summary(stderr: str) -> str:
+    """Return the final migration error without leaking connection credentials."""
+    lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
+    if not lines:
+        return "schema controller exited without a diagnostic"
+    summary = lines[-1]
+    summary = re.sub(
+        r"(?i)(postgres(?:ql)?(?:\+[a-z0-9_]+)?://)[^\s/@]+@",
+        r"\1[redacted]@",
+        summary,
+    )
+    summary = re.sub(
+        r"(?i)\b(password|passwd|token|secret|api[_-]?key)(\s*[=:]\s*)[^\s,;]+",
+        r"\1\2[redacted]",
+        summary,
+    )
+    return summary[:1200]
 
 
 def ensure_versioned_postgres_schema():
@@ -35,9 +55,13 @@ def ensure_versioned_postgres_schema():
     if result.stdout:
         logger.info("Schema startup: %s", result.stdout.strip())
     if result.returncode != 0:
-        # Do not echo subprocess stderr: third-party database errors can include
-        # connection details. The schema controller writes a safe diagnostic.
-        logger.error("PostgreSQL schema startup upgrade failed; see Alembic startup output")
+        # Keep the backend fail-closed, but report the actual migration failure
+        # in journalctl. Only the final exception line is emitted, with common
+        # credential forms redacted, because subprocess stderr is captured here.
+        logger.error(
+            "PostgreSQL schema startup upgrade failed: %s",
+            _safe_schema_failure_summary(result.stderr),
+        )
         raise RuntimeError("PostgreSQL schema is not ready for this application version")
     return True
 
