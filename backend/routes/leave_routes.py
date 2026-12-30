@@ -28,6 +28,7 @@ from services.leave_workflow_service import (
     current_stage,
     decide_current_stage,
     get_active_workflow,
+    normalize_stages,
     replace_workflow,
     snapshot_request,
 )
@@ -764,7 +765,47 @@ def _student_branch(row):
     ).strip()
 
 
-def _student_matches_department(request_row, department):
+def _configured_branch_keys(conn, vendor_id):
+    """Resolve configured names and codes to vendor-local branch identities.
+
+    Ambiguous aliases deliberately resolve to None rather than guessing.
+    Legacy installations without the hostel branch table keep text matching.
+    """
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id, name, code FROM hostel_branches WHERE vendor_id = ?", (vendor_id,))
+        rows = cursor.fetchall() or []
+    except Exception as exc:
+        if not getattr(conn, "_is_pg", False) and "no such table" in str(exc).lower():
+            return {}
+        raise
+    aliases = {}
+    for row in rows:
+        branch_id, name, code = row[0], row[1], row[2]
+        for value in (name, code):
+            key = _normalize_dept_key(value)
+            if not key:
+                continue
+            if key in aliases and aliases[key] != branch_id:
+                aliases[key] = None
+            else:
+                aliases[key] = branch_id
+    return aliases
+
+
+def _departments_match(left, right, branch_keys=None):
+    left_key, right_key = _normalize_dept_key(left), _normalize_dept_key(right)
+    if not left_key or not right_key:
+        return False
+    keys = branch_keys or {}
+    if (left_key in keys and keys[left_key] is None) or (right_key in keys and keys[right_key] is None):
+        return False
+    if left_key in keys and right_key in keys:
+        return keys[left_key] == keys[right_key]
+    return left_key == right_key
+
+
+def _student_matches_department(request_row, department, branch_keys=None):
     if not department:
         return False
     target = _normalize_dept_key(department)
@@ -772,12 +813,12 @@ def _student_matches_department(request_row, department):
         return False
 
     student_br = _student_branch(request_row)
-    if student_br and _normalize_dept_key(student_br) == target:
+    if student_br and _departments_match(student_br, department, branch_keys):
         return True
 
     for key in ("student_dept", "student_branch", "department", "branch"):
         val = request_row.get(key)
-        if val and _normalize_dept_key(val) == target:
+        if val and _departments_match(val, department, branch_keys):
             return True
 
     raw = request_row.get("student_custom_data") or request_row.get("custom_data")
@@ -788,7 +829,7 @@ def _student_matches_department(request_row, department):
             custom = {}
         for ckey in ("branch", "Branch", "department", "Department", "stream", "Stream"):
             val = custom.get(ckey)
-            if val and _normalize_dept_key(val) == target:
+            if val and _departments_match(val, department, branch_keys):
                 return True
     return False
 
@@ -911,7 +952,7 @@ def _send_leave_stage_email_async(vendor_id, request_id, stage):
                 reason = str(req.get("reason") or "No reason provided")
                 stage_name = stage.get("display_name") or stage.get("role_key") or "Staff"
                 role_key = stage.get("role_key")
-                dept_scoped = bool(stage.get("department_scoped")) or (role_key == "hod")
+                dept_scoped = bool(stage.get("department_scoped"))
 
                 # 2. Fetch staff approvers with valid emails
                 if is_pg:
@@ -926,6 +967,7 @@ def _send_leave_stage_email_async(vendor_id, request_id, stage):
                     """, (vendor_id, role_key))
                 raw_approvers = c.fetchall() or []
                 approvers = []
+                branch_keys = _configured_branch_keys(conn, vendor_id) if dept_scoped else {}
                 for s_row in raw_approvers:
                     s_dict = get_row_dict(s_row)
                     s_name = s_dict.get("name") if isinstance(s_dict, dict) else s_row[0]
@@ -934,7 +976,7 @@ def _send_leave_stage_email_async(vendor_id, request_id, stage):
                     if not s_email:
                         continue
                     if dept_scoped:
-                        if s_dept and _student_matches_department(req, s_dept):
+                        if s_dept and _student_matches_department(req, s_dept, branch_keys):
                             approvers.append({"name": s_name, "email": s_email})
                     else:
                         approvers.append({"name": s_name, "email": s_email})
@@ -942,7 +984,7 @@ def _send_leave_stage_email_async(vendor_id, request_id, stage):
                 conn.close()
 
             if not approvers:
-                logger.warning(f"No staff email found for stage '{stage_name}' (role={role_key}) in vendor {vendor_id}. Ensure approvers have their email registered in SuperAdmin.")
+                logger.warning(f"No staff email found for stage '{stage_name}' (role={role_key}) in vendor {vendor_id}. Ensure an administrator has configured the approver's email.")
                 return
 
             from services.email_service import send_email
@@ -2622,16 +2664,16 @@ def get_leave_tracking():
     role_error = _require_role("vendor_admin", "admin", "owner", "super_admin", "staff")
     if role_error: return role_error
     
-    role = request.args.get("role", "rector")
+    role = request.args.get("role", "")
     staff = _authenticated_leave_staff(vendor_id, role)
     caller_role = getattr(g, "user_role", None)
-    is_vendor_admin = caller_role in ("vendor_admin", "admin", "owner", "super_admin")
+    is_vendor_admin = caller_role in ("vendor_admin", "admin", "owner", "super_admin") and not request.headers.get("X-Leave-Staff-Token")
     if not staff:
         if is_vendor_admin:
             staff = {"id": None, "name": getattr(g, "username", "Admin"), "role": role or "admin", "department": None}
         else:
             return jsonify({"error": "A valid staff PIN session is required"}), 403
-    dept = (staff.get("department") if staff else None) or request.args.get("department")
+    dept = (staff.get("department") if staff else None) or (request.args.get("department") if is_vendor_admin else None)
     
     conn = get_db_connection()
     c = conn.cursor()
@@ -2641,7 +2683,8 @@ def get_leave_tracking():
         
         # Base query for approved leaves
         query = """
-            SELECT lr.*, f.name as student_name, f.department as student_dept
+            SELECT lr.*, f.name as student_name, f.department as student_dept,
+                   f.custom_data as student_custom_data
             FROM leave_requests lr
             LEFT JOIN faces f ON lr.student_id = f.id
             WHERE lr.vendor_id = ? AND lr.final_status = 'approved'
@@ -2649,38 +2692,26 @@ def get_leave_tracking():
         """
         params = [vendor_id, today - timedelta(days=1), today]
         
-        workflow = get_active_workflow(conn, vendor_id)
-        role_stages = [
-            stage for stage in workflow["stages"]
-            if stage.get("actor_type") == "staff" and stage.get("role_key") == role
-        ]
-        if not role_stages:
-            return jsonify({"error": "This staff role is not part of the active workflow"}), 403
-        is_scoped = any(stage.get("department_scoped") for stage in role_stages) or role == "hod" or bool(dept and role == "hod")
-        if is_scoped and dept:
-            if is_pg:
-                query += """ AND (
-                    LOWER(TRIM(COALESCE(f.department, ''))) = LOWER(TRIM(%s)) OR
-                    LOWER(TRIM(COALESCE(f.custom_data::jsonb->>'department', ''))) = LOWER(TRIM(%s)) OR
-                    LOWER(TRIM(COALESCE(f.custom_data::jsonb->>'branch', ''))) = LOWER(TRIM(%s))
-                )"""
-                params.extend([dept, dept, dept])
-            else:
-                query += """ AND (
-                    LOWER(TRIM(COALESCE(f.department, ''))) = LOWER(TRIM(?)) OR
-                    LOWER(TRIM(COALESCE(json_extract(f.custom_data, '$.department'), ''))) = LOWER(TRIM(?)) OR
-                    LOWER(TRIM(COALESCE(json_extract(f.custom_data, '$.branch'), ''))) = LOWER(TRIM(?))
-                )"""
-                params.extend([dept, dept, dept])
-
         if is_pg:
             query = query.replace('?', '%s')
             
         c.execute(query, tuple(params))
         requests = [get_row_dict(r) for r in c.fetchall()]
+        attach_approval_steps(conn, requests)
+        branch_keys = _configured_branch_keys(conn, vendor_id)
         
         tracking_data = []
         for req in requests:
+            matching = [step for step in req.get("approval_steps", [])
+                        if step.get("actor_type") == "staff" and step.get("role_key") == role]
+            if not is_vendor_admin and not matching:
+                continue
+            scoped = any(step.get("department_scoped") for step in matching)
+            if scoped:
+                if not dept and not is_vendor_admin:
+                    continue
+                if dept and not _student_matches_department(req, dept, branch_keys):
+                    continue
             student_id = req['student_id']
             end_date = req['end_date']
             if isinstance(end_date, str):
@@ -2741,16 +2772,16 @@ def get_admin_pending_requests():
     role_error = _require_role("vendor_admin", "admin", "owner", "super_admin", "staff")
     if role_error: return role_error
     
-    role = request.args.get("role", "rector")
+    role = request.args.get("role", "")
     staff = _authenticated_leave_staff(vendor_id, role)
     caller_role = getattr(g, "user_role", None)
-    is_vendor_admin = caller_role in ("vendor_admin", "admin", "owner", "super_admin")
+    is_vendor_admin = caller_role in ("vendor_admin", "admin", "owner", "super_admin") and not request.headers.get("X-Leave-Staff-Token")
     if not staff:
         if is_vendor_admin:
             staff = {"id": None, "name": getattr(g, "username", "Admin"), "role": role or "admin", "department": None}
         else:
             return jsonify({"error": "A valid staff PIN session is required"}), 403
-    dept = (staff.get("department") if staff else None) or request.args.get("department")
+    dept = (staff.get("department") if staff else None) or (request.args.get("department") if is_vendor_admin else None)
     
     conn = get_db_connection()
     c = conn.cursor()
@@ -2777,12 +2808,13 @@ def get_admin_pending_requests():
         rows = [get_row_dict(r) for r in c.fetchall()]
         attach_approval_steps(conn, rows)
 
-        # Retrieve all branches configured with an active HOD
+        # Retrieve all configured approvers for workflow-specific warnings.
         if is_pg:
-            c.execute("SELECT LOWER(TRIM(department)) FROM leave_staff WHERE vendor_id = %s AND LOWER(TRIM(role)) = 'hod' AND department IS NOT NULL AND department <> ''", (vendor_id,))
+            c.execute("SELECT role, department FROM leave_staff WHERE vendor_id = %s", (vendor_id,))
         else:
-            c.execute("SELECT LOWER(TRIM(department)) FROM leave_staff WHERE vendor_id = ? AND LOWER(TRIM(role)) = 'hod' AND department IS NOT NULL AND department <> ''", (vendor_id,))
-        configured_hod_branches = {_normalize_dept_key(r[0]) for r in (c.fetchall() or []) if r[0]}
+            c.execute("SELECT role, department FROM leave_staff WHERE vendor_id = ?", (vendor_id,))
+        configured_approvers = [(r[0], r[1]) for r in (c.fetchall() or [])]
+        branch_keys = _configured_branch_keys(conn, vendor_id)
 
         pending = []
         for row in rows:
@@ -2792,23 +2824,25 @@ def get_admin_pending_requests():
             student_br = _student_branch(row)
             row["student_branch"] = student_br
 
-            # If current stage is HOD, verify that an HOD is configured for this student's branch
-            if stage.get("role_key") == "hod":
-                norm_br = _normalize_dept_key(student_br)
-                has_hod = norm_br in configured_hod_branches if norm_br else False
-                if not has_hod:
-                    row["unassigned_hod"] = True
-                    row["no_hod_configured"] = True
-                    row["hod_warning"] = f"No HOD is configured for branch '{student_br or 'Unassigned'}'"
+            stage_role = stage.get("role_key")
+            is_scoped = bool(stage.get("department_scoped"))
+            has_approver = any(
+                str(assigned_role or '').lower() == str(stage_role or '').lower()
+                and (not is_scoped or _student_matches_department(row, branch, branch_keys))
+                for assigned_role, branch in configured_approvers
+            )
+            if not has_approver:
+                row["no_approver_configured"] = True
+                row["approver_warning"] = f"No {stage.get('display_name') or 'approver'} configured" + (f" for branch '{student_br or 'Unassigned'}'" if is_scoped else '')
 
             if not is_vendor_admin or (role and role not in ("vendor_admin", "admin", "owner", "super_admin", "all")):
                 if stage.get("role_key") != role:
                     continue
 
-            is_hod_or_scoped = bool(stage.get("department_scoped")) or stage.get("role_key") == "hod" or role == "hod"
+            is_hod_or_scoped = bool(stage.get("department_scoped"))
             if is_hod_or_scoped:
                 if dept:
-                    if not _student_matches_department(row, dept):
+                    if not _student_matches_department(row, dept, branch_keys):
                         continue
                 elif not is_vendor_admin:
                     continue
@@ -2834,13 +2868,13 @@ def get_admin_leave_history():
         return jsonify({"error": "Role required"}), 400
     staff = _authenticated_leave_staff(vendor_id, role)
     caller_role = getattr(g, "user_role", None)
-    is_vendor_admin = caller_role in ("vendor_admin", "admin", "owner", "super_admin")
+    is_vendor_admin = caller_role in ("vendor_admin", "admin", "owner", "super_admin") and not request.headers.get("X-Leave-Staff-Token")
     if not staff:
         if is_vendor_admin:
             staff = {"id": None, "name": getattr(g, "username", "Admin"), "role": role or "admin", "department": None}
         else:
             return jsonify({"error": "A valid staff PIN session is required"}), 403
-    dept = (staff.get("department") if staff else None) or request.args.get("department")
+    dept = (staff.get("department") if staff else None) or (request.args.get("department") if is_vendor_admin else None)
         
     conn = get_db_connection()
     c = conn.cursor()
@@ -2870,11 +2904,14 @@ def get_admin_leave_history():
         rows = [get_row_dict(r) for r in c.fetchall()]
         attach_approval_steps(conn, rows)
         filtered = []
+        branch_keys = _configured_branch_keys(conn, vendor_id)
         for row in rows:
             matching = [step for step in row.get("approval_steps", []) if step.get("role_key") == role]
             if not matching and role not in ("vendor_admin", "admin", "owner", "super_admin", "all"):
                 continue
-            is_scoped = any(step.get("department_scoped") for step in matching) or role == "hod" or bool(dept and role == "hod")
+            is_scoped = any(step.get("department_scoped") for step in matching)
+            if is_scoped and not dept and not is_vendor_admin:
+                continue
             if is_scoped and dept:
                 # History follows the scope captured with the request, including
                 # requests from an older workflow version.
@@ -2886,7 +2923,7 @@ def get_admin_leave_history():
                 person_data = get_row_dict(person) if person else {}
                 row["student_dept"] = person_data.get("department") if isinstance(person_data, dict) else (person[0] if person else None)
                 row["student_custom_data"] = person_data.get("custom_data") if isinstance(person_data, dict) else (person[1] if person else None)
-                if not _student_matches_department(row, dept):
+                if not _student_matches_department(row, dept, branch_keys):
                     continue
             filtered.append(row)
         rows = filtered
@@ -2915,14 +2952,14 @@ def admin_approve_request():
         return jsonify({"error": "Action must be approved or rejected"}), 400
     staff = _authenticated_leave_staff(vendor_id, role)
     caller_role = getattr(g, "user_role", None)
-    is_vendor_admin = caller_role in ("vendor_admin", "admin", "owner", "super_admin")
+    is_vendor_admin = caller_role in ("vendor_admin", "admin", "owner", "super_admin") and not request.headers.get("X-Leave-Staff-Token")
     if not staff:
         if is_vendor_admin:
             staff = {"id": None, "name": getattr(g, "username", "Admin"), "role": role or "admin", "department": None}
         else:
             return jsonify({"error": "A valid staff PIN session is required"}), 403
 
-    dept = (staff.get("department") if staff else None) or data.get("department") or request.args.get("department")
+    dept = (staff.get("department") if staff else None) or ((data.get("department") or request.args.get("department")) if is_vendor_admin else None)
 
     conn = get_db_connection()
     c = conn.cursor()
@@ -2954,8 +2991,11 @@ def admin_approve_request():
         if not is_vendor_admin and stage.get("role_key") != role:
             waiting_for = stage.get("display_name") if stage else "another stage"
             return jsonify({"error": f"Leave request is awaiting {waiting_for} approval"}), 409
-        is_hod_or_scoped = bool(stage.get("department_scoped")) or stage.get("role_key") == "hod" or role == "hod"
-        if is_hod_or_scoped and dept and not _student_matches_department(request_row, dept):
+        is_hod_or_scoped = bool(stage.get("department_scoped"))
+        if is_hod_or_scoped and not dept and not is_vendor_admin:
+            return jsonify({"error": "Your staff account has no assigned branch"}), 403
+        branch_keys = _configured_branch_keys(conn, vendor_id) if is_hod_or_scoped else {}
+        if is_hod_or_scoped and dept and not _student_matches_department(request_row, dept, branch_keys):
             student_b = _student_branch(request_row) or "another branch"
             return jsonify({"error": f"This request is for branch '{student_b}' and outside your assigned branch '{dept}'"}), 403
 
@@ -3140,10 +3180,47 @@ def get_staff_session():
     return jsonify({"status": "success", "staff": staff})
 
 
+def _uncovered_pending_approvals(conn, vendor_id, staff_id, role, department, branch_keys):
+    """Count pending requests that would lose their last matching approver."""
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT department FROM leave_staff
+             WHERE vendor_id = ? AND LOWER(TRIM(role)) = LOWER(TRIM(?)) AND id <> ?""",
+        (vendor_id, role, staff_id),
+    )
+    alternatives = [row[0] for row in cursor.fetchall()]
+    cursor.execute(
+        """SELECT s.department_scoped, f.department, f.custom_data
+             FROM leave_request_stages s
+             JOIN leave_requests r ON r.id = s.request_id AND r.vendor_id = s.vendor_id
+             LEFT JOIN faces f ON f.id = r.student_id AND f.vendor_id = r.vendor_id
+            WHERE s.vendor_id = ? AND r.final_status = 'pending'
+              AND s.actor_type = 'staff' AND s.status = 'pending'
+              AND LOWER(TRIM(s.role_key)) = LOWER(TRIM(?))""",
+        (vendor_id, role),
+    )
+    uncovered = 0
+    for scoped, student_dept, custom_data in cursor.fetchall():
+        scoped = bool(scoped)
+        student = {"student_dept": student_dept, "student_custom_data": custom_data}
+        if scoped and not _student_matches_department(student, department, branch_keys):
+            continue
+        if not scoped and alternatives:
+            continue
+        if scoped and any(_student_matches_department(student, alt, branch_keys) for alt in alternatives):
+            continue
+        uncovered += 1
+    return uncovered
+
+
 @leave_bp.route("/admin/staff", methods=["GET", "POST", "PUT", "DELETE"], strict_slashes=False)
 def manage_staff():
     vendor_id, error = authenticate_vendor_access()
     if error: return error
+    if not vendor_id:
+        return jsonify({"error": "Vendor context is required"}), 400
+    if request.headers.get("X-Leave-Staff-Token"):
+        return jsonify({"error": "Exit the staff session to manage approvers"}), 403
     role_error = _require_role("vendor_admin", "admin", "owner", "super_admin")
     if role_error: return role_error
     
@@ -3171,11 +3248,11 @@ def manage_staff():
             
         elif request.method == "POST":
             data = request.json or {}
-            name = data.get("name")
+            name = str(data.get("name") or "").strip()
             email = str(data.get("email") or "").strip() or None
-            role = data.get("role")
-            pin = data.get("pin")
-            department = data.get("department")
+            role = str(data.get("role") or "").strip()
+            pin = str(data.get("pin") or "").strip()
+            department = str(data.get("department") or "").strip() or None
             try:
                 navbar_items = serialize_staff_nav_items_for_features(
                     data.get("navbar_items"), vendor_features,
@@ -3185,6 +3262,8 @@ def manage_staff():
             
             if not all([name, role, pin]):
                 return jsonify({"error": "Missing required fields"}), 400
+            if not pin.isdigit() or len(pin) != 4:
+                return jsonify({"error": "PIN must contain exactly 4 digits"}), 400
                 
             workflow = get_active_workflow(conn, vendor_id)
             matching_stages = [
@@ -3195,15 +3274,18 @@ def manage_staff():
                 return jsonify({"error": "Role is not part of the active approval workflow"}), 400
 
             # Department-scoped roles require one approver per department.
-            if any(stage.get("department_scoped") for stage in matching_stages) or role == "hod":
+            if any(stage.get("department_scoped") for stage in matching_stages):
                 if not department:
                     return jsonify({"error": "Department required for this role"}), 400
                 if is_pg:
-                    c.execute("SELECT id FROM leave_staff WHERE vendor_id = %s AND LOWER(TRIM(department)) = LOWER(TRIM(%s)) AND role = %s", (vendor_id, department, role))
+                    c.execute("SELECT id, department FROM leave_staff WHERE vendor_id = %s AND LOWER(TRIM(role)) = LOWER(TRIM(%s))", (vendor_id, role))
                 else:
-                    c.execute("SELECT id FROM leave_staff WHERE vendor_id = ? AND LOWER(TRIM(department)) = LOWER(TRIM(?)) AND role = ?", (vendor_id, department, role))
-                if c.fetchone():
+                    c.execute("SELECT id, department FROM leave_staff WHERE vendor_id = ? AND LOWER(TRIM(role)) = LOWER(TRIM(?))", (vendor_id, role))
+                branch_keys = _configured_branch_keys(conn, vendor_id)
+                if any(_departments_match(row[1], department, branch_keys) for row in c.fetchall()):
                     return jsonify({"error": f"An approver for this role is already assigned to {department}"}), 409
+            else:
+                department = None
 
             # Check for duplicate PIN
             if is_pg:
@@ -3287,7 +3369,7 @@ def manage_staff():
                 if not matching_stages:
                     return jsonify({"error": "Role is not part of the active approval workflow"}), 400
 
-                department_scoped = any(stage.get("department_scoped") for stage in matching_stages) or role == "hod"
+                department_scoped = any(stage.get("department_scoped") for stage in matching_stages)
                 if department_scoped and not department:
                     return jsonify({"error": "Department required for this role"}), 400
                 if not department_scoped:
@@ -3296,16 +3378,28 @@ def manage_staff():
             if profile_update and department_scoped:
                 if is_pg:
                     c.execute(
-                        "SELECT id FROM leave_staff WHERE vendor_id = %s AND LOWER(TRIM(department)) = LOWER(TRIM(%s)) AND role = %s AND id <> %s",
-                        (vendor_id, department, role, staff_id),
+                        "SELECT id, department FROM leave_staff WHERE vendor_id = %s AND LOWER(TRIM(role)) = LOWER(TRIM(%s)) AND id <> %s",
+                        (vendor_id, role, staff_id),
                     )
                 else:
                     c.execute(
-                        "SELECT id FROM leave_staff WHERE vendor_id = ? AND LOWER(TRIM(department)) = LOWER(TRIM(?)) AND role = ? AND id <> ?",
-                        (vendor_id, department, role, staff_id),
+                        "SELECT id, department FROM leave_staff WHERE vendor_id = ? AND LOWER(TRIM(role)) = LOWER(TRIM(?)) AND id <> ?",
+                        (vendor_id, role, staff_id),
                     )
-                if c.fetchone():
+                branch_keys = _configured_branch_keys(conn, vendor_id)
+                if any(_departments_match(row[1], department, branch_keys) for row in c.fetchall()):
                     return jsonify({"error": f"An approver for this role is already assigned to {department}"}), 409
+
+            previous_role = current.get("role")
+            previous_department = current.get("department")
+            branch_keys = _configured_branch_keys(conn, vendor_id)
+            scope_changed = (str(previous_role).lower() != role.lower() or
+                             bool(previous_department) != bool(department) or
+                             (previous_department and department and not _departments_match(previous_department, department, branch_keys)))
+            if profile_update and scope_changed:
+                uncovered = _uncovered_pending_approvals(conn, vendor_id, staff_id, previous_role, previous_department, branch_keys)
+                if uncovered:
+                    return jsonify({"error": f"This change would leave {uncovered} pending request(s) without an approver. Keep this role and branch or resolve those requests first."}), 409
 
             if profile_update:
                 if is_pg:
@@ -3374,6 +3468,14 @@ def manage_staff():
             
         elif request.method == "DELETE":
             staff_id = request.args.get("id")
+            c.execute("SELECT role, department FROM leave_staff WHERE id = ? AND vendor_id = ?", (staff_id, vendor_id))
+            existing = c.fetchone()
+            if not existing:
+                return jsonify({"error": "Staff member not found"}), 404
+            branch_keys = _configured_branch_keys(conn, vendor_id)
+            uncovered = _uncovered_pending_approvals(conn, vendor_id, staff_id, existing[0], existing[1], branch_keys)
+            if uncovered:
+                return jsonify({"error": f"Cannot remove the last approver for {uncovered} pending request(s). Resolve them or assign another approver first."}), 409
             if is_pg:
                 c.execute("DELETE FROM leave_staff WHERE id = %s AND vendor_id = %s", (staff_id, vendor_id))
             else:
@@ -3396,27 +3498,54 @@ def manage_leave_workflow():
     vendor_id, error = authenticate_vendor_access()
     if error:
         return error
+    if not vendor_id:
+        return jsonify({"error": "Vendor context is required"}), 400
     conn = get_db_connection()
     try:
         if request.method == "GET":
             return jsonify({"workflow": get_active_workflow(conn, vendor_id)})
 
-        # Workflow configuration can only be modified by super_admin
-        if getattr(g, "user_role", None) != "super_admin":
-            return jsonify({"error": "Workflow configuration can only be modified by SuperAdmin."}), 403
+        role_error = _require_role("vendor_admin", "admin", "owner", "super_admin")
+        if role_error:
+            return role_error
+        if request.headers.get("X-Leave-Staff-Token"):
+            return jsonify({"error": "Exit the staff session to configure the workflow"}), 403
 
         payload = request.get_json(silent=True) or {}
         try:
+            stages = normalize_stages(payload.get("stages"))
+            old = get_active_workflow(conn, vendor_id)
+            old_roles = {stage["role_key"] for stage in old["stages"] if stage.get("actor_type") == "staff"}
+            new_roles = {stage["role_key"] for stage in stages if stage.get("actor_type") == "staff"}
+            removed_roles = old_roles - new_roles
+            if removed_roles:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT DISTINCT s.role_key FROM leave_request_stages s
+                         JOIN leave_requests r ON r.id = s.request_id AND r.vendor_id = s.vendor_id
+                        WHERE s.vendor_id = ? AND r.final_status = 'pending'
+                          AND s.actor_type = 'staff' AND s.status = 'pending'""",
+                    (vendor_id,),
+                )
+                blocked = sorted(removed_roles.intersection(row[0] for row in cursor.fetchall()))
+                if blocked:
+                    return jsonify({"error": "Cannot remove workflow roles with pending leave requests: " + ", ".join(blocked)}), 409
             workflow = replace_workflow(
                 conn,
                 vendor_id,
                 payload.get("name") or "Leave Approval",
-                payload.get("stages"),
+                stages,
                 getattr(g, "username", None) or "administrator",
             )
         except ValueError as exc:
             conn.rollback()
             return jsonify({"error": str(exc)}), 400
+        log_audit(
+            "leave_workflow_updated",
+            {"name": workflow.get("name"), "version": workflow.get("version"), "stages": workflow.get("stages")},
+            target_vendor_id=vendor_id,
+            actor=getattr(g, "username", None),
+        )
         return jsonify({
             "status": "success",
             "workflow": workflow,
@@ -3462,6 +3591,8 @@ def get_student_leave_workflow():
 def manage_departments():
     vendor_id, error = authenticate_vendor_access()
     if error: return error
+    if request.headers.get("X-Leave-Staff-Token"):
+        return jsonify({"error": "Exit the staff session to manage branches"}), 403
     role_error = _require_role("vendor_admin", "admin", "owner", "super_admin")
     if role_error: return role_error
     

@@ -87,6 +87,17 @@ class TestHostelBranchService(unittest.TestCase):
     def tearDown(self):
         self.conn.close()
 
+    def test_branch_rename_and_deletion_cannot_orphan_leave_staff(self):
+        branch = create_branch(self.conn, self.vendor_id, {"name": "Software", "code": "SWE"})
+        self.conn.cursor().execute("CREATE TABLE leave_staff (vendor_id INTEGER, department TEXT)")
+        self.conn.cursor().execute("INSERT INTO leave_staff VALUES (?, ?)", (self.vendor_id, "SWE"))
+        with self.assertRaises(HostelAllocationError) as rename:
+            update_branch(self.conn, self.vendor_id, branch["id"], {"code": "SOFT"})
+        self.assertEqual(rename.exception.code, "BRANCH_IN_USE")
+        with self.assertRaises(HostelAllocationError) as deletion:
+            delete_branch(self.conn, self.vendor_id, branch["id"])
+        self.assertEqual(deletion.exception.code, "BRANCH_IN_USE")
+
     def test_branch_crud_and_delete_guard(self):
         cse = create_branch(self.conn, self.vendor_id, {"name": "Computer Engineering", "code": "CSE", "duration_years": 4})
         mca = create_branch(self.conn, self.vendor_id, {"name": "MCA", "duration_years": 2})

@@ -213,6 +213,35 @@ def update_branch(conn, vendor_id: int, branch_id: int, data: dict) -> dict:
     if c.fetchone():
         raise HostelAllocationError(f"Another branch named '{name}' already exists", 409, "DUPLICATE_BRANCH")
 
+    # Resident and leave-staff records on existing installations store branch
+    # labels, not a durable foreign key. Do not silently orphan those records.
+    # A future ID-based migration can lift this restriction after linking them.
+    old_labels = {str(value).strip().casefold() for value in (cur["name"], cur.get("code")) if value}
+    new_labels = {str(value).strip().casefold() for value in (name, code) if value}
+    removed_labels = old_labels - new_labels
+    if removed_labels:
+        c.execute("SELECT department, custom_data FROM faces WHERE vendor_id = ?", (vendor_id,))
+        for dept, raw in c.fetchall() or []:
+            custom = _json(raw, {})
+            values = [dept] + [custom.get(key) for key in ("branch", "Branch", "department", "Department")]
+            if any(str(value or "").strip().casefold() in removed_labels for value in values):
+                raise HostelAllocationError(
+                    "Cannot rename this branch while residents refer to its current name or code. "
+                    "Move those residents to a configured replacement branch first.", 409, "BRANCH_IN_USE",
+                )
+        try:
+            c.execute("SELECT department FROM leave_staff WHERE vendor_id = ?", (vendor_id,))
+            staff_rows = c.fetchall() or []
+        except Exception as exc:
+            if getattr(conn, "_is_pg", False) or "no such table" not in str(exc).lower():
+                raise
+            staff_rows = []
+        if any(str(row[0] or "").strip().casefold() in removed_labels for row in staff_rows):
+            raise HostelAllocationError(
+                "Cannot rename this branch while leave approvers refer to its current name or code. "
+                "Move those approvers to a configured replacement branch first.", 409, "BRANCH_IN_USE",
+            )
+
     c.execute(
         """UPDATE hostel_branches
               SET name = ?, code = ?, duration_years = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
@@ -242,6 +271,15 @@ def delete_branch(conn, vendor_id: int, branch_id: int):
         b_name = _extract_branch_from_row(dept, _json(custom_raw, {})).casefold()
         if b_name in keys:
             raise HostelAllocationError("Cannot delete a branch that still has registered students. Move or delete those students first.", 409, "BRANCH_IN_USE")
+    try:
+        c.execute("SELECT department FROM leave_staff WHERE vendor_id = ?", (vendor_id,))
+        staff_rows = c.fetchall() or []
+    except Exception as exc:
+        if getattr(conn, "_is_pg", False) or "no such table" not in str(exc).lower():
+            raise
+        staff_rows = []
+    if any(str(row[0] or "").strip().casefold() in keys for row in staff_rows):
+        raise HostelAllocationError("Cannot delete a branch while leave approvers are assigned to it.", 409, "BRANCH_IN_USE")
     c.execute("DELETE FROM hostel_branches WHERE id = ? AND vendor_id = ?", (branch_id, vendor_id))
     conn.commit()
 

@@ -30,6 +30,7 @@ import {
 import { getBusinessTerminology, usesStudentRecords, isHostelVertical } from '../lib/businessTerminology';
 import PageLoader from '../components/PageLoader';
 import { confirmDialog } from '../lib/dialogService';
+import LeaveStaffSetup from '../components/LeaveStaffSetup';
 
 const localDateValue = (value = new Date()) => {
   const year = value.getFullYear();
@@ -95,9 +96,8 @@ const LeaveManagement = () => {
   const [studentWorkflow, setStudentWorkflow] = useState(null);
   const [dataError, setDataError] = useState('');
   const [savingWorkflow, setSavingWorkflow] = useState(false);
-  const isSuperAdmin = user?.role === 'super_admin';
   const canViewWorkflow = ['super_admin', 'vendor_admin', 'admin', 'owner', 'rector', 'hod', 'staff'].includes(user?.role) || !isRegularUser;
-  const canConfigureWorkflow = isSuperAdmin;
+  const canConfigureWorkflow = ['super_admin', 'vendor_admin', 'admin', 'owner'].includes(user?.role) && !staffSession;
 
   const [editingLeave, setEditingLeave] = useState(null);
   const [editFormData, setEditFormData] = useState({
@@ -775,7 +775,7 @@ const LeaveManagement = () => {
                   onClick={() => setActiveTab('workflow')}
                   className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${activeTab === 'workflow' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-800'}`}
                 >
-                  Workflow Setup {isSuperAdmin ? '' : '(View Only)'}
+                  Workflow Setup {canConfigureWorkflow ? '' : '(View Only)'}
                 </button>
               )}
             </>
@@ -849,12 +849,12 @@ const LeaveManagement = () => {
         <div className="grid grid-cols-1 gap-4">
           {activeTab === 'workflow' ? (
             <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-6">
-              {!isSuperAdmin && (
+              {!canConfigureWorkflow && (
                 <div className="flex items-center gap-3 p-4 bg-slate-50 border border-slate-200 rounded-xl text-slate-700 text-sm">
                   <ShieldCheck size={20} className="text-blue-600 shrink-0" />
                   <div>
                     <p className="font-bold text-slate-800">Workflow Setup (View Only)</p>
-                    <p className="text-xs text-slate-500">The leave approval workflow hierarchy is centrally managed and locked for this organization.</p>
+                    <p className="text-xs text-slate-500">An organization administrator manages this approval workflow.</p>
                   </div>
                 </div>
               )}
@@ -863,7 +863,7 @@ const LeaveManagement = () => {
                   <label className="block text-sm font-bold text-slate-700 mb-2">Workflow name</label>
                   <input
                     value={workflow?.name || ''}
-                    disabled={!isSuperAdmin}
+                    disabled={!canConfigureWorkflow}
                     onChange={(e) => setWorkflow(prev => ({ ...(prev || { stages: [] }), name: e.target.value }))}
                     className="w-full p-3 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-50 disabled:text-slate-700"
                     placeholder="Student Leave Approval"
@@ -872,7 +872,7 @@ const LeaveManagement = () => {
                     Version {workflow?.version || 'new'} · Changes apply only to newly submitted requests.
                   </p>
                 </div>
-                {isSuperAdmin && (
+                {canConfigureWorkflow && (
                   <button onClick={addWorkflowStage} className="flex items-center justify-center gap-2 px-4 py-3 border border-blue-200 text-blue-700 rounded-lg hover:bg-blue-50 font-bold">
                     <Plus size={18} /> Add Stage
                   </button>
@@ -887,7 +887,7 @@ const LeaveManagement = () => {
                       <label className="text-[10px] uppercase font-bold text-slate-400">Stage name</label>
                       <input
                         value={stage.display_name || ''}
-                        disabled={!isSuperAdmin}
+                        disabled={!canConfigureWorkflow}
                         onChange={(e) => updateWorkflowStage(index, { display_name: e.target.value })}
                         className="w-full p-2 border border-slate-200 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-700"
                       />
@@ -896,7 +896,7 @@ const LeaveManagement = () => {
                       <label className="text-[10px] uppercase font-bold text-slate-400">Approver type</label>
                       <SearchableSelect
                         value={stage.actor_type || 'staff'}
-                        disabled={!isSuperAdmin}
+                        disabled={!canConfigureWorkflow}
                         onChange={(e) => updateWorkflowStage(index, e.target.value === 'parent'
                           ? { actor_type: 'parent', role_key: 'parent', auth_method: 'face', department_scoped: false }
                           : { actor_type: 'staff', role_key: stage.role_key === 'parent' ? `approver_${index + 1}` : stage.role_key, auth_method: 'staff_pin' })}
@@ -910,7 +910,7 @@ const LeaveManagement = () => {
                       <label className="text-[10px] uppercase font-bold text-slate-400">Role key</label>
                       <input
                         value={stage.role_key || ''}
-                        disabled={!isSuperAdmin || stage.actor_type === 'parent'}
+                        disabled={!canConfigureWorkflow || stage.actor_type === 'parent'}
                         onChange={(e) => updateWorkflowStage(index, { role_key: e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '_') })}
                         className="w-full p-2 border border-slate-200 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-700"
                         placeholder="warden"
@@ -919,13 +919,13 @@ const LeaveManagement = () => {
                     <label className="flex items-center gap-2 text-sm text-slate-600 whitespace-nowrap">
                       <input
                         type="checkbox"
-                        disabled={!isSuperAdmin || stage.actor_type === 'parent'}
+                        disabled={!canConfigureWorkflow || stage.actor_type === 'parent'}
                         checked={Boolean(stage.department_scoped)}
                         onChange={(e) => updateWorkflowStage(index, { department_scoped: e.target.checked })}
                       />
                       Department scoped
                     </label>
-                    {isSuperAdmin ? (
+                    {canConfigureWorkflow ? (
                       <div className="flex items-center justify-end gap-1">
                         <button onClick={() => moveWorkflowStage(index, -1)} disabled={index === 0} className="p-2 text-slate-500 hover:bg-white rounded disabled:opacity-30" title="Move up"><ChevronUp size={18} /></button>
                         <button onClick={() => moveWorkflowStage(index, 1)} disabled={index === workflow.stages.length - 1} className="p-2 text-slate-500 hover:bg-white rounded disabled:opacity-30" title="Move down"><ChevronDown size={18} /></button>
@@ -942,7 +942,7 @@ const LeaveManagement = () => {
 
               <div className="flex items-center justify-between border-t border-slate-100 pt-5">
                 <p className="text-xs text-slate-500">Parent stages always require face authentication. Staff stages use an assigned staff PIN session.</p>
-                {isSuperAdmin ? (
+                {canConfigureWorkflow ? (
                   <button onClick={saveWorkflow} disabled={savingWorkflow || !workflow?.stages?.length} className="flex items-center gap-2 px-5 py-3 bg-blue-600 text-white rounded-lg font-bold hover:bg-blue-700 disabled:opacity-50">
                     <Settings size={18} /> {savingWorkflow ? 'Saving...' : 'Save Workflow'}
                   </button>
@@ -952,6 +952,7 @@ const LeaveManagement = () => {
                   </span>
                 )}
               </div>
+              {canConfigureWorkflow && <LeaveStaffSetup workflow={workflow} isHostel={isHostel} />}
             </div>
           ) : activeTab === 'new_request' ? (
             <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
@@ -1097,12 +1098,12 @@ const LeaveManagement = () => {
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="font-bold text-slate-800 text-lg">{req.student_name || req.name || req.employee_name}</h3>
-                          {req.no_hod_configured && (
+                          {req.no_approver_configured && (
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
-                              ⚠ No HOD configured for {req.student_branch || 'branch'}
+                              ⚠ {req.approver_warning || 'No approver configured'}
                             </span>
                           )}
-                          {req.student_branch && !req.no_hod_configured && (
+                          {req.student_branch && !req.no_approver_configured && (
                             <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-600">
                               Branch: {req.student_branch}
                             </span>
@@ -1229,8 +1230,8 @@ const LeaveManagement = () => {
                         captured_face: step.captured_face,
                         actor_type: step.actor_type
                       })) : isStudentFlow ? [
-                        { label: 'Rector', status: req.rector_status },
-                        { label: 'HOD', status: req.hod_status },
+                        { label: 'Approval 1', status: req.rector_status },
+                        { label: 'Approval 2', status: req.hod_status },
                         { label: 'Parent', status: req.parent_status, captured_face: req.parent_captured_face }
                       ] : [
                         { label: 'Supervisor', status: req.rector_status || req.status },

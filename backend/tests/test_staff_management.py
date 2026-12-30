@@ -29,6 +29,7 @@ def _create_db(db_path):
             id INTEGER PRIMARY KEY,
             vendor_id INTEGER NOT NULL,
             name TEXT NOT NULL,
+            email TEXT,
             role TEXT NOT NULL,
             pin TEXT NOT NULL,
             department TEXT,
@@ -36,11 +37,16 @@ def _create_db(db_path):
         )
         """
     )
+    conn.executescript("""
+        CREATE TABLE faces (id INTEGER PRIMARY KEY, vendor_id INTEGER, department TEXT, custom_data TEXT);
+        CREATE TABLE leave_requests (id INTEGER, vendor_id INTEGER, student_id INTEGER, final_status TEXT);
+        CREATE TABLE leave_request_stages (request_id INTEGER, vendor_id INTEGER, actor_type TEXT, role_key TEXT, status TEXT, department_scoped INTEGER);
+    """)
     conn.executemany(
-        "INSERT INTO leave_staff VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO leave_staff VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
-            (1, 7, "Old HOD", "hod", "1234", "Science", json.dumps(["dashboard", "settings", "leave_management"])),
-            (2, 7, "Commerce HOD", "hod", "5678", "Commerce", json.dumps(["dashboard", "leave_management"])),
+            (1, 7, "Old HOD", None, "hod", "1234", "Science", json.dumps(["dashboard", "settings", "leave_management"])),
+            (2, 7, "Commerce HOD", None, "hod", "5678", "Commerce", json.dumps(["dashboard", "leave_management"])),
         ],
     )
     conn.commit()
@@ -108,6 +114,7 @@ def test_staff_role_can_change_from_hod_to_rector(tmp_path, monkeypatch):
     assert payload["staff"] == {
         "id": 1,
         "name": "New Rector",
+        "email": None,
         "role": "rector",
         "pin": "4321",
         "department": None,

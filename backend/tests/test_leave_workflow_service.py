@@ -55,6 +55,14 @@ class LeaveWorkflowServiceTests(unittest.TestCase):
         stages = snapshot_request(self.conn, 1, 10)
         self.assertEqual(current_stage(stages)["display_name"], "Rector")
 
+    def test_vendor_controls_scope_independently_of_role_name(self):
+        workflow = replace_workflow(self.conn, 1, "Custom", [
+            {"display_name": "House Lead", "actor_type": "staff", "role_key": "house_lead", "department_scoped": True},
+            {"display_name": "Campus Director", "actor_type": "staff", "role_key": "hod", "department_scoped": False},
+        ], "admin")
+        self.assertTrue(workflow["stages"][0]["department_scoped"])
+        self.assertFalse(workflow["stages"][1]["department_scoped"])
+
     def test_custom_flow_is_versioned_and_request_snapshot_does_not_change(self):
         replace_workflow(self.conn, 1, "Short", [
             {"display_name": "Warden", "actor_type": "staff", "role_key": "warden"},
