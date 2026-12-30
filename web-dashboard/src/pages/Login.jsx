@@ -121,16 +121,6 @@ const Login = () => {
     if (!user) return;
     if (entryTransitionPending || isAuthTransitioning) return;
 
-    const isManagerRole = ['vendor_admin', 'admin', 'owner'].includes(user?.role);
-    const hasLeaveManagement = Array.isArray(user?.features) && user.features.includes('leave_management');
-
-    // When the organization has leave management, always require the 4-digit PIN
-    // if no staff session is currently active so each staff member can verify their identity!
-    if (isManagerRole && hasLeaveManagement && !staffSession) {
-      setStep(1);
-      return;
-    }
-
     // While awaiting 4-digit PIN input on Step 1, do not auto-redirect away
     if (step === 1) return;
 
@@ -165,12 +155,6 @@ const Login = () => {
     }
     let storedUser = {};
     try { storedUser = JSON.parse(localStorage.getItem('user') || '{}'); } catch { storedUser = {}; }
-    const isManagerRole = ['vendor_admin', 'admin', 'owner'].includes(storedUser?.role);
-    const hasLeaveManagement = Array.isArray(storedUser?.features) && storedUser.features.includes('leave_management');
-    if (isManagerRole && hasLeaveManagement) {
-      setStep(1);
-      return;
-    }
     let target = redirectTarget || roleHomePath({
       ...storedUser,
       role: result.role,

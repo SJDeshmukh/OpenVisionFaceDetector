@@ -290,3 +290,32 @@ def test_non_tuition_student_uses_leave_only_when_feature_is_enabled():
 def test_staff_session_does_not_land_on_disabled_leave_management():
     staff = {"navbar_items": ["dashboard"]}
     assert _redirect_for("admin", "hostel", ["parent_login"], staff=staff) == "/dashboard"
+
+
+@pytest.mark.parametrize("role", ["vendor_admin", "admin", "owner", "super_admin"])
+def test_google_vendor_admin_is_not_automatically_switched_to_staff(role):
+    from routes.firebase_auth import _staff_session
+
+    class NoStaffLookup:
+        def execute(self, *args):
+            pytest.fail("An administrator should not be switched to a staff session")
+
+    assert _staff_session(NoStaffLookup(), {"role": role}, "admin@example.com", ["leave_management"]) is None
+
+
+def test_google_staff_keeps_scoped_staff_session(monkeypatch):
+    from routes import firebase_auth
+
+    class StaffLookup:
+        def execute(self, query, params):
+            assert params[0] == 8
+
+        def fetchall(self):
+            return [(4, "Staff member", "staff@example.com", "warden", "CSE", '["leave_management"]')]
+
+    monkeypatch.setattr(firebase_auth, "load_staff_nav_items_for_features", lambda items, features: ["leave_management"])
+    monkeypatch.setattr(firebase_auth, "generate_token_with_claims", lambda *args, **kwargs: "staff-token")
+    staff = firebase_auth._staff_session(StaffLookup(), {"role": "staff", "vendor_id": 8, "username": "staff@example.com"}, "staff@example.com", ["leave_management"])
+    assert staff["role"] == "warden"
+    assert staff["department"] == "CSE"
+    assert staff["access_token"] == "staff-token"

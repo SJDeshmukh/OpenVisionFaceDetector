@@ -441,7 +441,9 @@ def _subscription_features(cursor, vendor_id):
 
 
 def _staff_session(cursor, account, identity_email, features):
-    if account.get("role") in {"student", "user", "faculty"}:
+    # A vendor administrator signs in as themselves, even if their email also
+    # appears on an approver profile. Staff accounts keep their scoped session.
+    if account.get("role") in {"student", "user", "faculty", "vendor_admin", "admin", "owner", "super_admin"}:
         return None
     cursor.execute(
         """SELECT id, name, email, role, department, navbar_items
