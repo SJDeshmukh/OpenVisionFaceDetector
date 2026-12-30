@@ -25,7 +25,7 @@ def test_alembic_history_has_one_head_and_no_broken_links():
     parents = {item["down_revision"] for item in revisions if item["down_revision"]}
 
     assert parents.issubset(ids)
-    assert ids - parents == {"f18c2a7d9b40"}
+    assert ids - parents == {"ba61f2d947e3"}
 
 
 def test_post_adoption_capacity_migration_preserves_bootstrap_columns():
@@ -42,3 +42,15 @@ def test_schema_control_never_logs_database_credentials():
     assert "print(_database_url" not in source
     assert "--adopt-existing" in source
     assert "ADOPTION_TABLES" in source
+
+
+def test_startup_verify_applies_pending_revisions_automatically():
+    source = (BACKEND / "scripts" / "schema_control.py").read_text(encoding="utf-8")
+    bootstrap = (BACKEND / "database" / "bootstrap.py").read_text(encoding="utf-8")
+    app = (BACKEND / "app.py").read_text(encoding="utf-8")
+
+    assert "upgrade(adopt_existing=True)" in source
+    assert "def ensure_versioned_postgres_schema()" in bootstrap
+    assert "ensure_versioned_postgres_schema()" in app
+    assert app.index("bootstrap_db()") < app.index("ensure_versioned_postgres_schema()")
+    assert app.index("ensure_versioned_postgres_schema()") < app.index("start_background_tasks(app)")

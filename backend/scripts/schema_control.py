@@ -103,9 +103,15 @@ def verify() -> None:
     finally:
         engine.dispose()
     if current != expected:
-        raise SchemaControlError(
-            f"Database schema revision mismatch: current={current or ('unversioned',)} expected={expected}"
+        print(
+            "Database schema is behind the application; applying pending migrations "
+            "under the PostgreSQL deployment lock."
         )
+        # Service startup calls `verify`; make that startup path self-healing.
+        # upgrade() serializes concurrent starters, safely adopts only a known
+        # legacy schema, and calls verify() again after reaching the code head.
+        upgrade(adopt_existing=True)
+        return
     print(f"Database schema verified at revision {', '.join(expected)}")
 
 

@@ -2081,8 +2081,9 @@ PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -U openvision_app -d "$APP_DB_NAME" 
     cd "$SCRIPT_DIR/backend"
     python -m celery -A celery_app purge -Q face_visuals -f >/dev/null 2>&1 || true
 )
-# Schema changes and bootstrap backfills are deployment responsibilities.  This
-# prevents every Gunicorn worker and Celery import from attempting DDL at once.
+# Legacy bootstrap backfills remain a deployment responsibility. Versioned
+# Alembic revisions are safely applied by the backend startup schema controller
+# before requests are served, under a PostgreSQL advisory lock.
 env_set OPENVISION_RUNTIME_BOOTSTRAP "0"
 PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -U openvision_app -d "$APP_DB_NAME" -tAc \
     "SELECT CASE WHEN to_regclass('public.vendors') IS NOT NULL THEN 1 ELSE 0 END" | grep -q 1 \

@@ -142,7 +142,7 @@ except Exception:
 
 from socket_handlers import register_socket_handlers, start_socket_background_tasks, latest_frames
 from background_tasks import start_background_tasks, start_archival_thread
-from database.bootstrap import bootstrap_db
+from database.bootstrap import bootstrap_db, ensure_versioned_postgres_schema
 from middleware.handlers import setup_middleware, track_metrics, rate_limit
 # from config import BASE_URL, FRONTEND_URL # Removed config.py per user request
 
@@ -308,11 +308,6 @@ def health_check():
     except Exception as e:
         return jsonify({"status": "unhealthy", "error": str(e)}), 500
 
-# Background tasks started via modular functions
-start_background_tasks(app)
-# Socket.IO handlers moved to socket_handlers.py
-register_socket_handlers(socketio)
-
 # reset_sequence moved to utils.py
 
 # Ensure database is always accessed from the same location (backend directory)
@@ -326,6 +321,17 @@ if os.environ.get("OPENVISION_RUNTIME_BOOTSTRAP", "1").strip().lower() in {"1", 
         bootstrap_db()
     except Exception as e:
         print(f"Database bootstrap failed: {e}", flush=True)
+
+# Apply versioned PostgreSQL migrations after any first-run legacy bootstrap,
+# but before background tasks or web requests can touch the schema. The schema
+# controller uses a database advisory lock, so concurrent workers/restarts
+# safely converge on the same Alembic head.
+ensure_versioned_postgres_schema()
+
+# Background tasks start only after both bootstrap and versioned migrations.
+start_background_tasks(app)
+# Socket.IO handlers moved to socket_handlers.py
+register_socket_handlers(socketio)
 
 # Backward-compatible test/maintenance entry points. Schema initialization is
 # centralized in database.bootstrap; old scripts still import these names.

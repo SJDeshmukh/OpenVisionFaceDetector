@@ -1,9 +1,9 @@
 OpenVision PostgreSQL schema control
 ====================================
 
-Production schema changes are versioned here and applied before Gunicorn or
-Celery starts.  ``DATABASE_URL`` is read from the environment; credentials must
-never be committed to ``alembic.ini``.
+Production schema changes are versioned here and applied automatically during
+application startup, before Flask serves requests. ``DATABASE_URL`` is read from
+the environment; credentials must never be committed to ``alembic.ini``.
 
 Deployment commands (run from ``backend``):
 
@@ -11,11 +11,12 @@ Deployment commands (run from ``backend``):
     python scripts/schema_control.py verify
 
 ``--adopt-existing`` supports the one-time transition of an installation built
-by the historical schema bootstrap.  It refuses to stamp a database unless the
-known OpenVision core tables are present.  Normal service startup only runs
-``verify`` and fails closed when the database revision differs from the code.
+by the historical schema bootstrap. It refuses to stamp a database unless the
+known OpenVision core tables are present. Normal service startup runs ``verify``;
+when the database is behind, ``verify`` applies pending revisions under the
+PostgreSQL advisory lock, then confirms the database matches the checked-in head.
+Unknown or incomplete databases and failed migrations still fail startup closed.
 
-New schema work must be an Alembic revision.  Do not add request-time or worker-
-startup DDL.  Additive changes should use bounded transactions and preserve
-existing data.  Destructive changes require a reviewed backup and an explicit
-data migration.
+New schema work must be an Alembic revision. Do not add request-time DDL.
+Additive changes should use bounded transactions and preserve existing data.
+Destructive changes require a reviewed backup and an explicit data migration.

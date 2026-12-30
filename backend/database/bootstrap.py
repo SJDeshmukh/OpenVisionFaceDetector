@@ -1,9 +1,45 @@
 import os
 import json
 import logging
+import subprocess
+import sys
 from datetime import datetime, date
+from pathlib import Path
 from utils import get_db_connection, _run, ensure_audit_logs_table, logger
 import db_factory
+
+
+def ensure_versioned_postgres_schema():
+    """Upgrade PostgreSQL to the checked-in Alembic head before serving traffic.
+
+    This is intentionally a no-op for local SQLite. The schema controller owns
+    locking, legacy adoption checks, migration execution, and final verification.
+    """
+    backend_dir = Path(__file__).resolve().parents[1]
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if not database_url.startswith(("postgresql://", "postgresql+psycopg2://")):
+        return False
+
+    script = backend_dir / "scripts" / "schema_control.py"
+    try:
+        result = subprocess.run(
+            [sys.executable, str(script), "verify"],
+            cwd=str(backend_dir),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("PostgreSQL schema startup upgrade timed out") from exc
+    if result.stdout:
+        logger.info("Schema startup: %s", result.stdout.strip())
+    if result.returncode != 0:
+        # Do not echo subprocess stderr: third-party database errors can include
+        # connection details. The schema controller writes a safe diagnostic.
+        logger.error("PostgreSQL schema startup upgrade failed; see Alembic startup output")
+        raise RuntimeError("PostgreSQL schema is not ready for this application version")
+    return True
 
 def bootstrap_db():
     """Initializes the database, runs migrations, and seeds initial data."""
