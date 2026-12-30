@@ -1,5 +1,6 @@
 from pathlib import Path
 import ast
+import re
 
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -58,7 +59,20 @@ def test_startup_verify_applies_pending_revisions_automatically():
 
 def test_startup_migration_failure_is_diagnosable_without_credentials():
     source = (BACKEND / "database" / "bootstrap.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    helper = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_safe_schema_failure_summary"
+    )
+    namespace = {"re": re}
+    exec(compile(ast.Module(body=[helper], type_ignores=[]), "bootstrap.py", "exec"), namespace)
 
     assert "_safe_schema_failure_summary(result.stderr)" in source
     assert "schema startup upgrade failed: %s" in source
     assert "Do not echo subprocess stderr" not in source
+    summary = namespace["_safe_schema_failure_summary"](
+        "sqlalchemy.exc.ProgrammingError: (psycopg2.errors.DuplicateTable) relation already exists\n"
+        "(Background on this error at: https://sqlalche.me/e/20/f405)"
+    )
+    assert "DuplicateTable" in summary
+    assert "Background on this error" not in summary

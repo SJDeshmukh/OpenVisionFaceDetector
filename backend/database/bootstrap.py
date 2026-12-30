@@ -15,7 +15,15 @@ def _safe_schema_failure_summary(stderr: str) -> str:
     lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
     if not lines:
         return "schema controller exited without a diagnostic"
-    summary = lines[-1]
+    summary = next(
+        (
+            line
+            for line in reversed(lines)
+            if "(Background on this error at:" not in line
+            and re.search(r"(?i)(?:psycopg2\.errors\.|sqlalchemy\.exc\.|\b(?:Error|Exception):)", line)
+        ),
+        lines[-1],
+    )
     summary = re.sub(
         r"(?i)(postgres(?:ql)?(?:\+[a-z0-9_]+)?://)[^\s/@]+@",
         r"\1[redacted]@",
