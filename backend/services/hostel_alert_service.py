@@ -967,7 +967,7 @@ def process_leave_checkout_alert(vendor_id, person_id, timestamp=None, connectio
 
         # 3. Check approved leave for current date (all rules same for all residents)
         vendor_tz = _timezone(setting.get("timezone"))
-        local_now = timestamp.astimezone(vendor_tz) if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc).astimezone(vendor_tz)
+        local_now = timestamp.astimezone(vendor_tz) if timestamp.tzinfo else timestamp.replace(tzinfo=vendor_tz)
         alert_date = local_now.date().isoformat()
 
         c.execute("""
@@ -1125,7 +1125,7 @@ def process_leave_return_alert(vendor_id, person_id, leave_id=None, timestamp=No
 
         # 3. Locate the completed or approved leave
         vendor_tz = _timezone(setting.get("timezone"))
-        local_now = timestamp.astimezone(vendor_tz) if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc).astimezone(vendor_tz)
+        local_now = timestamp.astimezone(vendor_tz) if timestamp.tzinfo else timestamp.replace(tzinfo=vendor_tz)
         alert_date = local_now.date().isoformat()
 
         if leave_id:
