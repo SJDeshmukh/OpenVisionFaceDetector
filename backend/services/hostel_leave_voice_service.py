@@ -57,8 +57,8 @@ def resolve_hostel_leave_voice(cursor, vendor_id, person_id, student_name,
         """SELECT id, start_date, start_time, end_date, end_time FROM leave_requests
            WHERE vendor_id = ? AND student_id = ?
              AND LOWER(TRIM(COALESCE(final_status, ''))) = 'approved'
-             AND SUBSTR(start_date, 1, 10) <= ?
-             AND SUBSTR(end_date, 1, 10) >= ?
+             AND SUBSTR(CAST(start_date AS TEXT), 1, 10) <= ?
+             AND SUBSTR(CAST(end_date AS TEXT), 1, 10) >= ?
            ORDER BY start_date DESC, id DESC LIMIT 1""",
         (vendor_id, person_id, event_date, event_date),
     )

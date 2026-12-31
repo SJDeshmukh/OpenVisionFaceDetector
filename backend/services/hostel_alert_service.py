@@ -979,8 +979,8 @@ def process_leave_checkout_alert(vendor_id, person_id, timestamp=None, connectio
                   OR LOWER(TRIM(COALESCE(rector_status, ''))) = 'approved'
               )
               AND LOWER(TRIM(COALESCE(final_status, ''))) NOT IN ('rejected', 'cancelled')
-              AND SUBSTR(start_date, 1, 10) <= ?
-              AND SUBSTR(end_date, 1, 10) >= ?
+              AND SUBSTR(CAST(start_date AS TEXT), 1, 10) <= ?
+              AND SUBSTR(CAST(end_date AS TEXT), 1, 10) >= ?
             ORDER BY id DESC LIMIT 1
         """, (vendor_id, person_id, alert_date, alert_date))
         leave_row = c.fetchone()
