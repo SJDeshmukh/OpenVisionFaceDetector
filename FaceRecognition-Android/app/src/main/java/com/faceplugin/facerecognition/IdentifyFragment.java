@@ -95,6 +95,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
     private FaceView faceView;
     private ExecutorService streamExecutorService;
+    private ExecutorService attendanceExecutorService;
     private TextView statusText;
     private FrameLayout screenSaverView;
     private DBManager dbManager;
@@ -320,6 +321,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
         cameraExecutorService = Executors.newFixedThreadPool(1);
         streamExecutorService = Executors.newSingleThreadExecutor();
+        attendanceExecutorService = Executors.newSingleThreadExecutor();
         tts = new TextToSpeech(requireContext(), this);
 
         if (faceView != null) {
@@ -712,6 +714,9 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
         if (streamExecutorService != null) {
             streamExecutorService.shutdown();
         }
+        if (attendanceExecutorService != null) {
+            attendanceExecutorService.shutdown();
+        }
         if (powerSaveHandler != null) {
             powerSaveHandler.removeCallbacks(powerSaveRunnable);
         }
@@ -810,14 +815,26 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                 triggerUiEffects, requestedStatus, manualAttendanceActionSelection.revision);
     }
 
+    private Bitmap snapshotForAttendanceDispatch(Bitmap source) {
+        if (source == null || source.isRecycled()) return null;
+        try {
+            Bitmap resized = Utils.resizeBitmap(source, 320);
+            if (resized == source) {
+                return source.copy(Bitmap.Config.ARGB_8888, false);
+            }
+            return resized;
+        } catch (Exception | OutOfMemoryError e) {
+            Log.e(TAG, "Unable to snapshot attendance frame", e);
+            return null;
+        }
+    }
+
     private void sendPersonEvent(boolean detected, boolean recognized, String personId, String localUid,
                                  String name, float confidence, Bitmap bitmap, boolean triggerUiEffects,
                                  String requestedStatus, long manualActionRevisionAtDispatch) {
-        GreetingService service = RetrofitClient.getAttendanceService();
-        // Downscale to 320px width to cut encoding time (~300ms -> ~25ms) and payload (~800KB -> ~25KB)
-        Bitmap resized = Utils.resizeBitmap(bitmap, 320);
         byte[] attendanceImageJpeg = null;
         String imageBase64 = null;
+        Bitmap resized = Utils.resizeBitmap(bitmap, 320);
         try {
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             if (resized != null && !resized.isRecycled() && resized.compress(Bitmap.CompressFormat.JPEG, 80, output)) {
@@ -828,7 +845,20 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
             Log.e(TAG, "Unable to encode attendance thumbnail", e);
         }
         if (resized != null && resized != bitmap) resized.recycle();
-        final byte[] retryImageJpeg = attendanceImageJpeg;
+        sendPersonEventPreEncoded(detected, recognized, personId, localUid, name, confidence,
+                attendanceImageJpeg, imageBase64, triggerUiEffects, requestedStatus, manualActionRevisionAtDispatch);
+    }
+
+    private void sendPersonEventPreEncoded(boolean detected, boolean recognized, String personId, String localUid,
+                                           String name, float confidence, byte[] retryImageJpeg, String imageBase64,
+                                           boolean triggerUiEffects, String requestedStatus,
+                                           long manualActionRevisionAtDispatch) {
+        Context appContext = getContext() != null ? getContext().getApplicationContext() : null;
+        if (appContext == null) {
+            Log.w(TAG, "Context unavailable while dispatching attendance for " + name);
+            return;
+        }
+        GreetingService service = RetrofitClient.getAttendanceService();
 
         boolean isAttendance = true;
 
@@ -838,7 +868,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
         boolean online = false;
         try {
-            online = NetworkUtils.INSTANCE.isOnline(requireContext().getApplicationContext());
+            online = NetworkUtils.INSTANCE.isOnline(appContext);
         } catch (Exception ignored) {}
         String resolvedBackendId = personId;
         if ((resolvedBackendId == null || resolvedBackendId.isEmpty() || resolvedBackendId.startsWith("local:")) && localUid != null && !localUid.isEmpty()) {
@@ -859,7 +889,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
 
         final String finalPersonId = resolvedBackendId;
         final String eventTrackKey = attendanceTrackKey(finalPersonId, localUid, name);
-        final android.content.SharedPreferences eveningPrefs = SecurePreferences.get(requireContext());
+        final android.content.SharedPreferences eveningPrefs = SecurePreferences.get(appContext);
         final boolean scheduledEveningRound = isHostelBusinessSelected()
                 && eveningPrefs.getBoolean("hostel_evening_enabled", false)
                 && HostelEveningWindow.contains(
@@ -873,7 +903,8 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                 if (isAttendance) {
                     boolean explicitStatus = scheduledEveningRound || isAttendanceStatus(requestedStatus);
                     String predicted = scheduledEveningRound ? "CHECK_IN" : explicitStatus ? requestedStatus : dbManager.predictNextAttendanceStatus(resolvedBackendId, localUid, name);
-                    dbManager.insertAttendanceQueue(resolvedBackendId, localUid, name, timestamp, predicted, bitmap, false, explicitStatus);
+                    long rowId = dbManager.insertAttendanceQueueJpeg(resolvedBackendId, localUid, name, timestamp, predicted, retryImageJpeg, false, explicitStatus);
+                    Log.i(TAG, "Saved attendance offline locally rowId=" + rowId + " person=" + name + " status=" + predicted);
                     boolean actionStillCurrent = scheduledEveningRound || !explicitStatus
                             || isCurrentManualAction(requestedStatus, manualActionRevisionAtDispatch);
                     if (actionStillCurrent) {
@@ -882,7 +913,7 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                     announceAttendanceSavedOffline(
                             Collections.singletonList(name),
                             Collections.singletonList(predicted));
-                    try { SyncScheduler.scheduleImmediate(requireContext().getApplicationContext()); } catch (Exception ignored) {}
+                    try { SyncScheduler.scheduleImmediate(appContext); } catch (Exception ignored) {}
                 }
             } else {
                 if (getActivity() != null) {
@@ -905,9 +936,9 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
         request.setModeAtCreation(explicitStatus ? "manual" : "automatic");
         String requestDeviceId = null;
         try {
-            String deviceId = Settings.Secure.getString(requireContext().getContentResolver(), Settings.Secure.ANDROID_ID);
+            String deviceId = Settings.Secure.getString(appContext.getContentResolver(), Settings.Secure.ANDROID_ID);
             requestDeviceId = deviceId;
-            android.content.SharedPreferences prefs = SecurePreferences.get(requireContext());
+            android.content.SharedPreferences prefs = SecurePreferences.get(appContext);
             String deviceName = prefs.getString("device_name", null);
             if (deviceName == null || deviceName.isEmpty()) {
                 if (deviceId != null && deviceId.length() >= 8) {
@@ -991,8 +1022,11 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                         // status, or when local feedback could not be shown.
                         if (triggerUiEffects && serverResultNeedsFeedback) {
                             String voiceEvent = greeting.getVoiceEvent();
-                            String confirmedMessage = voiceEvent != null && !voiceEvent.trim().isEmpty()
-                                    ? greeting.getText() : null;
+                            String greetingText = greeting.getText();
+                            boolean useServerText = greetingText != null && !greetingText.trim().isEmpty()
+                                    && ((voiceEvent != null && !voiceEvent.trim().isEmpty())
+                                        || greeting.isDuplicate());
+                            String confirmedMessage = useServerText ? greetingText : null;
                             enqueueAttendanceFeedback(name, status, false, confirmedMessage);
                         }
                     } else if (Boolean.FALSE.equals(greeting.getAccepted()) && isFinalAttendanceRejection(greeting.getReason())) {
@@ -1039,29 +1073,79 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                     }
                 } else {
                     int code = response.code();
-                    boolean retryable = code == 401 || code == 403 || code == 408 || code == 429 || code >= 500;
+                    String serverError = null;
+                    String serverText = null;
+                    String serverCode = null;
+                    try {
+                        if (response.errorBody() != null) {
+                            String rawErr = response.errorBody().string();
+                            if (rawErr != null && !rawErr.trim().isEmpty()) {
+                                org.json.JSONObject errObj = new org.json.JSONObject(rawErr);
+                                serverError = errObj.optString("error", null);
+                                serverText = errObj.optString("text", null);
+                                serverCode = errObj.optString("code", null);
+                            }
+                        }
+                    } catch (Exception ignored) {}
+
+                    boolean isPersonSpecific403 = code == 403
+                            && ("STUDENT_NOT_ACTIVE".equalsIgnoreCase(serverCode)
+                                || "CROSS_TENANT_PERSON".equalsIgnoreCase(serverCode));
+                    boolean isAuthFailure = code == 401 || (code == 403 && !isPersonSpecific403);
+                    boolean retryable = code == 408 || code == 429 || code >= 500;
+                    String errDetail = (serverText != null && !serverText.trim().isEmpty())
+                            ? serverText.trim()
+                            : (serverError != null && !serverError.trim().isEmpty())
+                                ? serverError.trim()
+                                : ("HTTP " + code);
                     try {
                         if (pendingQueueId > 0) {
-                            if (retryable) {
-                                dbManager.markQueueItemRetry((int) pendingQueueId, "HTTP " + code);
+                            if (retryable || isAuthFailure) {
+                                dbManager.markQueueItemRetry((int) pendingQueueId, "HTTP " + code + ": " + errDetail);
                             } else {
-                                dbManager.markQueueItemFailed((int) pendingQueueId, "HTTP " + code);
+                                dbManager.markQueueItemFailed((int) pendingQueueId, "HTTP " + code + ": " + errDetail);
                                 dbManager.restoreAttendanceState(finalPersonId, localUid, name, timestamp,
                                         previousStatus, previousTimestamp);
                                 appearanceTracker.clearMark(eventTrackKey);
                             }
                         }
-                        if (retryable && code != 401 && code != 403) {
+                        if (retryable) {
                             AttendanceSyncWorker.scheduleImmediate(requireContext().getApplicationContext());
                         }
                     } catch (Exception ignored) {}
+                    if (retryable && !optimisticFeedbackShown && optimisticActionStillCurrent && triggerUiEffects) {
+                        appearanceTracker.mark(eventTrackKey, optimisticStatus, System.currentTimeMillis());
+                        announceAttendanceSavedOffline(
+                                Collections.singletonList(name),
+                                Collections.singletonList(optimisticStatus));
+                    }
+                    final String finalErrDetail = errDetail;
+                    final String finalServerText = serverText;
+                    final String finalServerError = serverError;
+                    final boolean finalIsAuthFailure = isAuthFailure;
+                    final boolean finalRetryable = retryable;
                     if (triggerUiEffects && getActivity() != null) {
                         getActivity().runOnUiThread(() -> {
-                            String errorMsg = retryable
-                                    ? "Attendance saved; cloud sync pending"
-                                    : "Attendance rejected by server";
+                            String errorMsg;
+                            if (finalIsAuthFailure) {
+                                errorMsg = (finalServerText != null && !finalServerText.trim().isEmpty())
+                                        ? finalServerText.trim()
+                                        : (finalServerError != null && !finalServerError.trim().isEmpty())
+                                            ? finalServerError.trim()
+                                            : "Authorization failed (" + code + "). Check kiosk login.";
+                                speakAttendanceMessage(errorMsg);
+                                if (statusText != null) statusText.setText(errorMsg);
+                            } else if (finalRetryable) {
+                                errorMsg = "Attendance saved locally; cloud sync pending (" + code + ")";
+                                if (statusText != null) statusText.setText(name + " saved locally • Syncing");
+                            } else {
+                                errorMsg = (finalServerText != null && !finalServerText.trim().isEmpty())
+                                        ? finalServerText.trim()
+                                        : "Attendance rejected: " + finalErrDetail;
+                                speakAttendanceMessage(errorMsg);
+                                if (statusText != null) statusText.setText(errorMsg);
+                            }
                             Toast.makeText(getContext(), errorMsg, Toast.LENGTH_LONG).show();
-                            if (!retryable && statusText != null) statusText.setText("Attendance failed");
                         });
                     }
                 }
@@ -1077,6 +1161,12 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                         if (pendingQueueId > 0) dbManager.markQueueItemRetry((int) pendingQueueId, t.getClass().getSimpleName());
                         AttendanceSyncWorker.scheduleImmediate(requireContext().getApplicationContext());
                     } catch (Exception ignored) {}
+                    if (!optimisticFeedbackShown && optimisticActionStillCurrent && triggerUiEffects) {
+                        appearanceTracker.mark(eventTrackKey, optimisticStatus, System.currentTimeMillis());
+                        announceAttendanceSavedOffline(
+                                Collections.singletonList(name),
+                                Collections.singletonList(optimisticStatus));
+                    }
                 }
             }
         });
@@ -1695,6 +1785,10 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                 float largestFaceAreaRatio = prioritizedFaceIndexes.isEmpty() ? 0f
                         : faceAreaRatio(faceBoxes.get(prioritizedFaceIndexes.get(0)),
                         finalProcessed.getWidth(), finalProcessed.getHeight());
+                Person[] galleryPeople;
+                synchronized (DBManager.personList) {
+                    galleryPeople = DBManager.personList.toArray(new Person[0]);
+                }
                 for (int i = 0; i < faceBoxes.size(); i++) {
                     FaceBox faceBox = faceBoxes.get(i);
                     String nameForBox = "Unknown";
@@ -1706,12 +1800,8 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                         float maxSimilarityForBox = 0f;
                         Person bestForBox = null;
                         if (templates != null) {
-                            Person[] people;
-                            synchronized (DBManager.personList) {
-                                people = DBManager.personList.toArray(new Person[0]);
-                            }
                             FaceGalleryMatcher.Match galleryMatch =
-                                    FaceGalleryMatcher.bestMatch(templates, people);
+                                    FaceGalleryMatcher.bestMatch(templates, galleryPeople);
                             if (galleryMatch != null) {
                                 maxSimilarityForBox = galleryMatch.similarity;
                                 bestForBox = galleryMatch.person;
@@ -1946,88 +2036,134 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                     }
 
                     if (!online) {
-                        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US);
-                        String timestamp = sdf.format(new Date(trustedAttendanceNowMillis()));
-
-                        List<String> markedNames = new java.util.ArrayList<>();
-                        List<String> markedStatuses = new java.util.ArrayList<>();
-                        for (RecognizedFaceMatch match : readyToMark) {
-                            if (manualAttendanceMode && !scheduledEveningRound
-                                    && !isCurrentManualAction(
-                                            manualAction, manualActionRevisionAtRecognition)) {
-                                break;
-                            }
-                            String predicted = manualAttendanceMode
-                                    ? manualAction
-                                    : dbManager.predictNextAttendanceStatus(match.personId, match.localUid, match.person.name);
-                            dbManager.insertAttendanceQueue(
-                                    match.personId, match.localUid, match.person.name,
-                                    timestamp, predicted, finalProcessed, false,
-                                    manualAttendanceMode);
+                        final Bitmap offlineSnapshot = snapshotForAttendanceDispatch(finalProcessed);
+                        final List<RecognizedFaceMatch> offlineMatches = new java.util.ArrayList<>(readyToMark);
+                        final List<RecognizedFaceMatch> offlineAllMatches = new java.util.ArrayList<>(batchMatches);
+                        final List<String> offlineNames = new java.util.ArrayList<>(namesForBoxes);
+                        final int offlineFaceCount = faceBoxes.size();
+                        final long offlineCaptureMs = trustedAttendanceNowMillis();
+                        final Context appCtx = getContext() != null ? getContext().getApplicationContext() : null;
+                        for (RecognizedFaceMatch match : offlineMatches) {
                             String trackKey = attendanceTrackKey(match.personId, match.localUid, match.person.name);
-                            boolean actionStillCurrent = scheduledEveningRound || !manualAttendanceMode
-                                    || isCurrentManualAction(
-                                            manualAction, manualActionRevisionAtRecognition);
-                            if (actionStillCurrent) {
-                                appearanceTracker.mark(trackKey, predicted, currentTime);
-                                try { lastEventSentAtMs.put(trackKey, System.currentTimeMillis()); } catch (Exception ignored) {}
-                            }
-                            markedNames.add(match.person.name);
-                            markedStatuses.add(predicted);
+                            String predicted = manualAttendanceMode ? manualAction : "CHECK_IN";
+                            appearanceTracker.mark(trackKey, predicted, currentTime);
+                            try { lastEventSentAtMs.put(trackKey, System.currentTimeMillis()); } catch (Exception ignored) {}
                         }
-
-                        if (!markedNames.isEmpty()) {
-                            renderAttendanceFaceStates(namesForBoxes, faceBoxes.size(), batchMatches);
-                            announceAttendanceSavedOffline(markedNames, markedStatuses);
+                        renderAttendanceFaceStates(offlineNames, offlineFaceCount, offlineAllMatches);
+                        Runnable offlineTask = () -> {
                             try {
-                                SyncScheduler.scheduleImmediate(requireContext().getApplicationContext());
-                            } catch (Exception ignored) {}
+                                byte[] jpegBytes = null;
+                                if (offlineSnapshot != null && !offlineSnapshot.isRecycled()) {
+                                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                                    if (offlineSnapshot.compress(Bitmap.CompressFormat.JPEG, 80, out)) {
+                                        jpegBytes = out.toByteArray();
+                                    }
+                                }
+                                SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US);
+                                String timestamp = sdf.format(new Date(offlineCaptureMs));
+                                List<String> markedNames = new java.util.ArrayList<>();
+                                List<String> markedStatuses = new java.util.ArrayList<>();
+                                for (RecognizedFaceMatch match : offlineMatches) {
+                                    if (manualAttendanceMode && !scheduledEveningRound
+                                            && !isCurrentManualAction(
+                                                    manualAction, manualActionRevisionAtRecognition)) {
+                                        break;
+                                    }
+                                    String predicted = manualAttendanceMode
+                                            ? manualAction
+                                            : dbManager.predictNextAttendanceStatus(match.personId, match.localUid, match.person.name);
+                                    long rowId = dbManager.insertAttendanceQueueJpeg(
+                                            match.personId, match.localUid, match.person.name,
+                                            timestamp, predicted, jpegBytes, false,
+                                            manualAttendanceMode);
+                                    Log.i(TAG, "Offline attendance saved locally rowId=" + rowId
+                                            + " person=" + match.person.name + " status=" + predicted);
+                                    String trackKey = attendanceTrackKey(match.personId, match.localUid, match.person.name);
+                                    boolean actionStillCurrent = scheduledEveningRound || !manualAttendanceMode
+                                            || isCurrentManualAction(
+                                                    manualAction, manualActionRevisionAtRecognition);
+                                    if (actionStillCurrent) {
+                                        appearanceTracker.mark(trackKey, predicted, currentTime);
+                                    }
+                                    markedNames.add(match.person.name);
+                                    markedStatuses.add(predicted);
+                                }
+                                if (!markedNames.isEmpty()) {
+                                    renderAttendanceFaceStates(offlineNames, offlineFaceCount, offlineAllMatches);
+                                    announceAttendanceSavedOffline(markedNames, markedStatuses);
+                                    if (appCtx != null) {
+                                        try { SyncScheduler.scheduleImmediate(appCtx); } catch (Exception ignored) {}
+                                    }
+                                }
+                            } catch (Exception e) {
+                                Log.e(TAG, "Offline attendance save failed", e);
+                            } finally {
+                                if (offlineSnapshot != null && !offlineSnapshot.isRecycled()) {
+                                    offlineSnapshot.recycle();
+                                }
+                            }
+                        };
+                        if (attendanceExecutorService != null && !attendanceExecutorService.isShutdown()) {
+                            attendanceExecutorService.execute(offlineTask);
+                        } else {
+                            offlineTask.run();
                         }
                         return;
                     }
 
-                    // Online Batch Attendance
+                    // Online Batch Attendance — recognize locally on camera thread,
+                    // then encode, persist locally, and send on background executor so
+                    // recognition speed never drops.
                     if (!readyToMark.isEmpty()) {
-                        if (readyToMark.size() == 1) {
-                            RecognizedFaceMatch single = readyToMark.get(0);
-                            String trackKey = attendanceTrackKey(single.personId, single.localUid, single.person.name);
-                            lastProcessedPersonId = trackKey;
-                            String predicted = dbManager.predictNextAttendanceStatus(
-                                    single.personId, single.localUid, single.person.name);
+                        final List<RecognizedFaceMatch> dispatchList = new java.util.ArrayList<>();
+                        for (RecognizedFaceMatch match : readyToMark) {
+                            String trackKey = attendanceTrackKey(match.personId, match.localUid, match.person.name);
+                            if (readyToMark.size() == 1) lastProcessedPersonId = trackKey;
+                            String predicted = manualAttendanceMode ? manualAction : "CHECK_IN";
                             appearanceTracker.markPending(trackKey, predicted, currentTime);
                             if (manualAttendanceMode && !scheduledEveningRound
                                     && !isCurrentManualAction(
                                             manualAction, manualActionRevisionAtRecognition)) {
                                 appearanceTracker.clearMark(trackKey);
-                                return;
+                                continue;
                             }
                             try { lastEventSentAtMs.put(trackKey, System.currentTimeMillis()); } catch (Exception ignored) {}
-                            sendPersonEvent(true, true, single.personId, single.localUid,
-                                    single.person.name, single.similarity, finalProcessed,
-                                    true, manualAttendanceMode ? manualAction : null,
-                                    manualActionRevisionAtRecognition);
-                        } else {
-                            for (RecognizedFaceMatch match : readyToMark) {
-                                String trackKey = attendanceTrackKey(match.personId, match.localUid, match.person.name);
-                                String predicted = dbManager.predictNextAttendanceStatus(
-                                        match.personId, match.localUid, match.person.name);
-                                appearanceTracker.markPending(trackKey, predicted, currentTime);
-                                if (manualAttendanceMode && !scheduledEveningRound
-                                        && !isCurrentManualAction(
-                                                manualAction, manualActionRevisionAtRecognition)) {
-                                    appearanceTracker.clearMark(trackKey);
-                                    continue;
-                                }
-                                try { lastEventSentAtMs.put(trackKey, System.currentTimeMillis()); } catch (Exception ignored) {}
-                                // Each response is announced separately so mixed check-ins and check-outs
-                                // use the exact status confirmed by the backend.
-                                sendPersonEvent(true, true, match.personId, match.localUid,
-                                        match.person.name, match.similarity, finalProcessed,
-                                        true, manualAttendanceMode ? manualAction : null,
-                                        manualActionRevisionAtRecognition);
-                            }
+                            dispatchList.add(match);
                         }
                         renderAttendanceFaceStates(namesForBoxes, faceBoxes.size(), batchMatches);
+                        if (!dispatchList.isEmpty()) {
+                            final Bitmap dispatchSnapshot = snapshotForAttendanceDispatch(finalProcessed);
+                            final String statusToRequest = manualAttendanceMode ? manualAction : null;
+                            Runnable dispatchTask = () -> {
+                                try {
+                                    byte[] jpegBytes = null;
+                                    String base64 = null;
+                                    if (dispatchSnapshot != null && !dispatchSnapshot.isRecycled()) {
+                                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                                        if (dispatchSnapshot.compress(Bitmap.CompressFormat.JPEG, 80, out)) {
+                                            jpegBytes = out.toByteArray();
+                                            base64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
+                                        }
+                                    }
+                                    for (RecognizedFaceMatch match : dispatchList) {
+                                        sendPersonEventPreEncoded(true, true, match.personId, match.localUid,
+                                                match.person.name, match.similarity, jpegBytes, base64,
+                                                true, statusToRequest, manualActionRevisionAtRecognition);
+                                    }
+                                } catch (Exception e) {
+                                    Log.e(TAG, "Async attendance dispatch failed", e);
+                                } finally {
+                                    if (dispatchSnapshot != null && !dispatchSnapshot.isRecycled()) {
+                                        dispatchSnapshot.recycle();
+                                    }
+                                }
+                            };
+                            if (attendanceExecutorService != null && !attendanceExecutorService.isShutdown()) {
+                                attendanceExecutorService.execute(dispatchTask);
+                            } else {
+                                dispatchTask.run();
+                            }
+                        }
                     }
 
                 } else {

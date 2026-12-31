@@ -51,6 +51,8 @@ DIRECT_DELETE_ORDER = (
     "person_embeddings",
     "report_delivery_jobs",
     "automated_report_deliveries",
+    "hostel_evening_verifications",
+    "hostel_evening_config_versions",
     "hostel_alert_deliveries",
     "hostel_notification_logs",
     "hostel_promotion_items",

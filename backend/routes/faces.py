@@ -2667,6 +2667,11 @@ def delete_all_faces():
         _safe_delete_all("DELETE FROM tuition_promotion_items WHERE vendor_id = ?", (vendor_id,), "tuition_promo_items")
         _safe_delete_all("DELETE FROM hostel_promotion_items WHERE vendor_id = ?", (vendor_id,), "hostel_promo_items")
         _safe_delete_all(
+            "DELETE FROM hostel_evening_verifications WHERE vendor_id = ? AND person_id NOT IN (SELECT person_id FROM system_users WHERE vendor_id = ? AND role = 'faculty' AND person_id IS NOT NULL)",
+            (vendor_id, vendor_id),
+            "hostel_evening_verifications",
+        )
+        _safe_delete_all(
             "DELETE FROM hostel_allocations WHERE vendor_id = ? AND person_id NOT IN (SELECT person_id FROM system_users WHERE vendor_id = ? AND role = 'faculty' AND person_id IS NOT NULL)",
             (vendor_id, vendor_id),
             "hostel_allocations",

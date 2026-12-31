@@ -148,6 +148,7 @@ const Attendance = () => {
   const [personType, setPersonType] = useState('student');
   const [eveningRound, setEveningRound] = useState(null);
   const filtersRef = useRef(filters);
+  const fetchLogsRef = useRef(null);
   useEffect(() => {
     filtersRef.current = filters;
   }, [filters]);
@@ -200,14 +201,14 @@ const Attendance = () => {
       // If filters are active, we might need a full refresh to be safe
       // but for "real time" we can just re-fetch the current view.
       if (String(ev.vendor_id) === String(user.vendor_id)) {
-        fetchLogs(true, true);
+        fetchLogsRef.current?.(true, true);
         fetchFilters(filtersRef.current);
       }
     };
     const handlePersonsUpdated = (ev) => {
       if (String(ev.vendor_id) === String(user.vendor_id)) {
         if (ev.action === 'reconcile') return; // Ignore kiosk connection handshake
-        fetchLogs(true, true);
+        fetchLogsRef.current?.(true, true);
         fetchFilters(filtersRef.current);
       }
     };
@@ -348,6 +349,7 @@ const Attendance = () => {
   const handleSearch = () => {
     fetchLogs(false, true);
   };
+  fetchLogsRef.current = fetchLogs;
 
   const updateStartDate = (startDate) => {
     if (!startDate) {

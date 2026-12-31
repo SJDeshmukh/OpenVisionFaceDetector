@@ -199,9 +199,20 @@ class AttendanceSyncWorker(appContext: Context, params: WorkerParameters) : Work
                                     db.markQueueItemFailed(item.id, "HTTP 400: malformed attendance request")
                                 }
                             } else if (code == 401 || code == 403) {
-                                Log.e(TAG, "Auth error ($code) during sync; stopping further requests until re-authenticated")
-                                needsRetry = true
-                                break
+                                val errCode = try {
+                                    val rawErr = resp.errorBody()?.string()
+                                    if (!rawErr.isNullOrBlank()) org.json.JSONObject(rawErr).optString("code", "") else ""
+                                } catch (_: Exception) {
+                                    ""
+                                }
+                                if (code == 403 && errCode in setOf("STUDENT_NOT_ACTIVE", "CROSS_TENANT_PERSON")) {
+                                    Log.w(TAG, "Item ${item.id} rejected permanently ($errCode); continuing queue")
+                                    db.markQueueItemFailed(item.id, "HTTP 403: $errCode")
+                                } else {
+                                    Log.e(TAG, "Auth error ($code $errCode) during sync; stopping further requests until re-authenticated")
+                                    needsRetry = true
+                                    break
+                                }
                             } else if (code == 408 || code == 429 || code in 500..599) {
                                 needsRetry = db.markQueueItemRetry(item.id, "HTTP $code") || needsRetry
                             } else {

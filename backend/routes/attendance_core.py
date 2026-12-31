@@ -811,11 +811,13 @@ def person_event(valid_data: PersonEventSchema):
         try:
             from zoneinfo import ZoneInfo
             from services.hostel_evening_store import schedule_at
-            event_zone = (
-                ZoneInfo(valid_data.source_timezone)
-                if valid_data.timestamp and valid_data.source_timezone else timezone.utc
-            )
-            aware_event_time = current_time_obj.replace(tzinfo=event_zone).astimezone(timezone.utc)
+            if valid_data.timestamp and valid_data.source_timezone:
+                event_zone = ZoneInfo(valid_data.source_timezone)
+                aware_event_time = current_time_obj.replace(tzinfo=event_zone).astimezone(timezone.utc)
+            elif valid_data.timestamp:
+                aware_event_time = current_time_obj.replace(tzinfo=timezone.utc)
+            else:
+                aware_event_time = datetime.now(timezone.utc)
             evening_config = schedule_at(c, vendor_id_to_check, aware_event_time)
             if evening_config and evening_config.get("enabled"):
                 from services.hostel_evening_window import evening_round_date
@@ -1009,12 +1011,16 @@ def person_event(valid_data: PersonEventSchema):
                 c, vendor_id_to_check, person_id
             )
             conn.close()
+            verified_ts = existing_verification[0]
+            if isinstance(verified_ts, datetime):
+                verified_ts = verified_ts.isoformat() + "Z"
             return jsonify({
                 "speak": True,
                 "text": f"{name}: Evening attendance already recorded",
+                "voice_event": "evening_already_verified",
                 "status": "CHECK_IN",
                 "latest_status": latest_status or "CHECK_IN",
-                "latest_timestamp": latest_timestamp or existing_verification[0],
+                "latest_timestamp": latest_timestamp or verified_ts,
                 "person_id": person_id,
                 "accepted": True,
                 "evening_verified": True,
@@ -1472,8 +1478,15 @@ def person_event(valid_data: PersonEventSchema):
         conn.close()
         return jsonify({
             "speak": True,
-            "text": leave_voice_text or f"{name}: {new_status.title()}",
-            "voice_event": leave_voice_event,
+            "text": leave_voice_text or (
+                f"{name}: Evening attendance recorded"
+                if evening_round is not None
+                else f"{name}: {new_status.title()}"
+            ),
+            "voice_event": leave_voice_event or (
+                "evening_verified" if evening_round is not None else None
+            ),
+            "evening_verified": evening_round is not None,
             "status": new_status,
             "timestamp": event_timestamp,
             "latest_status": latest_status,
