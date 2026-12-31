@@ -7,6 +7,7 @@ import {
   Send, ShieldCheck, Users, X,
 } from 'lucide-react';
 import { API_URL } from '../config';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 
 const DEFAULT_STUDENT_TEMPLATE = '⚠️ *Hostel Entry Reminder*\n\nHello {student_name}, no hostel entry was recorded by {cutoff_time} on {date}. Please report to the hostel or contact the administrator.';
 const DEFAULT_PARENT_TEMPLATE = '⚠️ *Hostel Attendance Alert*\n\nDear Parent/Guardian, {student_name} has not recorded hostel entry as of {current_time} on {date}. Please contact the student or hostel administrator.';
@@ -406,6 +407,7 @@ export default function HostelAlerts() {
     }
   };
 
+  useRealtimeRefresh(() => load(false), ['hostel-alerts', 'attendance', 'leave']);
   useEffect(() => { load(true); }, []);
 
   const refresh = () => {

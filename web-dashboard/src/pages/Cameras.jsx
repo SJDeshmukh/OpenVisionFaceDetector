@@ -1,6 +1,7 @@
 import { API_URL } from '../config';
 import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 import {
   Plus,
   Wifi,
@@ -45,6 +46,8 @@ const Cameras = () => {
       setCameras([]);
     }
   };
+
+  useRealtimeRefresh(fetchActiveDevices, ['devices', 'cameras', 'vendor']);
 
   useEffect(() => {
     fetchActiveDevices();

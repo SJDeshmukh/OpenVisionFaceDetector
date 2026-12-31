@@ -7,6 +7,7 @@ import { API_URL } from '../config';
 import { Plus, Trash2, Save, BookOpen, X, Search, ChevronDown, GraduationCap, Pencil, Loader2 } from 'lucide-react';
 import { getBusinessTerminology } from '../lib/businessTerminology';
 import { confirmDialog } from '../lib/dialogService';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 
 const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false, onConfigurationChanged }) => {
   const { user } = useAuth();
@@ -112,6 +113,17 @@ const Classes = ({ embedded = false, lifecycleOnly = false, branchSetup = false,
       setYearScopes([]);
     }
   };
+
+  useRealtimeRefresh(() => {
+    if (!user) return;
+    if (!lifecycleOnly || terminology.academic) fetchItems();
+    if (!lifecycleOnly && !branchSetup) {
+      fetchMasterSubjects();
+      fetchFaculty();
+    }
+    fetchAcademicConfig();
+    fetchBranchScopes();
+  }, ['classes', 'academic', 'subjects', 'faces']);
 
   useEffect(() => {
     if (!user) return;

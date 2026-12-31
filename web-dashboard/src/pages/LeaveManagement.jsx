@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 import {
   CheckCircle,
   XCircle,
@@ -366,6 +367,8 @@ const LeaveManagement = () => {
     }, 4000);
     return () => clearInterval(interval);
   }, [activeTab, currentRole, statusFilter]);
+
+  useRealtimeRefresh(() => fetchData(true), ['leave', 'leaves', 'faces']);
 
   useEffect(() => {
     fetchData();

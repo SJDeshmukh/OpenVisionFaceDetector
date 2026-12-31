@@ -2076,9 +2076,12 @@ def get_users():
                LEFT JOIN faces f ON f.id = su.person_id AND f.vendor_id = su.vendor_id"""
     params = []
     
-    if vendor_id:
-        query += " WHERE su.vendor_id = ?"
-        params.append(vendor_id)
+    if not vendor_id:
+        conn.close()
+        return jsonify({"users": []})
+
+    query += " WHERE su.vendor_id = ?"
+    params.append(vendor_id)
         
     c.execute(query, params)
     rows = c.fetchall()

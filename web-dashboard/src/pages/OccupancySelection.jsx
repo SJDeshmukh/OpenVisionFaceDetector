@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { API_URL } from '../config';
 import PageLoader from '../components/PageLoader';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 
 const formatCountdown = (seconds) => {
   const safe = Math.max(0, Math.floor(seconds));
@@ -82,6 +83,11 @@ export default function OccupancySelection() {
       // Non-blocking history panel
     }
   }, []);
+
+  useRealtimeRefresh(() => {
+    loadOverview(true);
+    loadHistory();
+  }, ['hostel-management', 'hostel-occupancy']);
 
   useEffect(() => {
     loadOverview(false);

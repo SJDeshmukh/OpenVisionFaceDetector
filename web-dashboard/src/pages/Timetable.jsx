@@ -1,6 +1,7 @@
 import SearchableSelect from "../components/SearchableSelect";
 import { useState, useEffect } from 'react';
 import axios from 'axios';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 import {
   Calendar,
   Clock,
@@ -92,6 +93,11 @@ const Timetable = () => {
     : (user?.features || []);
   const lateMarkEnabled = effectiveFeatures.includes('late_mark');
 
+  useRealtimeRefresh(() => {
+    if (!user) return;
+    fetchCompanies();
+  }, ['timetable', 'companies', 'shifts']);
+
   useEffect(() => {
     if (!user) return;
     if (user?.role === 'super_admin') {
@@ -101,6 +107,11 @@ const Timetable = () => {
     }
     fetchCompanies();
   }, [user]);
+
+  useRealtimeRefresh(() => {
+    if (!user) return;
+    fetchCompanies();
+  }, ['timetable', 'companies', 'shifts']);
 
   useEffect(() => {
     if (!user) return;

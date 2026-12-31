@@ -4,6 +4,7 @@ import axios from 'axios';
 import { Shield, Clock, Search, Filter, Download, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { API_URL } from '../config';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 
 const AuditLogs = () => {
   const { user } = useAuth();
@@ -19,6 +20,8 @@ const AuditLogs = () => {
   const [vendors, setVendors] = useState([]);
   const [vendorFilter, setVendorFilter] = useState('');
   const [exporting, setExporting] = useState(false);
+
+  useRealtimeRefresh(() => fetchLogs(), []);
 
   useEffect(() => {
     if (user?.role === 'super_admin') {

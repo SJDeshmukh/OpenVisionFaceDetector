@@ -3,6 +3,7 @@ import { Shield, CheckCircle, XCircle, Clock, Search, RefreshCw, Check } from 'l
 import { API_URL } from '../config';
 import axios from 'axios';
 import { confirmDialog, showAlert } from '../lib/dialogService';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 
 const FaceResetRequests = () => {
     const [requests, setRequests] = useState([]);
@@ -23,6 +24,8 @@ const FaceResetRequests = () => {
             setLoading(false);
         }
     }, []);
+
+    useRealtimeRefresh(fetchRequests, ['face-reset', 'faces']);
 
     useEffect(() => {
         fetchRequests();
