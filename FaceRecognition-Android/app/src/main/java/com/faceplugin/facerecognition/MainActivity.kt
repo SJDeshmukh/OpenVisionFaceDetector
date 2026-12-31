@@ -596,6 +596,27 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            mSocket?.on("hostel_evening_config_updated") { args ->
+                try {
+                    val payload = args.firstOrNull() as? JSONObject ?: return@on
+                    val prefs = SecurePreferences.get(applicationContext)
+                    val myVendorId = prefs.getInt("vendor_id", -1)
+                    val targetVendorId = payload.optInt("vendor_id", -1)
+                    if (targetVendorId != myVendorId) return@on
+                    val edit = prefs.edit()
+                        .putBoolean("hostel_evening_enabled", payload.optBoolean("enabled", false))
+                        .putLong("hostel_evening_settings_synced_at_ms", System.currentTimeMillis())
+                    listOf("start_time", "end_time", "timezone").forEach { key ->
+                        if (payload.has(key) && !payload.isNull(key)) {
+                            edit.putString("hostel_evening_$key", payload.optString(key, ""))
+                        }
+                    }
+                    edit.apply()
+                } catch (e: Exception) {
+                    android.util.Log.w("MainActivity", "Invalid hostel_evening_config_updated payload", e)
+                }
+            }
+
             mSocket?.on("app_update_available") { args ->
                 android.util.Log.i("MainActivity", "Real-time OTA update broadcast received from SuperAdmin")
                 runOnUiThread {

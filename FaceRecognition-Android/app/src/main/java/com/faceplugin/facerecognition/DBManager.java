@@ -24,7 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
      public static CopyOnWriteArrayList<Person> personList = new CopyOnWriteArrayList<Person>();
 
     public DBManager(Context context) {
-        super(context, "mydb" , null, 23);
+        super(context, "mydb" , null, 24);
     }
 
     @Override
@@ -61,6 +61,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
                         "(id integer primary key autoincrement, lecture_id integer, image_path text, timestamp text, " +
                         "status text default 'pending')"
         );
+        db.execSQL(
+                "create table if not exists evening_round_verifications " +
+                        "(id integer primary key autoincrement, id_key text not null, round_date text not null, created_at text)"
+        );
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_evening_round_person ON evening_round_verifications(id_key, round_date)");
     }
 
     @Override
@@ -198,6 +203,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
         }
         if (oldVersion < 23) {
             try { db.execSQL("ALTER TABLE attendance_queue ADD COLUMN source_timezone text"); } catch (Exception ignored) {}
+        }
+        if (oldVersion < 24) {
+            try {
+                db.execSQL(
+                        "create table if not exists evening_round_verifications " +
+                                "(id integer primary key autoincrement, id_key text not null, round_date text not null, created_at text)"
+                );
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_evening_round_person ON evening_round_verifications(id_key, round_date)");
+            } catch (Exception ignored) {}
         }
     }
 
@@ -1197,6 +1211,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
      * status (handles the "forgot to check out" case).
      */
     public String predictNextAttendanceStatus(String personId, String localUid, String name) {
+        return predictNextAttendanceStatus(personId, localUid, name, false);
+    }
+
+    public String predictNextAttendanceStatus(String personId, String localUid, String name, boolean hostelMode) {
         // Fetch stored state (status + operational_date)
         String[] stateRow = getAttendanceStateRow(personId, localUid, name);
         String lastStatus = stateRow != null ? stateRow[0] : null;
@@ -1206,6 +1224,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
         if (lastStatus == null || lastStatus.isEmpty()) {
             lastStatus = getLastAttendanceStatus(personId, localUid, name);
             lastOpDate = null; // no operational_date in queue; treat as different day
+        }
+
+        if (hostelMode) {
+            // Hostel residents can stay CHECK_IN or CHECK_OUT across calendar days.
+            if ("CHECK_IN".equalsIgnoreCase(lastStatus)) return "CHECK_OUT";
+            return "CHECK_IN";
         }
 
         String todayOpDate = getOperationalDate(System.currentTimeMillis());
@@ -1218,6 +1242,49 @@ import java.util.concurrent.CopyOnWriteArrayList;
         // Same operational day: toggle
         if ("CHECK_IN".equalsIgnoreCase(lastStatus)) return "CHECK_OUT";
         return "CHECK_IN";
+    }
+
+    public boolean hasEveningVerification(String personId, String localUid, String name, String roundDate) {
+        if (roundDate == null || roundDate.trim().isEmpty()) return false;
+        String key = makeAttendanceStateKey(personId, localUid, name);
+        if (key == null) return false;
+        SQLiteDatabase db = this.getReadableDatabase();
+        Cursor c = null;
+        try {
+            c = db.rawQuery(
+                    "SELECT 1 FROM evening_round_verifications WHERE id_key = ? AND round_date = ? LIMIT 1",
+                    new String[]{key, roundDate.trim()}
+            );
+            return c.moveToFirst();
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (c != null) c.close();
+        }
+    }
+
+    public void recordEveningVerification(String personId, String localUid, String name, String roundDate) {
+        if (roundDate == null || roundDate.trim().isEmpty()) return;
+        String key = makeAttendanceStateKey(personId, localUid, name);
+        if (key == null) return;
+        try {
+            SQLiteDatabase db = this.getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("id_key", key);
+            cv.put("round_date", roundDate.trim());
+            cv.put("created_at", String.valueOf(System.currentTimeMillis()));
+            db.insertWithOnConflict("evening_round_verifications", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
+        } catch (Exception ignored) {}
+    }
+
+    public void clearEveningVerification(String personId, String localUid, String name, String roundDate) {
+        if (roundDate == null || roundDate.trim().isEmpty()) return;
+        String key = makeAttendanceStateKey(personId, localUid, name);
+        if (key == null) return;
+        try {
+            SQLiteDatabase db = this.getWritableDatabase();
+            db.delete("evening_round_verifications", "id_key = ? AND round_date = ?", new String[]{key, roundDate.trim()});
+        } catch (Exception ignored) {}
     }
 
     public String getLastAttendanceStatus(String personId, String localUid, String name) {

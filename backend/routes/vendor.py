@@ -131,6 +131,20 @@ def hostel_evening_config():
         current = schedule_at(cursor, vendor_id, now)
         if current and isinstance(current.get('effective_from_utc'), datetime):
             current['effective_from_utc'] = current['effective_from_utc'].isoformat() + 'Z'
+        if request.method == 'PUT' and current:
+            try:
+                from app import socketio
+                if socketio:
+                    socketio.emit('hostel_evening_config_updated', {
+                        'vendor_id': vendor_id,
+                        'enabled': bool(current.get('enabled')),
+                        'start_time': str(current.get('start_time') or ''),
+                        'end_time': str(current.get('end_time') or ''),
+                        'timezone': str(current.get('timezone') or ''),
+                        'effective_from_utc': current.get('effective_from_utc'),
+                    }, room=f"vendor_{vendor_id}")
+            except Exception:
+                logger.debug("Unable to broadcast hostel_evening_config_updated", exc_info=True)
         return jsonify({'config': current, 'server_time_utc': now.isoformat()})
     finally:
         conn.close()
