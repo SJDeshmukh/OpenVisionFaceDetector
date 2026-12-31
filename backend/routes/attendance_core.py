@@ -806,7 +806,7 @@ def person_event(valid_data: PersonEventSchema):
     if (
         person_id and vendor_id_to_check
         and "hostel_evening_attendance" in enabled_features
-        and vendor_vertical(g.vendor_id) == "hostel"
+        and vendor_vertical(c, vendor_id_to_check) == "hostel"
     ):
         try:
             from zoneinfo import ZoneInfo
