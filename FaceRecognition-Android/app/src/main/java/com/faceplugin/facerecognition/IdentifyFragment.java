@@ -976,9 +976,10 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                 finalPersonId, localUid, name, timestamp, optimisticStatus, retryImageJpeg, false, explicitStatus);
         final boolean optimisticActionStillCurrent = scheduledEveningRound || !explicitStatus
                 || isCurrentManualAction(requestedStatus, manualActionRevisionAtDispatch);
-        final boolean waitForHostelServerGreeting = isHostelBusinessSelected();
+        // Confirm locally immediately after saving to the queue; server reconciliation
+        // runs in the background without holding the kiosk on a yellow pending border.
         final boolean optimisticFeedbackShown = pendingQueueId > 0
-                && triggerUiEffects && optimisticActionStillCurrent && !waitForHostelServerGreeting;
+                && triggerUiEffects && optimisticActionStillCurrent;
         if (optimisticFeedbackShown) {
             appearanceTracker.mark(eventTrackKey, optimisticStatus, System.currentTimeMillis());
             enqueueAttendanceFeedback(name, optimisticStatus, false);
