@@ -147,6 +147,7 @@ const Attendance = () => {
   const lateMarkEnabled = user?.features?.includes('late_mark');
   const [personType, setPersonType] = useState('student');
   const [eveningRound, setEveningRound] = useState(null);
+  const [eveningSelection, setEveningSelection] = useState({ roundDate: '', status: '' });
   const filtersRef = useRef(filters);
   const fetchLogsRef = useRef(null);
   useEffect(() => {
@@ -160,7 +161,12 @@ const Attendance = () => {
       return undefined;
     }
     let active = true;
-    const refreshEveningRound = () => axios.get(`${API_URL}/hostel-evening/summary`)
+    const refreshEveningRound = () => axios.get(`${API_URL}/hostel-evening/summary`, {
+      params: {
+        start_date: filters.startDate || undefined,
+        end_date: filters.endDate || undefined,
+      },
+    })
       .then((response) => {
         if (active) setEveningRound(response.data?.enabled ? response.data : null);
       })
@@ -176,12 +182,18 @@ const Attendance = () => {
       if (String(event?.vendor_id) === String(user?.vendor_id)) refreshEveningRound();
     };
     socket?.on('hostel_evening_updated', onRoundUpdated);
+    socket?.on('attendance_updated', onRoundUpdated);
     return () => {
       active = false;
       window.clearInterval(timer);
       socket?.off('hostel_evening_updated', onRoundUpdated);
+      socket?.off('attendance_updated', onRoundUpdated);
     };
-  }, [canViewEveningRound, socket, user?.vendor_id]);
+  }, [canViewEveningRound, socket, user?.vendor_id, filters.startDate, filters.endDate]);
+
+  useEffect(() => {
+    setEveningSelection({ roundDate: '', status: '' });
+  }, [filters.startDate, filters.endDate]);
 
   useEffect(() => {
     fetchFilters(filtersRef.current);
@@ -619,17 +631,78 @@ const Attendance = () => {
     }
   };
 
-  const visibleGroups = sortedGroups.filter((group) => {
-    if (!summarySelection.key) return true;
-    if (`${group.attendanceDate}::${group.shiftName}` !== summarySelection.key) return false;
-    if (summarySelection.status === 'check_in') return group.logs.some((log) => log.status === 'CHECK_IN');
-    if (summarySelection.status === 'check_out') return group.logs.some((log) => log.status === 'CHECK_OUT');
-    if (summarySelection.status === 'missing_checkout') {
-      return group.logs.some((log) => log.status === 'CHECK_IN')
-        && group.latestLog.status !== 'CHECK_OUT';
+  const eveningDays = Array.isArray(eveningRound?.days) && eveningRound.days.length
+    ? eveningRound.days
+    : (eveningRound?.enabled ? [eveningRound] : []);
+
+  const eveningBadgeMeta = {
+    verified: { label: 'Evening Verified', color: 'bg-emerald-100 text-emerald-800' },
+    inside: { label: 'Inside Hostel', color: 'bg-indigo-100 text-indigo-800' },
+    on_leave: { label: 'On Approved Leave', color: 'bg-amber-100 text-amber-800' },
+    not_verified: { label: 'Awaiting Verification', color: 'bg-rose-100 text-rose-800' },
+  };
+
+  const toggleEveningSelection = (roundDate, status) => {
+    setCurrentPage(1);
+    setExpandedRow(null);
+    setEveningSelection((current) => (
+      current.roundDate === roundDate && current.status === status
+        ? { roundDate: '', status: '' }
+        : { roundDate, status }
+    ));
+  };
+
+  const visibleGroups = (() => {
+    if (eveningSelection.roundDate && eveningSelection.status) {
+      const dayEntry = eveningDays.find((d) => d.round_date === eveningSelection.roundDate);
+      const idKey = `${eveningSelection.status}_ids`;
+      const idList = Array.isArray(dayEntry?.[idKey]) ? dayEntry[idKey] : [];
+      const idSet = new Set(idList.map(Number));
+      const matched = sortedGroups.filter(
+        (group) => group.attendanceDate === eveningSelection.roundDate && idSet.has(Number(group.person_id))
+      );
+      const presentIds = new Set(matched.map((g) => Number(g.person_id)));
+      const residentsById = eveningRound?.residents_by_id || {};
+      const badge = eveningBadgeMeta[eveningSelection.status] || eveningBadgeMeta.not_verified;
+      const synthetic = idList
+        .filter((pid) => !presentIds.has(Number(pid)))
+        .map((pid) => {
+          const r = residentsById[String(pid)] || {};
+          const name = r.name || `Resident #${pid}`;
+          const syntheticLog = {
+            id: `evening-${eveningSelection.roundDate}-${pid}`,
+            name,
+            person_id: Number(pid),
+            captured_image: r.face_image || '',
+            activity: 'Evening Round',
+            timestamp: null,
+            status: eveningSelection.status === 'inside' ? 'CHECK_IN' : badge.label,
+            _syntheticBadge: badge,
+          };
+          return {
+            key: `evening:${eveningSelection.roundDate}:${pid}`,
+            name,
+            person_id: Number(pid),
+            attendanceDate: eveningSelection.roundDate,
+            shiftName: 'Evening Round',
+            logs: [],
+            latestLog: syntheticLog,
+          };
+        });
+      return [...matched, ...synthetic];
     }
-    return true;
-  });
+    return sortedGroups.filter((group) => {
+      if (!summarySelection.key) return true;
+      if (`${group.attendanceDate}::${group.shiftName}` !== summarySelection.key) return false;
+      if (summarySelection.status === 'check_in') return group.logs.some((log) => log.status === 'CHECK_IN');
+      if (summarySelection.status === 'check_out') return group.logs.some((log) => log.status === 'CHECK_OUT');
+      if (summarySelection.status === 'missing_checkout') {
+        return group.logs.some((log) => log.status === 'CHECK_IN')
+          && group.latestLog.status !== 'CHECK_OUT';
+      }
+      return true;
+    });
+  })();
 
   const groupsPerPage = 25;
   const totalPages = Math.max(1, Math.ceil(visibleGroups.length / groupsPerPage));
@@ -734,40 +807,93 @@ const Attendance = () => {
         </div>
       )}
 
-      {canViewEveningRound && eveningRound?.active_now && (
-        <section className="overflow-hidden rounded-xl border border-indigo-200 bg-white shadow-sm" aria-live="polite">
-          <div className="flex flex-col gap-3 border-b border-indigo-100 bg-indigo-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+      {canViewEveningRound && eveningRound?.enabled && (
+        <section className="overflow-hidden rounded-2xl border border-indigo-200/80 bg-white shadow-sm" aria-live="polite">
+          <div className="flex flex-col gap-3 border-b border-indigo-100 bg-gradient-to-r from-indigo-50 via-blue-50/60 to-white px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-semibold text-slate-900">Today’s evening hostel round</h2>
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" /> LIVE
-                </span>
+                <h2 className="text-base font-bold text-slate-900">
+                  {eveningDays.length > 1 ? `Evening hostel rounds (${eveningDays.length} days)` : 'Evening hostel round'}
+                </h2>
+                {eveningRound.active_now ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" /> LIVE
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">
+                    Window {eveningRound.start_time}–{eveningRound.end_time}
+                  </span>
+                )}
+                {eveningSelection.roundDate && (
+                  <button
+                    type="button"
+                    onClick={() => setEveningSelection({ roundDate: '', status: '' })}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-3 py-1 text-xs font-semibold text-indigo-800 hover:bg-indigo-200"
+                  >
+                    {formatOperationalDate(eveningSelection.roundDate)} · {eveningBadgeMeta[eveningSelection.status]?.label} ×
+                  </button>
+                )}
               </div>
-              <p className="mt-1 text-sm text-slate-600">
-                Scan residents again between {eveningRound.start_time} and {eveningRound.end_time} · {eveningRound.timezone} · {eveningRound.round_date}
+              <p className="mt-1 text-xs text-slate-600">
+                Click any card below to inspect those residents in the table · {eveningRound.start_time}–{eveningRound.end_time} ({eveningRound.timezone})
               </p>
             </div>
             <button
               type="button"
               onClick={() => fetchLogs(false, true)}
-              className="inline-flex items-center justify-center gap-2 self-start rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 sm:self-auto"
+              className="inline-flex items-center justify-center gap-2 self-start rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 sm:self-auto"
             >
-              <RefreshCw size={16} /> Refresh attendance
+              <RefreshCw size={15} /> Refresh attendance
             </button>
           </div>
-          <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-4">
-            {[
-              ['Verified this round', eveningRound.verified],
-              ['Inside hostel', eveningRound.inside],
-              ['On approved leave', eveningRound.on_leave],
-              ['Awaiting verification', eveningRound.not_verified],
-            ].map(([label, value]) => (
-              <div key={label} className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
-                <div className="text-xs font-medium text-slate-500">{label}</div>
-                <div className="mt-1 text-2xl font-bold text-slate-900">{Number(value || 0).toLocaleString()}</div>
-              </div>
-            ))}
+          <div className="space-y-4 p-4">
+            {eveningDays.map((day) => {
+              const isDaySelected = eveningSelection.roundDate === day.round_date;
+              const cards = [
+                ['verified', 'Verified this round', day.verified, 'text-emerald-700', 'bg-emerald-50/70 border-emerald-200', 'ring-emerald-400 border-emerald-400'],
+                ['inside', 'Inside hostel', day.inside, 'text-indigo-700', 'bg-indigo-50/70 border-indigo-200', 'ring-indigo-400 border-indigo-400'],
+                ['on_leave', 'On approved leave', day.on_leave, 'text-amber-700', 'bg-amber-50/70 border-amber-200', 'ring-amber-400 border-amber-400'],
+                ['not_verified', 'Awaiting verification', day.not_verified, 'text-rose-700', 'bg-rose-50/70 border-rose-200', 'ring-rose-400 border-rose-400'],
+              ];
+              return (
+                <div key={day.round_date} className={cn(
+                  'rounded-2xl border p-3.5 transition',
+                  isDaySelected ? 'border-indigo-300 bg-indigo-50/30' : 'border-slate-200/80 bg-slate-50/40'
+                )}>
+                  <div className="mb-2.5 flex items-center justify-between gap-2 px-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-slate-800">{formatOperationalDate(day.round_date)}</span>
+                      <span className="text-xs text-slate-500">({day.round_date})</span>
+                      {day.active_now && (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">Live now</span>
+                      )}
+                    </div>
+                    <span className="text-xs font-medium text-slate-500">{day.total} active residents</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    {cards.map(([statusKey, label, value, textColor, idleBg, activeRing]) => {
+                      const active = isDaySelected && eveningSelection.status === statusKey;
+                      return (
+                        <button
+                          key={statusKey}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleEveningSelection(day.round_date, statusKey)}
+                          className={cn(
+                            'min-w-0 rounded-2xl border px-4 py-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md',
+                            idleBg,
+                            active ? `ring-2 ${activeRing} bg-white` : ''
+                          )}
+                        >
+                          <div className={cn('text-2xl font-extrabold', textColor)}>{Number(value || 0).toLocaleString()}</div>
+                          <div className="mt-0.5 whitespace-normal text-[11px] font-semibold uppercase leading-tight tracking-wide text-slate-600">{label}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
@@ -958,7 +1084,7 @@ const Attendance = () => {
               ) : (
                 paginatedGroups.map((group) => {
                   const log = group.latestLog; // Show latest log in summary
-                  const status = getStatus(log);
+                  const status = log._syntheticBadge || getStatus(log);
                   const isExpanded = expandedRow === group.key;
                   const editableCheckout = group.logs.find((item) => (
                     item.status === 'CHECK_OUT' && item.manual_checkout_editable
@@ -1011,7 +1137,7 @@ const Attendance = () => {
                           {formatOperationalDate(group.attendanceDate)}
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm font-mono text-slate-700">
-                          {parseDate(log.timestamp).toLocaleTimeString()}
+                          {log.timestamp ? parseDate(log.timestamp).toLocaleTimeString() : '—'}
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600">
                           <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-100">

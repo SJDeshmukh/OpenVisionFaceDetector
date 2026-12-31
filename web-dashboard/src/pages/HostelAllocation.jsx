@@ -1,5 +1,5 @@
 import SearchableSelect from "../components/SearchableSelect";
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import {
   AlertTriangle, BarChart3, BedDouble, Building2, CalendarClock, CheckCircle2, ChevronDown, ChevronRight, Copy, Download, GripVertical,
@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import { API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
+import { useSocket } from '../context/SocketContext';
+import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
 import PageLoader from '../components/PageLoader';
 import { HostelCycleControlPanel, HostelOccupancyDashboardPanel } from '../components/HostelOccupancyPanels';
 
@@ -161,7 +163,8 @@ function Toast({ toast, onClose }) {
 }
 
 export default function HostelAllocation() {
-  const { staffSession } = useAuth();
+  const { user, staffSession } = useAuth();
+  const { socket } = useSocket();
   const [data, setData] = useState(EMPTY);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState('');
@@ -218,6 +221,49 @@ export default function HostelAllocation() {
     finally { if (!quiet) setLoading(false); }
   }, [applyState, requestConfig, showToast]);
   useEffect(() => { load(); }, [load]);
+
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const refreshTimerRef = useRef(null);
+  const scheduleQuietRefresh = useCallback(() => {
+    if (refreshTimerRef.current) window.clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      loadRef.current?.(true);
+    }, 250);
+  }, []);
+
+  useRealtimeRefresh(scheduleQuietRefresh, ['hostel-management', 'hostel-occupancy', 'faces']);
+
+  useEffect(() => {
+    if (!socket || !user?.vendor_id) return undefined;
+    const myVendorId = String(user.vendor_id);
+    const onTenantEvent = (ev) => {
+      if (ev?.vendor_id && String(ev.vendor_id) !== myVendorId) return;
+      if (ev?.action === 'reconcile') return;
+      scheduleQuietRefresh();
+    };
+    socket.on('attendance_updated', onTenantEvent);
+    socket.on('persons_updated', onTenantEvent);
+    socket.on('student_status_updated', onTenantEvent);
+    socket.on('student_bulk_status_updated', onTenantEvent);
+    return () => {
+      socket.off('attendance_updated', onTenantEvent);
+      socket.off('persons_updated', onTenantEvent);
+      socket.off('student_status_updated', onTenantEvent);
+      socket.off('student_bulk_status_updated', onTenantEvent);
+    };
+  }, [socket, user?.vendor_id, scheduleQuietRefresh]);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      loadRef.current?.(true);
+    }, 30000);
+    return () => {
+      window.clearInterval(intervalId);
+      if (refreshTimerRef.current) window.clearTimeout(refreshTimerRef.current);
+    };
+  }, []);
 
   const building = data.buildings.find(item => String(item.id) === String(buildingId));
   const rooms = useMemo(() => (building?.floors || []).flatMap(floor => floor.rooms.map(room => ({ ...room, floor, building }))), [building]);

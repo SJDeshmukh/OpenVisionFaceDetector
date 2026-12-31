@@ -152,7 +152,7 @@ def hostel_evening_config():
 
 @vendor_bp.route('/hostel-evening/summary', methods=['GET'])
 def hostel_evening_summary():
-    from datetime import timezone
+    from datetime import date, timedelta, timezone
     from services.hostel_evening_window import evening_round_date
     from zoneinfo import ZoneInfo
     vendor_id, error = authenticate_vendor_access()
@@ -173,12 +173,27 @@ def hostel_evening_summary():
         config = schedule_at(cursor, vendor_id, now)
         if not config or not config.get('enabled'):
             return jsonify({'enabled': False, 'round_date': None, 'total': 0,
-                            'verified': 0, 'inside': 0, 'on_leave': 0, 'not_verified': 0})
+                            'verified': 0, 'inside': 0, 'on_leave': 0, 'not_verified': 0,
+                            'days': [], 'residents_by_id': {}})
         local_day = now.astimezone(ZoneInfo(config['timezone'])).date()
         active_round = evening_round_date(now, config['start_time'], config['end_time'], config['timezone'])
         round_day = active_round or local_day
+
+        def _parse_day(raw, fallback):
+            try:
+                return date.fromisoformat(str(raw or '').strip()[:10])
+            except ValueError:
+                return fallback
+
+        start_day = _parse_day(request.args.get('start_date'), round_day)
+        end_day = _parse_day(request.args.get('end_date'), start_day)
+        if end_day < start_day:
+            start_day, end_day = end_day, start_day
+        if (end_day - start_day).days > 30:
+            start_day = end_day - timedelta(days=30)
+
         cursor.execute("""SELECT f.id, f.student_status, f.login_enabled, f.hostel_status,
-                                 a.status
+                                 f.name, f.department, f.face_image, a.status
                           FROM faces f LEFT JOIN (
                             SELECT person_id, status, ROW_NUMBER() OVER (
                               PARTITION BY person_id ORDER BY timestamp DESC, id DESC
@@ -189,24 +204,101 @@ def hostel_evening_summary():
         rows = cursor.fetchall() or []
         from services.student_lifecycle_service import is_active_student
         active_rows = [r for r in rows if is_active_student(r[1], r[2])]
-        inside_ids = {int(r[0]) for r in active_rows if str(r[4] or '').upper() == 'CHECK_IN'}
-        cursor.execute("""SELECT COUNT(DISTINCT person_id) FROM hostel_evening_verifications
-                          WHERE vendor_id = ? AND round_date = ?""", (vendor_id, round_day.isoformat()))
-        verified = int((cursor.fetchone() or [0])[0] or 0)
-        cursor.execute("""SELECT COUNT(DISTINCT student_id) FROM leave_requests
+        active_ids = [int(r[0]) for r in active_rows]
+        active_id_set = set(active_ids)
+        current_inside_ids = {int(r[0]) for r in active_rows if str(r[7] or '').upper() == 'CHECK_IN'}
+        residents_by_id = {
+            str(int(r[0])): {
+                'id': int(r[0]),
+                'name': r[4] or 'Resident',
+                'department': r[5] or '',
+                'face_image': r[6] or '',
+            }
+            for r in active_rows
+        }
+
+        cursor.execute("""SELECT person_id, round_date FROM hostel_evening_verifications
+                          WHERE vendor_id = ? AND round_date >= ? AND round_date <= ?""",
+                       (vendor_id, start_day.isoformat(), end_day.isoformat()))
+        verified_by_day = {}
+        for pid, rdate in cursor.fetchall() or []:
+            if pid is None or int(pid) not in active_id_set:
+                continue
+            rkey = str(rdate)[:10]
+            verified_by_day.setdefault(rkey, set()).add(int(pid))
+
+        cursor.execute("""SELECT student_id, start_date, end_date FROM leave_requests
                           WHERE vendor_id = ? AND LOWER(TRIM(COALESCE(final_status, ''))) = 'approved'
                             AND start_date <= ? AND end_date >= ?""",
-                       (vendor_id, round_day.isoformat(), round_day.isoformat()))
-        on_leave = int((cursor.fetchone() or [0])[0] or 0)
-        total = len(active_rows)
-        eligible = max(0, total - on_leave)
+                       (vendor_id, end_day.isoformat(), start_day.isoformat()))
+        leave_rows = []
+        for sid, sdate, edate in cursor.fetchall() or []:
+            if sid is None or int(sid) not in active_id_set:
+                continue
+            leave_rows.append((int(sid), str(sdate)[:10], str(edate)[:10]))
+
+        # For historical days, inspect latest status up to end of that day.
+        cursor.execute("""SELECT person_id, status, timestamp FROM attendance
+                          WHERE vendor_id = ? AND person_id IS NOT NULL
+                            AND UPPER(COALESCE(status, '')) <> 'CHECK_OUT_SUPERSEDED'
+                            AND timestamp <= ?
+                          ORDER BY timestamp ASC, id ASC""",
+                       (vendor_id, f"{end_day.isoformat()} 23:59:59"))
+        attendance_events = [
+            (int(r[0]), str(r[1] or '').upper(), str(r[2] or '')[:10])
+            for r in (cursor.fetchall() or [])
+            if r[0] is not None and int(r[0]) in active_id_set
+        ]
+
+        days = []
+        cursor_day = end_day
+        while cursor_day >= start_day:
+            day_str = cursor_day.isoformat()
+            day_verified = verified_by_day.get(day_str, set())
+            day_leave = {sid for sid, sd, ed in leave_rows if sd <= day_str <= ed}
+            if cursor_day == round_day:
+                day_inside = current_inside_ids
+            else:
+                latest_for_day = {}
+                for pid, st, ts_day in attendance_events:
+                    if ts_day <= day_str:
+                        latest_for_day[pid] = st
+                day_inside = {pid for pid, st in latest_for_day.items() if st == 'CHECK_IN'}
+            day_not_verified = [pid for pid in active_ids if pid not in day_verified and pid not in day_leave]
+            eligible = max(0, len(active_ids) - len(day_leave))
+            days.append({
+                'round_date': day_str,
+                'active_now': bool(active_round is not None and cursor_day == round_day),
+                'total': len(active_ids),
+                'verified': min(len(day_verified), eligible),
+                'inside': len(day_inside),
+                'on_leave': len(day_leave),
+                'not_verified': len(day_not_verified),
+                'verified_ids': sorted(day_verified),
+                'inside_ids': sorted(day_inside),
+                'on_leave_ids': sorted(day_leave),
+                'not_verified_ids': day_not_verified,
+            })
+            cursor_day -= timedelta(days=1)
+
+        primary = days[0] if days else {
+            'round_date': round_day.isoformat(), 'active_now': active_round is not None,
+            'total': len(active_ids), 'verified': 0, 'inside': len(current_inside_ids),
+            'on_leave': 0, 'not_verified': len(active_ids),
+        }
         return jsonify({
-            'enabled': True, 'round_date': round_day.isoformat(),
-            'active_now': active_round is not None,
+            'enabled': True,
+            'round_date': primary['round_date'],
+            'active_now': primary['active_now'],
             'start_time': config['start_time'], 'end_time': config['end_time'],
-            'timezone': config['timezone'], 'total': total,
-            'verified': min(verified, eligible), 'inside': len(inside_ids),
-            'on_leave': on_leave, 'not_verified': max(0, eligible - verified),
+            'timezone': config['timezone'],
+            'total': primary['total'],
+            'verified': primary['verified'],
+            'inside': primary['inside'],
+            'on_leave': primary['on_leave'],
+            'not_verified': primary['not_verified'],
+            'days': days,
+            'residents_by_id': residents_by_id,
             'server_time_utc': now.isoformat(),
         })
     finally:
