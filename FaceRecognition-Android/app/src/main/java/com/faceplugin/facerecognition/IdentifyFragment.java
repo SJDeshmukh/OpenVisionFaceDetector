@@ -1034,9 +1034,12 @@ public class IdentifyFragment extends Fragment implements TextToSpeech.OnInitLis
                         // The local result has already been announced. Speak
                         // again only when the server reconciles it to a different
                         // status, or when local feedback could not be shown.
-                        if (triggerUiEffects && serverResultNeedsFeedback) {
-                            String voiceEvent = greeting.getVoiceEvent();
-                            String greetingText = greeting.getText();
+                        String voiceEvent = greeting.getVoiceEvent();
+                        String greetingText = greeting.getText();
+                        boolean hasSpecialVoiceEvent = voiceEvent != null && !voiceEvent.trim().isEmpty()
+                                && greetingText != null && !greetingText.trim().isEmpty()
+                                && !"evening_verified".equals(voiceEvent);
+                        if (triggerUiEffects && (serverResultNeedsFeedback || hasSpecialVoiceEvent)) {
                             boolean useServerText = greetingText != null && !greetingText.trim().isEmpty()
                                     && ((voiceEvent != null && !voiceEvent.trim().isEmpty())
                                         || greeting.isDuplicate());
