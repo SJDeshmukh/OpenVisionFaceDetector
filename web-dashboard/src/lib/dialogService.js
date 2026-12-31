@@ -50,18 +50,21 @@ const pumpQueue = () => {
 };
 
 const enqueueDialog = (kind, message, options = {}) => new Promise((resolve) => {
-  const tone = inferTone(message, options.tone);
+  const isObj = message && typeof message === 'object' && !Array.isArray(message);
+  const resolvedMessage = isObj ? (message.message ?? message.text ?? '') : message;
+  const resolvedOptions = isObj ? { ...message, ...(options || {}) } : (options || {});
+  const tone = inferTone(resolvedMessage, resolvedOptions.tone);
   dialogQueue.push({
     id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
     kind,
     tone,
-    title: titleFor(kind, tone, options.title),
-    message: normalizeMessage(message),
-    confirmLabel: options.confirmLabel || (kind === 'confirm' ? 'Continue' : 'OK'),
-    cancelLabel: options.cancelLabel || 'Cancel',
-    placeholder: options.placeholder || '',
-    defaultValue: options.defaultValue || '',
-    required: Boolean(options.required),
+    title: titleFor(kind, tone, resolvedOptions.title),
+    message: normalizeMessage(resolvedMessage),
+    confirmLabel: resolvedOptions.confirmLabel || (kind === 'confirm' ? 'Continue' : 'OK'),
+    cancelLabel: resolvedOptions.cancelLabel || 'Cancel',
+    placeholder: resolvedOptions.placeholder || '',
+    defaultValue: resolvedOptions.defaultValue || '',
+    required: Boolean(resolvedOptions.required),
     resolve,
   });
   pumpQueue();

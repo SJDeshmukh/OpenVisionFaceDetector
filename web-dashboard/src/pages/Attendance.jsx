@@ -464,7 +464,7 @@ const Attendance = () => {
   const formatOperationalDate = (value) => {
     const parts = String(value || '').split('-').map(Number);
     if (parts.length === 3 && parts.every(Number.isFinite)) {
-      return new Date(parts[0], parts[1] - 1, parts[2]).toLocaleDateString();
+      return `${String(parts[2]).padStart(2, '0')}/${parts[1]}/${parts[0]}`;
     }
     return value || '';
   };
