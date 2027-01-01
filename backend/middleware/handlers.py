@@ -153,13 +153,22 @@ def rate_limit(key_func=None, limit=100, window=60):
 def setup_middleware(app):
     """Configures global middleware and hooks for the Flask app."""
     
+    is_production = (
+        os.environ.get("FLASK_ENV", "").strip().lower() == "production"
+        or os.environ.get("APP_ENV", "").strip().lower() == "production"
+        or os.environ.get("PROTOCOL", "").strip().lower() == "https"
+    )
+    allow_dev_cors = (not is_production) or os.environ.get("ALLOW_DEV_CORS", "").strip() == "1"
     allowed_origins = [
         *get_allowed_web_origins(),
         "https://face-detection-frontend-kepx.onrender.com",
-        r"^https?://.*\.vercel\.app$",
-        r"^https?://.*\.ngrok-free\.(app|dev)$",
-        r"^https?://.*\.ngrok\.io$"
     ]
+    if allow_dev_cors:
+        allowed_origins.extend([
+            r"^https?://.*\.vercel\.app$",
+            r"^https?://.*\.ngrok-free\.(app|dev)$",
+            r"^https?://.*\.ngrok\.io$",
+        ])
 
     @app.after_request
     def publish_tenant_mutation(resp):
@@ -207,7 +216,7 @@ def setup_middleware(app):
 
             origin = request.headers.get('Origin')
             origin_allowed = False
-            if origin in allowed_origins or origin == '*':
+            if origin and origin in allowed_origins:
                 origin_allowed = True
             else:
                 for pat in allowed_origins:
