@@ -764,7 +764,7 @@ const Reports = () => {
         <div className="flex items-center space-x-4 mt-6 sm:mt-0 bg-slate-50/50 p-3 rounded-xl border border-slate-100">
           <div className="text-right hidden sm:block border-r border-slate-200 pr-4">
             <p className="text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em] mb-0.5">Powered By</p>
-            <p className="text-sm font-black text-blue-600 tracking-tight">OpenVisionX</p>
+            <p className="text-sm font-black text-blue-600 tracking-tight">OpenVisionX<sup className="ml-0.5 text-[0.65em] font-semibold">™</sup></p>
           </div>
           <div className="w-12 h-12 bg-white rounded-xl flex items-center justify-center p-2 shadow-sm border border-slate-100">
             <img src="/openVisionXLogo.png" alt="OpenVisionX" className="w-full h-full object-contain" />

@@ -24,7 +24,7 @@ const Home = () => {
         <h1 className="text-6xl font-bold mb-2 bg-clip-text text-transparent bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400">
           TapInX
         </h1>
-        <p className="text-xl text-blue-300 font-medium mb-6">Powered by OpenVisionX</p>
+        <p className="text-xl text-blue-300 font-medium mb-6">Powered by OpenVisionX<sup className="ml-0.5 text-[0.65em] font-semibold">™</sup></p>
         
         <p className="text-xl text-gray-300 mb-10 max-w-2xl mx-auto leading-relaxed">
           Experience the future of attendance management with our AI-powered Face Recognition solution. 

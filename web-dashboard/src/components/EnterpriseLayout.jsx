@@ -403,7 +403,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
                 {user?.features?.includes('bulk_image_attendance') ? 'AttendX' : 'TapInX'}
               </p>
               <p className="text-[9px] font-semibold tracking-[0.2em] uppercase" style={{ color: 'var(--brand-subtitle)' }}>
-                Powered by OpenVisionX
+                Powered by OpenVisionX<sup className="ml-0.5 text-[0.65em] font-semibold">™</sup>
               </p>
             </div>
           </div>

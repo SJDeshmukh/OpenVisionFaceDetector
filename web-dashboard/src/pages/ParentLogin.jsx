@@ -146,7 +146,7 @@ const ParentLogin = () => {
             <p className="mb-1 text-[10px] font-bold uppercase tracking-[0.28em] text-violet-600">TapInX</p>
             <h1 className="text-2xl font-extrabold tracking-tight text-[var(--text-primary)]">Parent Portal</h1>
             <p className="mt-2 flex items-center justify-center gap-1.5 text-xs text-[var(--text-tertiary)]">
-              <Zap size={12} className="text-violet-500" /> Powered by OpenVisionX
+              <Zap size={12} className="text-violet-500" /> Powered by OpenVisionX<sup className="ml-0.5 text-[0.65em] font-semibold">™</sup>
             </p>
           </header>
 

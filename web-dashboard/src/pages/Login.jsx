@@ -472,7 +472,7 @@ const Login = () => {
           <h1 className="text-[22px] font-bold text-white tracking-[-0.035em]">TapInX Sign In</h1>
           <p className="text-xs mt-1.5 flex items-center justify-center gap-1.5" style={{ color: '#888C92' }}>
             <Zap size={11} style={{ color: '#B69AFF' }} />
-            Powered by OpenVisionX
+            Powered by OpenVisionX<sup className="ml-0.5 text-[0.65em] font-semibold">™</sup>
           </p>
         </div>
 
