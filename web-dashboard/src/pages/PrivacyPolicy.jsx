@@ -133,7 +133,7 @@ export default function PrivacyPolicy() {
             <div className="hidden md:flex items-center gap-2.5 px-3.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200/90 shadow-2xs">
               <div className="text-right">
                 <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest leading-none mb-0.5">Powered By</p>
-                <p className="text-xs font-black text-slate-800 tracking-tight leading-none">OpenVisionX<sup className="ml-0.5 text-[0.65em] font-semibold">™</sup></p>
+                <p className="text-xs font-black text-slate-800 tracking-tight leading-none">OpenVisionX<sup className="ml-px text-[0.8em] font-semibold">™</sup></p>
               </div>
               <div className="w-7 h-7 bg-white rounded-lg flex items-center justify-center p-1 border border-slate-100 shadow-2xs">
                 <img src="/openVisionXLogo.png" alt="OpenVisionX" className="w-full h-full object-contain" />
