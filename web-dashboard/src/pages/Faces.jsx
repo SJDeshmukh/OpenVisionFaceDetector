@@ -7,6 +7,7 @@ import { Search, Filter, SlidersHorizontal, Loader2, Upload, X, Check, ArrowRigh
 import { getBusinessTerminology, usesStudentRecords } from '../lib/businessTerminology';
 import FaceTrainingCorrections from '../components/FaceTrainingCorrections';
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
+import { useUploadBeforeUnload } from '../hooks/useUploadSessionGuard';
 
 const Faces = () => {
   const { user } = useAuth();
@@ -31,6 +32,7 @@ const Faces = () => {
   const [assignments, setAssignments] = useState({}); // itemId:faceIndex -> { name, student_number, ... }
   const [showMeshFaces, setShowMeshFaces] = useState({});
   const [uploading, setUploading] = useState(false);
+  useUploadBeforeUnload(uploading);
   const [activeTab, setActiveTab] = useState('gallery');
 
   const batchStorageKey = user?.vendor_id ? `registration_batch_id_${user.vendor_id}` : null;

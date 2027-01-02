@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import RegistrationFieldsManager from '../components/RegistrationFieldsManager';
 import InternationalPhoneInput, { isValidInternationalPhone, toInternationalPhone } from '../components/InternationalPhoneInput';
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh';
+import { useUploadBeforeUnload } from '../hooks/useUploadSessionGuard';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const emptyForm = { name: '', admission_number: '', phone: '', parent_name: '', parent_phone: '', email: '', roll_number: '', class_id: '', original_class_id: '', effective_from: '', change_reason: '', face_image: '' };
@@ -90,6 +91,7 @@ const BranchStudents = () => {
   const [showImport, setShowImport] = useState(false);
   const [importFile, setImportFile] = useState(null);
   const [importing, setImporting] = useState(false);
+  useUploadBeforeUnload(importing);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [historyData, setHistoryData] = useState(null);

@@ -6,6 +6,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
+import { useUploadBeforeUnload } from '../hooks/useUploadSessionGuard';
 import {
   MoreVertical,
   Search,
@@ -313,6 +314,7 @@ const People = () => {
   const [isBulkBranchYearModalOpen, setIsBulkBranchYearModalOpen] = useState(false);
   const [bulkBranchYearForm, setBulkBranchYearForm] = useState({ branch: '', academic_year: '' });
   const [bulkBranchYearSubmitting, setBulkBranchYearSubmitting] = useState(false);
+  useUploadBeforeUnload(submitting || bulkStatusSubmitting || bulkDeleteSubmitting || bulkBranchYearSubmitting);
 
   // Column-level and Batch Filters
   const [selectedBatchFilter, setSelectedBatchFilter] = useState('all');
